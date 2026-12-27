@@ -77,14 +77,42 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --locked --no-fail-fast
-      - run: cargo build --release --locked
+  windows-package:
+    if: ${{ !startsWith(github.ref_name, 'port-macos') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: pipx install uv
-      - name: Python
-        run: GLASS=$(cygpath -m "$PWD")/target/release/glass.exe PYTHONUTF8=1 python python/test_glasspack.py
       - run: python python/backend.py dist
-      - name: The wheel in a new environment
-        run: uv venv new && uv pip install --python new --no-index dist/*.whl && new/Scripts/glass --version && new/Scripts/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
+        env:
+          CARGO_TARGET_DIR: target
+      - run: ls dist/*-py3-none-win_amd64.whl && python scripts/download.py dist
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}
-          path: dist/*.whl
+          path: dist/*
+      - name: Python
+        run: D=$(cygpath -m "$PWD"); GLASS=$D/target/release/glass.exe GLASS_WHEEL=$(ls $D/dist/*.whl) PYTHONUTF8=1 python python/test_glasspack.py
+  windows-clean:
+    # Another machine, which gets only the finished files; and a Windows that has nothing but itself, so that a library of Microsoft that the program needs would be missed.
+    needs: windows-package
+    if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-macos') }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheel-windows-2025
+          path: dist
+      - run: python -m venv new; new/Scripts/pip install --no-index (Get-Item dist/*.whl).FullName; new/Scripts/glass --version; new/Scripts/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
+      - run: Expand-Archive dist/glass-windows-x86_64.zip here; cd here; glass-windows-x86_64/glass pack glass-windows-x86_64 -o b.glass; if ($LASTEXITCODE) { exit 1 }; glass-windows-x86_64/glass verify b.glass glass-windows-x86_64; if ($LASTEXITCODE) { exit 1 }
+      - run: docker run --rm -v "${PWD}\here:C:\here" -w C:\here mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd /c "glass-windows-x86_64\glass.exe --version && glass-windows-x86_64\glass.exe unpack b.glass -o C:\out && glass-windows-x86_64\glass.exe verify b.glass C:\out"
