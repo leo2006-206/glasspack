@@ -1,6 +1,6 @@
 //! Lists folders and files to pack. Symbolic links are kept as links and never followed.
-use crate::{format::{Kind, Meta}, names::{Leave, Left}, plan, transform::Class, util::*};
-use std::{ffi::{OsStr, OsString}, fs, os::unix::{ffi::OsStrExt, fs::MetadataExt}, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex}};
+use crate::{format::{Kind, Meta}, names::{Leave, Left}, os, plan, transform::Class, util::*};
+use std::{ffi::OsString, fs, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex}};
 
 /// `root`: number of the `Root` it was found under.
 pub struct Item { at: usize, len: u32, root: u32, pub kind: Kind, pub meta: Meta, pub size: u64 }
@@ -14,14 +14,14 @@ pub struct Given { pub f: fs::File, pub meta: Meta, pub size: u64 }
 impl Root { pub fn contents(base: &Path) -> Root { Root { base: base.into(), prefix: vec![], start: PathBuf::new(), given: None } }
     /// Where on the disk what has this name in the archive would come from; None: not from here.
     pub fn real(&self, p: &[u8]) -> Option<PathBuf> {
-        let r = p.strip_prefix(&self.prefix[..])?; let s = self.start.as_os_str().as_bytes(); if self.given.is_some() || r.is_empty() || !s.is_empty() && !r.strip_prefix(s).is_some_and(|x| x.is_empty() || x[0] == b'/') { return None }
-        Some(self.base.join(OsStr::from_bytes(r)))
+        let r = p.strip_prefix(&self.prefix[..])?; let s = &*os::name_of(&self.start); if self.given.is_some() || r.is_empty() || !s.is_empty() && !r.strip_prefix(s).is_some_and(|x| x.is_empty() || x[0] == b'/') { return None }
+        Some(self.base.join(os::path_of(r).ok()?))
     }
 }
 /// The archive itself, which may lie in the folder. `name`: what its file is called; None: whatever that is. By another name (a hard link) it is one of the files,
 /// but one that changes while we add to it: with `other` it is left out as well, and that is said.
-pub struct Own { pub id: (u64, u64), pub name: Option<OsString>, pub other: bool }
-impl Own { pub fn new(m: &fs::Metadata, p: &Path, other: bool) -> Own { Own { id: (m.dev(), m.ino()), name: p.file_name().map(|n| n.to_owned()), other } } }
+pub struct Own { pub id: os::Id, pub name: Option<OsString>, pub other: bool }
+impl Own { pub fn new(id: os::Id, p: &Path, other: bool) -> Own { Own { id, name: p.file_name().map(|n| n.to_owned()), other } } }
 /// `targets`: bytes of the links' targets. `said`: of `skipped`, `notes` and `unread`.
 /// `notes`: what went in, but is perhaps not meant to. `skipped`: what was left out, with the reason; `unread`: names of those that could not be read.
 /// `leave`, `left`: what `--exclude` leaves out, and how much that was; it is in none of the lists.
@@ -36,7 +36,7 @@ const JOINED: usize = 3;
 impl Scan {
     pub fn path(&self, i: &Item) -> &[u8] { &self.names[i.at..i.at + i.len as usize] }
     /// Where the item is on disk.
-    pub fn real(&self, i: &Item) -> PathBuf { let r = &self.roots[i.root as usize]; r.base.join(OsStr::from_bytes(&self.path(i)[r.prefix.len()..])) }
+    pub fn real(&self, i: &Item) -> PathBuf { let r = &self.roots[i.root as usize]; r.base.join(os::path_of(&self.path(i)[r.prefix.len()..]).expect("seen by `one`")) }
     /// Is what would have this name in the archive there?
     pub fn on_disk(&self, p: &[u8]) -> bool { self.roots.iter().filter_map(|r| r.real(p)).any(|p| fs::symlink_metadata(p).is_ok()) }
     /// The open file it is, if it has no name on the disk.
@@ -61,7 +61,7 @@ impl Scan {
 
     /// Adds one thing found on disk. Returns whether it is a folder.
     fn one(&mut self, n: usize, root: &Root, rel: &Path, m: &fs::Metadata, ignore: &[Own]) -> bool {
-        if let Some(o) = ignore.iter().find(|o| o.id == (m.dev(), m.ino())) {
+        if let Some(o) = ignore.iter().find(|o| os::is(m, || root.base.join(rel), o.id)) {
             if o.name.is_none() || rel.file_name() == o.name.as_deref() { return false }
             if o.other { self.skip(format!("{}: the archive itself, by another name (a hard link)", rel.display())); return false }
         }
@@ -69,13 +69,14 @@ impl Scan {
         let kind = if t.is_dir() { Kind::Dir } else if t.is_symlink() { Kind::Link } else if t.is_file() { Kind::File(Class::Text) }
             else { self.skip(format!("{}: not a regular file, folder or link", rel.display())); return false };
         let size = if t.is_file() { m.len() } else { 0 }; if t.is_symlink() { self.targets += m.len() as usize }
-        let at = self.names.len(); self.names.extend_from_slice(&root.prefix); self.names.extend_from_slice(rel.as_os_str().as_bytes());
-        self.items.push(Item { at, len: (self.names.len() - at) as u32, root: n as u32, kind, meta: Meta { mode: m.mode() & 0o7777, mtime: m.mtime(), nanos: m.mtime_nsec() as u32 }, size });
+        let name = os::name_of(rel); if let Err(why) = os::path_of(&name) { self.skip(format!("{}: {why}", rel.display())); self.miss([&root.prefix[..], &name].concat()); return false }
+        let at = self.names.len(); self.names.extend_from_slice(&root.prefix); self.names.extend_from_slice(&name); let (mtime, nanos) = os::mtime(m);
+        self.items.push(Item { at, len: (self.names.len() - at) as u32, root: n as u32, kind, meta: Meta { mode: os::mode(m) & 0o7777, mtime, nanos }, size });
         self.bytes += size; self.files += t.is_file() as usize; t.is_dir()
     }
     /// Reads one folder; returns the folders in it. When the list needs more than `room`, it is thrown away and only `counted`: bytes, files, and bytes of messages.
     fn folder(&mut self, n: usize, root: &Root, dir: &Path, ignore: &[Own], leave: Option<&Leave>, room: usize, counted: &mut (usize, usize, usize)) -> Result<Vec<Dir>> {
-        let mut inner = vec![]; let name = |p: &Path| [&root.prefix, p.as_os_str().as_bytes()].concat();
+        let mut inner = vec![]; let name = |p: &Path| [&root.prefix[..], &os::name_of(p)].concat();
         let list = match fs::read_dir(root.base.join(dir)) {
             Ok(l) => l,
             Err(e) if dir == root.start => return Err(io_at(&root.base.join(dir))(e)),
@@ -99,7 +100,7 @@ impl Scan {
     /// Counts something that is left out. Returns whether it is a folder.
     fn leave_out(&mut self, e: &fs::DirEntry, dir: bool, ignore: &[Own]) -> bool {
         // the archive itself is none of the files
-        let n = e.file_name(); if !dir && ignore.iter().any(|o| match &o.name { Some(x) => *x == n, None => memchr::memmem::find(n.as_bytes(), b".partial-").is_some() } && e.metadata().is_ok_and(|m| o.id == (m.dev(), m.ino()))) { return false }
+        let n = e.file_name(); if !dir && ignore.iter().any(|o| match &o.name { Some(x) => *x == n, None => memchr::memmem::find(n.as_encoded_bytes(), b".partial-").is_some() } && e.metadata().is_ok_and(|m| os::is(&m, || e.path(), o.id))) { return false }
         if dir { self.left.folders += 1 } else { self.left.files += 1 } dir
     }
     /// Counts what is in a folder that is left out. Nothing in it is opened, and nothing about it is a warning.
@@ -107,7 +108,7 @@ impl Scan {
         let Ok(list) = fs::read_dir(root.base.join(&dir)) else { self.left.blind += 1; return vec![] }; let mut inner = vec![];
         for e in list.flatten() {
             let d = e.file_type().is_ok_and(|t| t.is_dir()); if self.leave_out(&e, d, ignore) { inner.push((n, dir.join(e.file_name()), true)) }
-            if !leave.all_seen() { leave.out(&[&root.prefix, dir.join(e.file_name()).as_os_str().as_bytes()].concat(), d); } // another pattern may fit only here
+            if !leave.all_seen() { leave.out(&[&root.prefix[..], &os::name_of(&dir.join(e.file_name()))].concat(), d); } // another pattern may fit only here
         }
         inner
     }
@@ -118,13 +119,13 @@ impl Scan {
         let (mut top, mut dirs) = (Scan::default(), vec![]);
         for (n, r) in roots.iter().enumerate() {
             if let Some(g) = &r.given {
-                let at = top.names.len(); top.names.extend_from_slice(&r.prefix); top.names.extend_from_slice(r.start.as_os_str().as_bytes());
+                let at = top.names.len(); top.names.extend_from_slice(&r.prefix); top.names.extend_from_slice(&os::name_of(&r.start));
                 top.items.push(Item { at, len: (top.names.len() - at) as u32, root: n as u32, kind: Kind::File(Class::Text), meta: g.meta, size: g.size }); top.bytes += g.size; top.files += 1; continue;
             }
             let p = r.base.join(&r.start);
             if r.start.as_os_str().is_empty() { dirs.push((n, r.start.clone(), false)); continue }
             let m = fs::symlink_metadata(&p).map_err(io_at(&p))?;
-            if let Some(l) = &leave { let q = [&r.prefix, r.start.as_os_str().as_bytes()].concat(); if l.out(&q, m.is_dir()) { if m.is_dir() { top.left.folders += 1; dirs.push((n, r.start.clone(), true)) } else { top.left.files += 1 } continue } l.stays(&q, m.is_dir()) }
+            if let Some(l) = &leave { let q = [&r.prefix[..], &os::name_of(&r.start)].concat(); if l.out(&q, m.is_dir()) { if m.is_dir() { top.left.folders += 1; dirs.push((n, r.start.clone(), true)) } else { top.left.files += 1 } continue } l.stays(&q, m.is_dir()) }
             if top.one(n, r, &r.start, &m, ignore) { dirs.push((n, r.start.clone(), false)) }
         }
         let todo = Mutex::new(Todo { dirs, busy: 0, held: 0, said: 0, files: 0, error: None }); let cv = Condvar::new();

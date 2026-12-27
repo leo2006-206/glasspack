@@ -14,8 +14,8 @@
 //! Every block says which of the archive's backends packed it, so an archive can hold blocks of several, and a block can be copied into another archive as it is.
 //!
 //! Format 3 has no copy, no extras, a shorter footer, and the places of blocks as they are. It is read, and `add` and `rm` leave it at 3.
-use crate::{backend::{Backend, Codec}, transform::{Class, BLOCK, CLASSES, MAX_BLOCK}, util::*};
-use std::{cell::Cell, fs::File, os::unix::fs::FileExt};
+use crate::{backend::{Backend, Codec}, os::{self, At}, transform::{Class, BLOCK, CLASSES, MAX_BLOCK}, util::*};
+use std::{cell::Cell, fs::File};
 use xxhash_rust::xxh3::Xxh3;
 
 /// The version of the format that is written, and the oldest that is read.
@@ -113,8 +113,8 @@ const CHECKSUM: &str = "index checksum"; const BEFORE: &str = "index before the 
 fn changed(e: &Error) -> bool { e.code == "damaged" && [CHECKSUM, BEFORE].iter().any(|w| e.msg.contains(w)) }
 /// Reads, with zeros for what the disk cannot give any more: the checksum finds that.
 fn patient(f: &File, b: &mut [u8], at: u64) -> Result<()> {
-    match f.read_exact_at(b, at) { Err(e) if e.raw_os_error() == Some(libc::EIO) => {} r => return Ok(r?) }
-    let (mut from, end) = (at, at + b.len() as u64); while from < end { let to = (from / 4096 * 4096 + 4096).min(end); let x = &mut b[(from - at) as usize..(to - at) as usize]; if let Err(e) = f.read_exact_at(x, from) { if e.raw_os_error() != Some(libc::EIO) { return Err(e.into()) } x.fill(0) } from = to } Ok(())
+    match f.read_exact_at(b, at) { Err(e) if os::bad_spot(&e) => {} r => return Ok(r?) }
+    let (mut from, end) = (at, at + b.len() as u64); while from < end { let to = (from / 4096 * 4096 + 4096).min(end); let x = &mut b[(from - at) as usize..(to - at) as usize]; if let Err(e) = f.read_exact_at(x, from) { if !os::bad_spot(&e) { return Err(e.into()) } x.fill(0) } from = to } Ok(())
 }
 
 /// Bytes in 64 KiB pages: grows without ever copying what it holds.

@@ -1,6 +1,6 @@
 //! What a person sees in a terminal: text broken at whole words, an empty line between the parts, a line end before the prompt. Standard output and standard error
 //! are judged each for itself. In a pipe or a file, and with `--json`, `--format csv` or `--format jsonl`, every byte is what the command gives.
-use crate::util::{plainly, printable};
+use crate::{os, util::{plainly, printable}};
 use std::{io::{self, IsTerminal, StdoutLock, Write}, sync::{atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering::Relaxed}, Mutex}};
 
 /// Text of this width is easy to read; a wider window does not make it wider.
@@ -28,9 +28,9 @@ pub fn plain() { PLAIN.store(true, Relaxed) }
 /// Is there a person before standard output (1) or standard error (2)?
 pub fn on(fd: i32) -> bool { !PLAIN.load(Relaxed) && if fd == 1 { io::stdout().is_terminal() } else { io::stderr().is_terminal() } }
 /// Columns of the window; one that does not say has 80.
-pub fn columns(fd: i32) -> usize { let mut w: libc::winsize = unsafe { std::mem::zeroed() }; if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut w) } == 0 && w.ws_col > 0 { w.ws_col as usize } else { 80 } }
+pub fn columns(fd: i32) -> usize { os::columns(fd).unwrap_or(80) }
 /// Bold and colour are wanted.
-pub fn styled(fd: i32) -> bool { on(fd) && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && std::env::var_os("TERM").is_some_and(|t| t != "dumb") }
+pub fn styled(fd: i32) -> bool { on(fd) && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && os::colours() }
 
 /// Standard output, which remembers how it ended.
 pub struct Stdout(io::Stdout);
@@ -80,8 +80,8 @@ fn release() { let mut h = std::mem::take(&mut *HELD.lock().unwrap()); h.sort_by
 /// The end: what waited, and an empty line before the prompt. After a pipe there is none, for another program may still print.
 pub fn end() {
     release(); let (out, err) = (on(1), on(2)); if ABOVE.load(Relaxed) == 0 || !out && !err { return } let _ = io::stdout().flush();
-    let t = if out && ends_open() { "\n\n" } else { "\n" }; let mut s: libc::stat = unsafe { std::mem::zeroed() };
-    if out { let _ = io::stdout().write_all(t.as_bytes()); } else if unsafe { libc::fstat(1, &mut s) } != 0 || !matches!(s.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK) { let _ = io::stderr().write_all(t.as_bytes()); }
+    let t = if out && ends_open() { "\n\n" } else { "\n" };
+    if out { let _ = io::stdout().write_all(t.as_bytes()); } else if !os::stdout_is_pipe() { let _ = io::stderr().write_all(t.as_bytes()); }
 }
 
 /// Columns that a character takes: 2 in most writing of East Asia and for pictures, none if it is put on the one before.

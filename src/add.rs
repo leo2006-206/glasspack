@@ -1,7 +1,7 @@
 //! Adding to an archive. New blocks, a new index and a new footer go after the end; nothing that is there is changed. Until the new footer is
 //! complete the old one counts, so an interrupted add loses nothing: `Index::read` finds it. The next add refuses, and with --drop-unfinished cuts off the rest.
-use crate::{backend::Backend, block::Worker, chunk::{self, Chunk}, format::*, input::{self, Taken}, names::Leave, pack::{fill, Gate, Report, Start}, plan::{self, Limits}, read::{hold, still, Archive}, scan::{Own, Root, Scan}, table::{Place, Table}, util::*};
-use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom}, os::unix::{ffi::OsStrExt, fs::FileExt}, path::{Path, PathBuf}};
+use crate::{backend::Backend, block::Worker, chunk::{self, Chunk}, format::*, input::{self, Taken}, names::Leave, os::{self, At, Lock}, pack::{fill, Gate, Report, Start}, plan::{self, Limits}, read::{hold, still, Archive}, scan::{Own, Root, Scan}, table::{Place, Table}, util::*};
+use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}};
 
 /// `at`: folder of the archive that the paths go into; empty: the top. `force`: replace files that changed. `stdin`: the name of what the path `-` stands for.
 /// `backend`: None: that of most of the archive. `exclude`: what is left out; `deletes`: the originals go afterwards; `drop`: as in `begin`.
@@ -15,33 +15,33 @@ const LOOK_BACK: u64 = 1 << 30;
 
 /// Name inside the archive for `--at`, or another `option`.
 pub fn folder_name(option: &str, s: &OsStr) -> Result<Vec<u8>> {
-    let parts: Vec<&[u8]> = s.as_bytes().split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").collect();
-    if s.as_bytes().first() == Some(&b'/') || parts.contains(&&b".."[..]) { return Err(Error::new("name", format!("{option} must be a folder inside the archive")).fix(format!("e.g. {option} logs/2026"))) }
+    let parts: Vec<&[u8]> = s.as_encoded_bytes().split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").collect();
+    if s.as_encoded_bytes().first() == Some(&b'/') || parts.contains(&&b".."[..]) { return Err(Error::new("name", format!("{option} must be a folder inside the archive")).fix(format!("e.g. {option} logs/2026"))) }
     Ok(parts.join(&b'/'))
 }
 /// A path goes in under its last name; `folder/.` stands for what is in the folder. `archive`: that it is added to, if there is one already.
 pub fn root(p: &Path, at: &[u8], archive: Option<&Path>) -> Result<Root> {
-    let b = p.as_os_str().as_bytes(); let end = b.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1); let last = b[..end].rsplit(|&c| c == b'/').next().unwrap_or(b"");
+    let b = p.as_os_str().as_encoded_bytes(); let end = b.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1); let last = b[..end].rsplit(|&c| c == b'/').next().unwrap_or(b"");
     let mut prefix = at.to_vec(); if !at.is_empty() { prefix.push(b'/') }
     if matches!(last, b"" | b"." | b"..") { return if b.is_empty() { Err(Error::new("name", "an empty path")) } else { Ok(Root { prefix, ..Root::contents(p) }) } }
-    if let Some(archive) = archive.filter(|a| at.is_empty() && a.file_stem() == Some(OsStr::from_bytes(last)) && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) {
-        let (a, n) = (shell(archive), OsStr::from_bytes(&b[..end])); let inside = shell(&Path::new(n).join(".")); let n = n.to_string_lossy();
-        return Err(Error::new("which", format!("{n} has the name of the archive: is it the folder the archive was made from?")).fix(format!("to add what is new in it: glass add {a} {inside}   to put it inside as a folder: glass add {a} --at {} {inside}", shell(Path::new(OsStr::from_bytes(last))))));
+    if let Some(archive) = archive.filter(|a| at.is_empty() && a.file_stem() == Some(os::word(last)) && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) {
+        let (a, n) = (shell(archive), os::word(&b[..end])); let inside = shell(&Path::new(n).join(".")); let n = n.to_string_lossy();
+        return Err(Error::new("which", format!("{n} has the name of the archive: is it the folder the archive was made from?")).fix(format!("to add what is new in it: glass add {a} {inside}   to put it inside as a folder: glass add {a} --at {} {inside}", shell(Path::new(os::word(last))))));
     }
-    let b = Path::new(OsStr::from_bytes(&b[..end]));
-    Ok(Root { base: b.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).into(), prefix, start: PathBuf::from(OsStr::from_bytes(last)), given: None })
+    let b = Path::new(os::word(&b[..end]));
+    Ok(Root { base: b.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).into(), prefix, start: PathBuf::from(os::word(last)), given: None })
 }
 /// Reads the standard input, if it is one of the paths: before the archive is locked, since it may take long. What would be refused anyway is refused before.
 fn taken(archive: &Path, o: &Options) -> Result<Option<Taken>> {
     let Some(name) = &o.stdin else { return Ok(None) }; let a = Archive::open(archive, o.limits.memory)?; if !a.busy { may_change(&a, archive, o.drop, o.limits.memory)? } if o.backend.is_none() { a.backend(a.index.main())?; } let full = if o.at.is_empty() { name.clone() } else { [&o.at[..], b"/", name].concat() };
-    if !o.force && a.find(&full).is_some() && !fs::metadata("/dev/stdin").is_ok_and(|m| m.is_file()) { return Err(Error::new("exists", format!("the archive has {} already", String::from_utf8_lossy(&full))).fix("nothing was read or added; add --force to replace it, or give another name with --name")) }
+    if !o.force && a.find(&full).is_some() && os::stdin_file().is_none() { return Err(Error::new("exists", format!("the archive has {} already", String::from_utf8_lossy(&full))).fix("nothing was read or added; add --force to replace it, or give another name with --name")) }
     drop(a); input::take(&archive.canonicalize().map_err(io_at(archive))?).map(Some)
 }
 
 /// An archive that is locked to be changed, and its index.
 /// `drop`: what stands unfinished behind its last good state may be cut off; `clean` does it, once nothing else can go wrong.
 pub fn begin(archive: &Path, drop: bool, l: &Limits) -> Result<(File, Archive)> {
-    let f = hold(archive, true, libc::LOCK_EX)?; let size = f.metadata()?.len(); let a = Archive::open(archive, (l.memory / 2).max(l.memory.saturating_sub(BESIDE)))?;
+    let f = hold(archive, true, Lock::Alone)?; let size = f.metadata()?.len(); let a = Archive::open(archive, (l.memory / 2).max(l.memory.saturating_sub(BESIDE)))?;
     if !still(a.file(), archive) || !still(&f, archive) || size != a.size + a.torn { return Err(Error::new("busy", "the archive was replaced just now").fix("try again")) } may_change(&a, archive, drop, l.memory)?; Ok((f, a))
 }
 /// What the index after a change is made of. `at`: where it goes; `by`: how it is packed.
@@ -86,10 +86,10 @@ pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
         Leave::new(&o.exclude, &paths.iter().filter(|p| !input::is_stdin(p)).map(|p| root(p, &o.at, Some(archive))).collect::<Result<Vec<_>>>()?, stdin.as_deref())?
     };
     let taken = taken(archive, o)?;
-    let (f, a) = begin(archive, o.drop, &o.limits)?; let (ix, me) = (&a.index, f.metadata()?);
+    let (f, a) = begin(archive, o.drop, &o.limits)?; let (ix, me) = (&a.index, os::id(&f)?);
     let backend = match &o.backend { Some(b) => b, None => a.backend(ix.main())? }; let reading = a.readable(); let held = ix.memory() + plan::recall(&reading, backend) / 2;
     let roots = paths.iter().map(|p| match (&taken, &o.stdin) { (Some(t), Some(n)) if input::is_stdin(p) => Ok(input::root(t, &o.at, n)), _ => root(p, &o.at, Some(archive)) }).collect::<Result<Vec<_>>>()?;
-    let mut scan = Scan::new(roots, &[Own::new(&me, archive, true)], leave, (o.limits.memory / 2).max(32 << 20), o.limits.threads.min(8), &|n, list, said| plan::least(backend, n, list, said * 3, held))?;
+    let mut scan = Scan::new(roots, &[Own::new(me, archive, true)], leave, (o.limits.memory / 2).max(32 << 20), o.limits.threads.min(8), &|n, list, said| plan::least(backend, n, list, said * 3, held))?;
     let left = scan.leave.as_ref().map(|l| l.check(o.deletes)).transpose()?.unwrap_or_default();
     let (dropped, same) = compare(ix, &mut scan, o.force)?;
     let files = |n: &HashSet<u32>| n.iter().filter(|&&i| matches!(ix.entries[i as usize].kind, Kind::File(_))).count(); let replaced = files(&dropped);
@@ -153,7 +153,7 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
         if is_dir != (e.kind == Kind::Dir) { clash = Some(show(p)); return true }
         let same = match (e.kind, i.kind) {
             (Kind::Dir, _) => time && e.meta.mode == i.meta.mode,
-            (Kind::Link, Kind::Link) => time && fs::read_link(s.real(i)).is_ok_and(|t| t.as_os_str().as_bytes() == ix.target(e)),
+            (Kind::Link, Kind::Link) => time && os::read_link(&s.real(i)).is_ok_and(|t| t == ix.target(e)),
             (Kind::File(_), Kind::File(_)) => time && e.size == i.size && e.meta.mode == i.meta.mode,
             _ => false,
         };

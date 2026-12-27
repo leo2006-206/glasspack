@@ -1,6 +1,6 @@
 //! Reading archives: list, single files, everything.
-use crate::{backend::Backend, block::Worker, format::*, holes::{hurt, Hurt}, partial::{like_ours, Partial}, plan::{self, Limits, Reading}, progress, transform::CLASSES, util::*};
-use std::{collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, io::Write, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt}}},
+use crate::{backend::Backend, block::Worker, format::*, holes::{hurt, Hurt}, os::{self, At, Lock}, partial::{like_ours, Partial}, plan::{self, Limits, Reading}, progress, transform::CLASSES, util::*};
+use std::{collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, io::Write,
     path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*}, Mutex}};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -10,7 +10,8 @@ pub struct Archive { f: File, pub size: u64, pub index: Index, pub torn: u64, pu
 pub type Sink<'s> = Box<dyn FnMut(usize, u64, &[u8]) -> Result<()> + 's>;
 
 /// `lost`: files that are damaged, and were not restored, each with the name of the file that has its good parts, if one was made.
-pub struct Unpacked { pub files: usize, pub bytes: u64, pub notes: Vec<String>, pub lost: Vec<(Hurt, Option<Vec<u8>>)> }
+/// `refused`: files, folders and links that this system or this disk cannot have, each with the reason.
+pub struct Unpacked { pub files: usize, pub bytes: u64, pub notes: Vec<String>, pub refused: Vec<String>, pub lost: Vec<(Hurt, Option<Vec<u8>>)> }
 /// `blocks` that cannot be read, true: for want of a newer glasspack; and the `files` they belong to, or whose checksum is wrong: one for each entry.
 struct Lost { files: Vec<AtomicBool>, blocks: Mutex<HashMap<u32, bool>> }
 /// What to do about damage.
@@ -40,12 +41,12 @@ impl Archive {
         let which = |e: Error| if matches!(e.code, "not-glass" | "format" | "damaged") { Error { msg: format!("{}: {}", p.display(), e.msg), ..e } } else { e }; // of several archives, or of a name and an archive
         let mut a = Self::of(f, m.len(), limit).map_err(which)?;
         // An add may have ended since we looked at the length: what seemed left over is then part of it. While we hold the lock no other can begin.
-        if a.torn > 0 && !a.busy && lock(&a.f, libc::LOCK_SH) { let now = a.f.metadata()?.len(); if now != m.len() { a = Self::of(a.f.try_clone()?, now, limit).map_err(which)? } unsafe { libc::flock(a.f.as_raw_fd(), libc::LOCK_UN) }; }
+        if a.torn > 0 && !a.busy && os::lock(&a.f, Lock::Shared).is_ok() { let now = a.f.metadata()?.len(); if now != m.len() { a = Self::of(a.f.try_clone()?, now, limit).map_err(which)? } os::unlock(&a.f) }
         Ok(a)
     }
     pub fn of(f: File, size: u64, limit: usize) -> Result<Archive> {
         let index = Index::read(&f, size, limit)?; let torn = size - index.end;
-        let busy = torn > 0 && !lock(&f, libc::LOCK_SH); if torn > 0 && !busy { unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) }; }
+        let busy = torn > 0 && os::lock(&f, Lock::Shared).is_err(); if torn > 0 && !busy { os::unlock(&f) }
         let backends = index.backends.iter().map(Backend::of_archive).collect();
         Ok(Archive { f, size: index.end, torn, busy, backends, index })
     }
@@ -81,7 +82,7 @@ impl Archive {
     /// Reads the packed bytes of a block and checks them.
     pub fn load(&self, i: u32, packed: &mut Vec<u8>) -> Result<()> {
         let b = &self.index.blocks[i as usize];
-        packed.clear(); packed.resize(b.len as usize, 0); self.f.read_exact_at(packed, b.off).map_err(|e| if e.raw_os_error() == Some(libc::EIO) { corrupt(&format!("block {i} cannot be read: {e}")) } else { e.into() })?;
+        packed.clear(); packed.resize(b.len as usize, 0); self.f.read_exact_at(packed, b.off).map_err(|e| if os::bad_spot(&e) { corrupt(&format!("block {i} cannot be read: {e}")) } else { e.into() })?;
         if xxh3_64(packed) != b.hash { return Err(corrupt(&format!("checksum of block {i}")).fix("glass verify says which files are damaged and which are good; glass unpack restores the good ones, and with --partial also the good parts of the others")) } Ok(())
     }
     pub fn block(&self, i: u32, w: &mut Worker, packed: &mut Vec<u8>, raw: &mut Vec<u8>) -> Result<()> {
@@ -157,12 +158,12 @@ impl Archive {
             f.set_len(e.size)?; let (mut w, mut packed, mut raw, mut has, mut at) = (self.worker()?, vec![], vec![], None, 0);
             for p in self.index.pieces(e).iter().filter(|p| p.len > 0) { if !h.lost.iter().any(|x| x.0 <= at && at <= x.1) { if has != Some(p.block) { self.block(p.block, &mut w, &mut packed, &mut raw)?; has = Some(p.block) } f.write_all_at(&raw[p.off as usize..(p.off + p.len) as usize], at)? } at += p.len as u64 }
         }
-        f.set_permissions(fs::Permissions::from_mode(e.meta.mode & 0o777))?; set_time(f, &e.meta)
+        os::set_mode(f, e.meta.mode & 0o777)?; set_time(f, &e.meta)
     }
     /// The same as a file beside where the whole one belongs. Its name ends with .partial, and is never one that is there.
     pub fn unpack_part(&self, h: &Hurt, dest: &Path, l: &Limits) -> Result<PathBuf> {
-        let mut o = OpenOptions::new(); o.write(true).create_new(true).mode(0o600); let mut n = 1;
-        loop { let p = PathBuf::from(std::ffi::OsStr::from_bytes(&partial_name(dest.as_os_str().as_bytes(), n))); n += 1; match o.open(&p) { Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {} f => { let f = f.map_err(io_at(&p))?; return match self.put_part(h, &f, l) { Ok(()) => Ok(p), Err(e) => { let _ = fs::remove_file(&p); Err(e) } } } } }
+        let mut n = 1;
+        loop { let p = PathBuf::from(os::word(&partial_name(dest.as_os_str().as_encoded_bytes(), n))); n += 1; match os::new_file(&p) { Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {} f => { let f = f.map_err(io_at(&p))?; return match self.put_part(h, &f, l) { Ok(()) => Ok(p), Err(e) => { let _ = fs::remove_file(&p); Err(e) } } } } }
     }
     /// Reads everything and checks every checksum; `sink` gets the files as in `each`.
     pub fn verify<'s>(&self, l: &Limits, sink: &(dyn Fn() -> Sink<'s> + Sync)) -> Result<Vec<String>> { self.check_paths()?; let n = self.all_of(l, &|_| true, sink, &|_| Ok(()), true, None)?;
@@ -210,7 +211,7 @@ impl Archive {
         let real; let dest = if fs::symlink_metadata(dest).is_ok() {
             let no = |why: &str| Error::new("exists", format!("{} {why}", dest.display())).fix("name a new folder with -o"); real = dest.canonicalize().map_err(|_| no("is a link to nothing"))?;
             // an empty folder stays the one it is, with its owner, permissions and access lists, and the folder around it need not be writable
-            let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+            let dev = |p: &Path| os::id_at(p).map(|i| i.0).ok();
             if fs::read_dir(&real).is_ok_and(|mut d| d.next().is_none()) {
                 if !into && (std::env::current_dir().is_ok_and(|c| c == real) || real.parent().map_or(true, |p| dev(p) != dev(&real))) { return Err(no("is the current folder, or where a disk is mounted")) } inside = true
             }
@@ -224,10 +225,14 @@ impl Archive {
             Err(e) if e.kind() == std::io::ErrorKind::NotADirectory && fs::metadata(dest).is_ok() => return Err(Error::new("exists", format!("{} is there already and is not a folder", named.display())).fix("name a new folder with -o")),
             Err(e) => return Err(io_at(dest)(e)),
         }
-        let ix = &self.index; if inside { self.room(dest, named, want)? } progress::begin("unpacked", ix.entries.iter().filter(|e| want(e)).fold(0, |n, e| n.saturating_add(e.size)));
-        let (part, mut said) = if inside { let own = like_ours(ix.entries.iter().filter(|e| want(e)).map(|e| ix.path(e))); Partial::inside(dest, &|n| own.contains(n))? } else { Partial::beside(dest)? }; let root = &part.files(); let real = |e: &Entry| root.join(std::ffi::OsStr::from_bytes(ix.path(e)));
+        // names that this system cannot have, or not beside each other
+        let ix = &self.index; let mut refused = vec![]; let mut without: HashSet<&[u8]> = HashSet::new();
+        for (i, why) in os::refused(dest, &mut ix.entries.iter().enumerate().filter(|(_, e)| want(e)).map(|(i, e)| (i, ix.path(e), e.kind == Kind::Dir))) { let e = no_name(ix.path(&ix.entries[i]), &why); without.insert(ix.path(&ix.entries[i])); refused.push(e.msg) }
+        let some = |e: &Entry| want(e) && !without.contains(ix.path(e)); let want: &dyn Fn(&Entry) -> bool = if refused.is_empty() { want } else { &some }; if !refused.is_empty() && !ix.entries.iter().any(want) { return Err(Error::new("name", refused.join("; "))) }
+        if inside { self.room(dest, named, want)? } progress::begin("unpacked", ix.entries.iter().filter(|e| want(e)).fold(0, |n, e| n.saturating_add(e.size)));
+        let (part, mut said) = if inside { let own = like_ours(ix.entries.iter().filter(|e| want(e)).map(|e| ix.path(e))); Partial::inside(dest, &|n| own.contains(n))? } else { Partial::beside(dest)? }; let root = &part.files(); let real = |e: &Entry| at(root, ix.path(e));
         let mut made: HashSet<&[u8]> = HashSet::new();
-        let mkdir = |p: &'_ [u8]| -> Result<()> { let q = root.join(std::ffi::OsStr::from_bytes(p)); fs::DirBuilder::new().mode(0o700).create(&q).map_err(same_name(&q)) };
+        let mkdir = |p: &'_ [u8]| -> Result<()> { let q = at(root, p)?; os::new_dir(&q).map_err(same_name(&q)) };
         for e in &ix.entries {
             let p = ix.path(e); let d = match e.kind { Kind::Dir if want(e) => p, _ if want(e) => &p[..memchr::memrchr(b'/', p).unwrap_or(0)], _ => continue };
             if !d.is_empty() && made.insert(d) { let mut p = d; while let Some(k) = memchr::memrchr(b'/', p) { p = &p[..k]; if !made.insert(p) { break } } }
@@ -236,59 +241,56 @@ impl Archive {
         // The folder was empty, so nothing we make can be there already: unless this disk takes two names of the archive for the same.
         const NEW: u8 = 0; const MAKING: u8 = 1; const MADE: u8 = 2; const FAILED: u8 = 3; let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(NEW)).collect();
         let open = |i: usize| -> Result<File> {
-            let p = real(&ix.entries[i]); let mut o = OpenOptions::new(); o.write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            if state[i].compare_exchange(NEW, MAKING, AcqRel, Acquire).is_ok() { let f = o.create_new(true).open(&p); state[i].store(if f.is_ok() { MADE } else { FAILED }, Release); return f.map_err(same_name(&p)) }
-            while state[i].load(Acquire) == MAKING { std::thread::yield_now() } o.open(&p).map_err(io_at(&p))
+            let p = real(&ix.entries[i])?;
+            if state[i].compare_exchange(NEW, MAKING, AcqRel, Acquire).is_ok() { let f = os::new_file(&p); state[i].store(if f.is_ok() { MADE } else { FAILED }, Release); return f.map_err(same_name(&p)) }
+            while state[i].load(Acquire) == MAKING { std::thread::yield_now() } os::open_to_write(&p).map_err(io_at(&p))
         };
         let lost = self.none_lost();
         let notes = self.all_of(l, want, &|| {
             let mut held: Option<(usize, File)> = None; // pieces of one file often follow each other
             Box::new(move |i, at, d| {
                 if held.as_ref().map_or(true, |h| h.0 != i) { held = None; held = Some((i, open(i)?)) }
-                held.as_ref().unwrap().1.write_all_at(d, at).map_err(io_at(&real(&ix.entries[i])))
+                held.as_ref().unwrap().1.write_all_at(d, at).map_err(|e| match real(&ix.entries[i]) { Ok(p) => io_at(&p)(e), Err(x) => x })
             })
         }, &|i| {
-            let e = &ix.entries[i]; let f = open(i)?; f.set_permissions(fs::Permissions::from_mode(e.meta.mode & 0o777))?;
+            let e = &ix.entries[i]; let f = open(i)?; os::set_mode(&f, e.meta.mode & 0o777)?;
             set_time(&f, &e.meta)
         }, false, Some(&lost))?;
         // what there is of a damaged file goes before anything gets its place
         let hurts = self.hurts(lost); let bad: Vec<&Entry> = hurts.iter().map(|h| &ix.entries[h.entry]).collect(); let names: HashSet<&[u8]> = bad.iter().map(|e| ix.path(e)).collect(); let want = &|e: &Entry| want(e) && !names.contains(ix.path(e));
         let some = hurts.iter().any(|h| !h.good().is_empty());
         if !bad.is_empty() && !(partial && some) && !ix.entries.iter().any(|e| matches!(e.kind, Kind::File(_)) && want(e)) { return Err(self.none_whole(&hurts, some)) }
-        for e in &bad { let p = real(e); match fs::remove_file(&p) { Err(x) if x.kind() != std::io::ErrorKind::NotFound => return Err(io_at(&p)(x)), _ => {} } }
+        for e in &bad { let p = real(e)?; match fs::remove_file(&p) { Err(x) if x.kind() != std::io::ErrorKind::NotFound => return Err(io_at(&p)(x)), _ => {} } }
         // the good parts, under names that neither the archive nor the folder has
         let mut parts: Vec<Option<Vec<u8>>> = vec![]; let mut used: HashSet<Vec<u8>> = HashSet::new(); if partial && some { used.extend(ix.entries.iter().map(|e| ix.path(e).to_vec())) }
         for h in &hurts {
             if !partial || h.good().is_empty() { parts.push(None); continue }
-            let at = |n: &[u8]| std::ffi::OsStr::from_bytes(n).to_owned(); let name = (1..).map(|k| partial_name(ix.path(&ix.entries[h.entry]), k)).find(|n| !used.contains(n) && !(inside && fs::symlink_metadata(dest.join(at(n))).is_ok())).unwrap(); used.insert(name.clone());
-            let p = root.join(at(&name)); let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).map_err(same_name(&p))?; self.put_part(h, &f, l)?; parts.push(Some(name));
+            let name = (1..).map(|k| partial_name(ix.path(&ix.entries[h.entry]), k)).find(|n| !used.contains(n) && !(inside && at(dest, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok()))).unwrap(); used.insert(name.clone());
+            let p = at(root, &name)?; let f = os::new_file(&p).map_err(same_name(&p))?; self.put_part(h, &f, l)?; parts.push(Some(name));
         }
-        let (mut n, mut bytes) = (0, 0);
+        let (mut n, mut bytes) = (0, 0); let mut unlinked: HashSet<&[u8]> = HashSet::new();
         for e in ix.entries.iter().filter(|e| want(e)) { match e.kind {
-            Kind::Link => {
-                let p = real(e); std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(ix.target(e)), &p).map_err(same_name(&p))?;
-                let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap(); let t = times(&e.meta);
-                unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
-            }
+            Kind::Link => { let p = real(e)?; if let Some(why) = os::make_link(ix.target(e), &p, (e.meta.mtime, e.meta.nanos)).map_err(same_name(&p))? { unlinked.insert(ix.path(e)); refused.push(no_name(ix.path(e), &why).msg) } }
             Kind::File(_) => { n += 1; bytes += e.size }
             Kind::Dir => {}
         } }
+        let want = &|e: &Entry| want(e) && !unlinked.contains(ix.path(e));
         // what is moved to its place: whole folders where there is none of that name, and single files and links in those that are there
         let mut moves = Moves { list: vec![], done: false }; let mut new: HashSet<&[u8]> = HashSet::new();
         let end = (|| -> Result<()> { if inside {
-            let place = |p: &[u8]| dest.join(std::ffi::OsStr::from_bytes(p)); let up = |p: &[u8]| memchr::memrchr(b'/', p).map_or(0, |k| k);
+            let place = |p: &[u8]| at(dest, p); let up = |p: &[u8]| memchr::memrchr(b'/', p).map_or(0, |k| k);
             let mut v: Vec<&[u8]> = made.iter().copied().collect(); v.sort_unstable();
-            for p in v { let whole = new.contains(&p[..up(p)]); if whole || fs::symlink_metadata(place(p)).is_err() { if !whole { moves.go(root.join(std::ffi::OsStr::from_bytes(p)), place(p))? } new.insert(p); } }
-            for e in ix.entries.iter().filter(|e| e.kind != Kind::Dir && want(e)) { let p = ix.path(e); if !new.contains(&p[..up(p)]) { moves.go(real(e), place(p))? } }
-            for p in parts.iter().flatten() { if !new.contains(&p[..up(p)]) { moves.go(root.join(std::ffi::OsStr::from_bytes(p)), place(p))? } }
+            for p in v { let whole = new.contains(&p[..up(p)]); if whole || fs::symlink_metadata(place(p)?).is_err() { if !whole { moves.go(at(root, p)?, place(p)?)? } new.insert(p); } }
+            for e in ix.entries.iter().filter(|e| e.kind != Kind::Dir && want(e)) { let p = ix.path(e); if !new.contains(&p[..up(p)]) { moves.go(real(e)?, place(p)?)? } }
+            for p in parts.iter().flatten() { if !new.contains(&p[..up(p)]) { moves.go(at(root, p)?, place(p)?)? } }
             made.retain(|p| new.contains(p)); // folders that were there stay as they are
         }
-        let root = if inside { dest } else { root }; let real = |e: &Entry| root.join(std::ffi::OsStr::from_bytes(ix.path(e)));
+        let root = if inside { dest } else { root }; let real = |e: &Entry| at(root, ix.path(e));
         // folders last and deepest first: adding files changes their times, and they may be read-only
         let mut dirs: Vec<&Entry> = ix.entries.iter().filter(|e| e.kind == Kind::Dir && made.remove(ix.path(e))).collect(); dirs.sort_unstable_by(|a, b| ix.path(b).cmp(ix.path(a)));
-        for p in made { let q = root.join(std::ffi::OsStr::from_bytes(p)); fs::set_permissions(&q, fs::Permissions::from_mode(usual_mode())).map_err(io_at(&q))? } // those the archive has no entry for
+        for p in made { let q = at(root, p)?; os::set_mode_at(&q, os::usual_mode()).map_err(io_at(&q))? } // those the archive has no entry for
         for e in dirs {
-            let p = real(e); let f = File::open(&p).map_err(io_at(&p))?; f.set_permissions(fs::Permissions::from_mode(e.meta.mode & 0o777))?; set_time(&f, &e.meta)?;
+            let p = real(e)?; let f = os::open_dir(&p).map_err(io_at(&p))?; os::set_mode(&f, e.meta.mode & 0o777)?; set_time(&f, &e.meta)?;
         }
         Ok(()) })();
         if let Err(e) = end {
@@ -296,7 +298,7 @@ impl Archive {
             for e in ix.entries.iter().filter(|e| want(e)) { let mut p = ix.path(e); while ours.insert(p) { match memchr::memrchr(b'/', p) { Some(k) => p = &p[..k], None => break } } }
             return Err(part.back(e, &|p| ours.contains(p)))
         }
-        moves.done = true; if !inside { part.finish(dest, ix.root)? } said.extend(notes); Ok(Unpacked { files: n, bytes, notes: said, lost: hurts.into_iter().zip(parts).collect() })
+        moves.done = true; if !inside { part.finish(dest, ix.root)? } said.extend(notes); Ok(Unpacked { files: n, bytes, notes: said, refused, lost: hurts.into_iter().zip(parts).collect() })
     }
 
     /// The error if no file is whole: what is lost of the first ones, and how to get the rest. `some`: is there any?
@@ -309,20 +311,20 @@ impl Archive {
     /// Restores one file as `dest`. It gets its name when it is complete, and never that of something that is there. Several may be restored in one folder at the same time.
     pub fn unpack_file(&self, e: &Entry, dest: &Path, l: &Limits) -> Result<Vec<String>> {
         self.check_paths()?; let there = || Error::new("exists", format!("{} is there already, and was not touched", dest.display())); if fs::symlink_metadata(dest).is_ok() { return Err(there()) }
-        let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); let mut o = OpenOptions::new(); o.read(true).write(true).mode(0o600);
-        struct Part(Option<PathBuf>); impl Drop for Part { fn drop(&mut self) { if let Some(p) = &self.0 { let _ = fs::remove_file(p); } } }
-        let (f, mut part) = match o.clone().custom_flags(libc::O_TMPFILE).open(dir) { Ok(f) if Path::new("/proc/self/fd").exists() => (f, Part(None)), _ => {
-            let mut n = 0; loop { let p = dir.join(format!(".glass-file-{}-{n}", std::process::id())); match o.clone().create_new(true).open(&p) { Ok(f) => break (f, Part(Some(p))), Err(x) if x.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1, Err(x) => return Err(io_at(dest)(x)) } }
+        let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        struct Part(Option<PathBuf>); impl Drop for Part { fn drop(&mut self) { if let Some(p) = &self.0 { let _ = fs::remove_file(p); os::unfinished(None) } } }
+        let (f, mut part) = match os::nameless(dir) { Ok(f) if os::can_give_name() => (f, Part(None)), _ => {
+            let mut n = 0; loop { let p = dir.join(format!(".glass-file-{}-{n}", std::process::id())); match os::new_file(&p) { Ok(f) => { os::unfinished(Some(&p)); break (f, Part(Some(p))) } Err(x) if x.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1, Err(x) => return Err(io_at(dest)(x)) } }
         } };
         progress::begin("unpacked", e.size); let notes = self.each(l, &|x| x.path == e.path, &|| Box::new(|_, at, d| f.write_all_at(d, at).map_err(io_at(dest))), &|_| Ok(()))?;
-        f.set_permissions(fs::Permissions::from_mode(e.meta.mode & 0o777)).map_err(io_at(dest))?; set_time(&f, &e.meta)?;
-        match &part.0 { None => give_name(&f, dest), Some(p) => place(p, dest) }.map_err(|x| if x.kind() == std::io::ErrorKind::AlreadyExists { there() } else { io_at(dest)(x) })?; part.0 = None; Ok(notes)
+        os::set_mode(&f, e.meta.mode & 0o777).map_err(io_at(dest))?; set_time(&f, &e.meta)?;
+        match &part.0 { None => os::give_name(&f, dest), Some(p) => os::place(p, dest) }.map_err(|x| if x.kind() == std::io::ErrorKind::AlreadyExists { there() } else { io_at(dest)(x) })?; if part.0.take().is_some() { os::unfinished(None) } Ok(notes)
     }
 
     /// An error if a file or link that is wanted, or a folder it needs, would take the place of something in `dest`, which the user called `named`.
     fn room(&self, dest: &Path, named: &Path, want: &dyn Fn(&Entry) -> bool) -> Result<()> {
         let ix = &self.index; let (mut taken, mut n, mut dirs): (Vec<&[u8]>, _, HashMap<&[u8], Option<u64>>) = (vec![], 0u64, HashMap::new()); // folders that are needed, and on which disk they are, if there
-        let kind = |p: &[u8]| { let q = dest.join(std::ffi::OsStr::from_bytes(p)); match fs::symlink_metadata(&q) { Ok(m) => Ok(Some((m.is_dir(), m.dev()))), Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None), Err(e) => Err(io_at(&q)(e)) } };
+        let kind = |p: &[u8]| { let q = at(dest, p)?; match fs::symlink_metadata(&q) { Ok(m) => Ok(Some((m.is_dir(), os::disk_of(&m, &q).map_err(io_at(&q))?))), Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None), Err(e) => Err(io_at(&q)(e)) } };
         for e in ix.entries.iter().filter(|e| want(e)) {
             let p = ix.path(e);
             if e.kind != Kind::Dir && kind(p)?.is_some() { n += 1; taken.push(p) }
@@ -331,9 +333,9 @@ impl Archive {
             while !d.is_empty() && !dirs.contains_key(d) { let k = kind(d)?; dirs.insert(d, k.map(|k| k.1)); if k.is_some_and(|k| !k.0) { n += 1; taken.push(d) } d = &d[..memchr::memrchr(b'/', d).unwrap_or(0)] }
         }
         if n == 0 { // everything new is moved into a folder that is there: from one disk to another that cannot be done
-            let own = fs::metadata(dest).map_err(io_at(dest))?.dev();
+            let own = os::id_at(dest).map_err(io_at(dest))?.0;
             for e in ix.entries.iter().filter(|e| want(e)) { let mut p = ix.path(e); if e.kind == Kind::Dir && dirs[p].is_some() { continue }
-                while let Some(k) = memchr::memrchr(b'/', p) { p = &p[..k]; if let Some(d) = dirs[p] { if d != own { return Err(other_disk(&named.join(std::ffi::OsStr::from_bytes(p)))) } break } } }
+                while let Some(k) = memchr::memrchr(b'/', p) { p = &p[..k]; if let Some(d) = dirs[p] { if d != own { return Err(other_disk(&at(named, p)?)) } break } } }
             return Ok(())
         }
         taken.sort_unstable(); let names: Vec<_> = taken.iter().take(3).map(|p| String::from_utf8_lossy(p)).collect();
@@ -345,6 +347,10 @@ impl Archive {
 fn corrupt_list(h: &str) -> Error { Error::new("damaged", format!("{h}; every file is good")).fix("copy the archive again if there is another copy; or repair it: glass compact ARCHIVE") }
 /// `app.log.partial`, or if that is taken `app.log.partial-2` ...
 fn partial_name(n: &[u8], k: usize) -> Vec<u8> { let mut n = n.to_vec(); n.extend_from_slice(b".partial"); if k > 1 { n.extend_from_slice(format!("-{k}").as_bytes()) } n }
+/// A name that this system cannot have.
+fn no_name(n: &[u8], why: &str) -> Error { Error::new("name", format!("{}: {why}", String::from_utf8_lossy(n))) }
+/// Where a name of the archive belongs in a folder. An error only for a name that `unpack` should have left out before.
+fn at(root: &Path, n: &[u8]) -> Result<PathBuf> { Ok(root.join(os::path_of(n).map_err(|why| no_name(n, &why))?)) }
 /// Two names of the archive are one on this disk: going on would mix two files.
 fn same_name(p: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| if e.kind() != std::io::ErrorKind::AlreadyExists { io_at(p)(e) } else { Error::new("same-name", format!("{}: the archive has another name that is the same on this disk, perhaps but for upper and lower case; nothing was unpacked", p.file_name().unwrap_or_default().display())).fix("unpack onto a disk that tells such names apart, or the files one by one into different folders") }
@@ -353,25 +359,8 @@ fn other_disk(p: &Path) -> Error { Error::new("disk", format!("{} is on another 
 
 /// Moves to the places in a folder that holds files already. Unless `done`, everything is moved back.
 struct Moves { list: Vec<(PathBuf, PathBuf)>, done: bool }
-impl Moves { fn go(&mut self, from: PathBuf, to: PathBuf) -> Result<()> { place(&from, &to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Error::new("exists", format!("{} was made just now by something else, so nothing was unpacked", to.display())) } else if e.raw_os_error() == Some(libc::EXDEV) { other_disk(to.parent().unwrap_or(&to)) } else { io_at(&to)(e) })?; self.list.push((from, to)); Ok(()) } }
-impl Drop for Moves { fn drop(&mut self) { if !self.done { for (from, to) in self.list.iter().rev() { let _ = place(to, from); } } } }
-/// Gives a nameless file a name, unless something has it.
-pub fn give_name(f: &File, to: &Path) -> std::io::Result<()> {
-    let from = std::ffi::CString::new(format!("/proc/self/fd/{}", f.as_raw_fd())).unwrap(); let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    if unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-}
-/// Renames, but never over something that is there.
-pub fn place(from: &Path, to: &Path) -> std::io::Result<()> {
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap(); let (a, b) = (c(from), c(to));
-    if unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), 1 /* RENAME_NOREPLACE */) } == 0 { return Ok(()) }
-    let e = std::io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) { return Err(e) }
-    place_by_hand(from, to)
-}
-/// The same for file systems that do not know that flag.
-pub fn place_by_hand(from: &Path, to: &Path) -> std::io::Result<()> {
-    if !fs::symlink_metadata(from)?.is_dir() { match fs::hard_link(from, to) { Ok(()) => return fs::remove_file(from), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e), Err(_) => {} } }
-    if fs::symlink_metadata(to).is_ok() { return Err(std::io::ErrorKind::AlreadyExists.into()) } fs::rename(from, to)
-}
+impl Moves { fn go(&mut self, from: PathBuf, to: PathBuf) -> Result<()> { os::place(&from, &to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Error::new("exists", format!("{} was made just now by something else, so nothing was unpacked", to.display())) } else if e.kind() == std::io::ErrorKind::CrossesDevices { other_disk(to.parent().unwrap_or(&to)) } else { io_at(&to)(e) })?; self.list.push((from, to)); Ok(()) } }
+impl Drop for Moves { fn drop(&mut self) { if !self.done { for (from, to) in self.list.iter().rev() { let _ = os::place(to, from); } } } }
 
 /// Reads lines of files. Keeps the last blocks, for the next stretch is often near: as many as one stretch needed, or one for each kind of file, if there may be that many threads.
 /// `mark`: where the last stretch ended, so that the next one of the same file need not count its lines from the start of the block again.
@@ -420,39 +409,19 @@ impl Lines<'_> {
     }
 }
 
-/// Takes the lock on an archive that `add` holds while it writes. False: someone else has it.
-pub fn lock(f: &File, how: i32) -> bool { unsafe { libc::flock(f.as_raw_fd(), how | libc::LOCK_NB) == 0 } }
 /// Opens an archive and locks it: until the file is closed nobody else changes it (`write`: nor reads it to make another from it). `compact` or `pack --force` may have
 /// put another file in its place while we waited for the lock: then that one is opened. So the file is always the one that has the name.
-pub fn hold(p: &Path, write: bool, how: i32) -> Result<File> {
+pub fn hold(p: &Path, write: bool, how: Lock) -> Result<File> {
     for i in 0..20 {
         // a reader that looks whether an add is running holds the lock for a moment
         if i > 0 { std::thread::sleep(std::time::Duration::from_millis(10)) }
         let f = OpenOptions::new().read(true).write(write).open(p).map_err(missing(p))?;
         // where files cannot be locked, nothing can be changed; reading needs no more than that nobody is seen to change it
-        if !lock(&f, how) && (write || std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock) { continue }
+        if os::lock(&f, how).is_err_and(|e| write || e.kind() == std::io::ErrorKind::WouldBlock) { continue }
         if still(&f, p) { return Ok(f) }
     }
     Err(Error::new("busy", format!("another glasspack is changing {}, or reading it for a merge", p.display())).fix("wait until it is done"))
 }
 /// Does the name still lead to this file?
-pub fn still(f: &File, p: &Path) -> bool { let id = |m: std::io::Result<fs::Metadata>| m.ok().map(|m| (m.dev(), m.ino())); let a = id(f.metadata()); a.is_some() && a == id(fs::metadata(p)) }
-fn times(m: &Meta) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: m.mtime, tv_nsec: m.nanos.min(999_999_999) as _ }; [t, t] }
-fn set_time(f: &File, m: &Meta) -> Result<()> { if unsafe { libc::futimens(f.as_raw_fd(), times(m).as_ptr()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().into()) } }
-
-/// Permissions that `mkdir` gives a folder.
-pub fn usual_mode() -> u32 { 0o777 & !unsafe { let u = libc::umask(0o22); libc::umask(u); u } }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn never_over_something() {
-        let d = std::env::temp_dir().join(format!("glass-place-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let at = |s: &str| d.join(s);
-        for f in [place, place_by_hand] {
-            fs::create_dir_all(at("from/dir")).unwrap(); fs::create_dir(at("to")).unwrap(); fs::create_dir(at("to/empty")).unwrap(); for n in ["from/a", "from/b", "from/dir/c", "to/b"] { fs::write(at(n), n).unwrap() } std::os::unix::fs::symlink("nowhere", at("from/link")).unwrap();
-            for n in ["a", "dir", "link"] { f(&at("from").join(n), &at("to").join(n)).unwrap(); assert!(fs::symlink_metadata(at("from").join(n)).is_err()) } assert_eq!(fs::read(at("to/dir/c")).unwrap(), b"from/dir/c"); assert_eq!(fs::read_link(at("to/link")).unwrap(), Path::new("nowhere"));
-            for (a, b) in [("from/b", "to/b"), ("to/dir", "to/empty"), ("from/b", "to/link"), ("to/dir", "to/b")] { assert_eq!(f(&at(a), &at(b)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{a} {b}") } assert_eq!(fs::read(at("to/b")).unwrap(), b"to/b"); assert_eq!(fs::read(at("from/b")).unwrap(), b"from/b");
-            fs::remove_dir_all(&d).unwrap();
-        }
-    }
-}
+pub fn still(f: &File, p: &Path) -> bool { let a = os::id(f).ok(); a.is_some() && a == os::id_at(p).ok() }
+fn set_time(f: &File, m: &Meta) -> Result<()> { Ok(os::set_time(f, (m.mtime, m.nanos))?) }

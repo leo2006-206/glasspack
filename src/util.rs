@@ -27,10 +27,10 @@ pub const BOM: &[u8] = "\u{feff}".as_bytes();
 pub fn io_at(p: &Path) -> impl Fn(io::Error) -> Error + '_ { move |e| Error::new("io", format!("{}: {e}", p.display())) }
 /// A path as it can be pasted into a shell.
 pub fn shell(p: &Path) -> String {
-    let s = p.to_string_lossy(); if s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+,:@%=".contains(&c)) && !s.is_empty() && !s.starts_with('-') { s.into_owned() } else { format!("'{}'", s.replace('\'', "'\\''")) }
+    let s = p.to_string_lossy(); if s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+,:@%=".contains(&c)) && !s.is_empty() && !s.starts_with('-') { s.into_owned() } else { crate::os::quote(&s) }
 }
 /// The same for a file on the disk: one that begins with `-` must not be taken for an option.
-pub fn on_disk(p: &Path) -> String { use std::os::unix::ffi::OsStrExt; if p.as_os_str().as_bytes().starts_with(b"-") { shell(&Path::new(".").join(p)) } else { shell(p) } }
+pub fn on_disk(p: &Path) -> String { if p.as_os_str().as_encoded_bytes().starts_with(b"-") { shell(&Path::new(".").join(p)) } else { shell(p) } }
 /// The name most like `s`: the same but for case, or with one or two letters wrong, missing, added or swapped (one in short names).
 pub fn closest<'a>(s: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let low = |s: &str| s.to_lowercase().chars().take(100).collect::<Vec<char>>(); let a = low(s);

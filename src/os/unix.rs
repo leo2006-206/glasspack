@@ -1,0 +1,125 @@
+//! What Linux and macOS share. What each function promises stands in `mod.rs`.
+use super::{Id, Lock, Stamp};
+use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr}, fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
+    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}}}};
+pub use std::os::unix::fs::FileExt as At;
+
+pub(super) fn done(r: libc::c_int) -> io::Result<()> { if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) } }
+pub(super) fn c(p: &Path) -> io::Result<CString> { Ok(CString::new(p.as_os_str().as_bytes())?) }
+
+// names
+#[inline] pub fn name_of(p: &Path) -> Cow<'_, [u8]> { Cow::Borrowed(p.as_os_str().as_bytes()) }
+#[inline] pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> { Ok(Cow::Borrowed(Path::new(OsStr::from_bytes(name)))) }
+#[inline] pub fn word(b: &[u8]) -> &OsStr { OsStr::from_bytes(b) }
+#[inline] pub fn short(name: &OsStr) -> &OsStr { OsStr::from_bytes(&name.as_bytes()[..name.len().min(200)]) }
+pub fn quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
+
+// new files
+fn new() -> OpenOptions { let mut o = OpenOptions::new(); o.read(true).write(true).mode(0o600); o }
+#[inline] pub fn new_file(p: &Path) -> io::Result<File> { new().create_new(true).open(p) }
+#[inline] pub fn new_dir(p: &Path) -> io::Result<()> { DirBuilder::new().mode(0o700).create(p) }
+/// A file that loses its name at once.
+pub(super) fn unnamed(dir: &Path) -> io::Result<File> {
+    let mut n = 0; loop { let t = dir.join(format!(".glass-stdin-{}-{n}", std::process::id())); match new_file(&t) { Ok(f) => { fs::remove_file(&t)?; return Ok(f) } Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1, Err(e) => return Err(e) } }
+}
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> { fs::rename(from, to) }
+pub fn sync_dir(dir: &Path) { if let Ok(d) = File::open(dir) { let _ = d.sync_all(); } }
+
+// files that are there
+#[inline] pub fn open_itself(p: &Path) -> io::Result<File> { OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p) }
+#[inline] pub fn open_to_write(p: &Path) -> io::Result<File> { OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW).open(p) }
+#[inline] pub fn open_dir(p: &Path) -> io::Result<File> { File::open(p) }
+pub fn bad_spot(e: &io::Error) -> bool { e.raw_os_error() == Some(libc::EIO) }
+#[inline] fn of(m: &Metadata) -> Id { (m.dev(), m.ino()) }
+#[inline] pub fn id(f: &File) -> io::Result<Id> { Ok(of(&f.metadata()?)) }
+#[inline] pub fn id_at(p: &Path) -> io::Result<Id> { Ok(of(&fs::metadata(p)?)) }
+#[inline] pub fn id_of(m: &Metadata, _: impl FnOnce() -> PathBuf) -> io::Result<Id> { Ok(of(m)) }
+#[inline] pub fn is(m: &Metadata, _: impl FnOnce() -> PathBuf, id: Id) -> bool { of(m) == id }
+#[inline] pub fn disk_of(m: &Metadata, _: &Path) -> io::Result<u64> { Ok(m.dev()) }
+#[inline] pub fn stamp(_: &File, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
+#[inline] pub fn stamp_at(_: &Path, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
+#[inline] pub fn mtime(m: &Metadata) -> (i64, u32) { (m.mtime(), m.mtime_nsec() as u32) }
+fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: s, tv_nsec: nanos.min(999_999_999) as _ }; [t, t] }
+#[inline] pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { done(unsafe { libc::futimens(f.as_raw_fd(), times(t).as_ptr()) }) }
+#[inline] pub fn mode(m: &Metadata) -> u32 { m.mode() }
+#[inline] pub fn set_mode(f: &File, mode: u32) -> io::Result<()> { f.set_permissions(Permissions::from_mode(mode)) }
+#[inline] pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { fs::set_permissions(p, Permissions::from_mode(mode)) }
+pub fn usual_mode() -> u32 { 0o777 & !unsafe { let u = libc::umask(0o22); libc::umask(u); u as u32 } }
+#[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { Ok(fs::read_link(p)?.into_os_string().into_vec()) }
+pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
+    std::os::unix::fs::symlink(OsStr::from_bytes(target), at)?; let (p, t) = (c(at)?, times(time)); unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; Ok(None)
+}
+
+/// Owner and group. The archive holds neither: what `unpack` makes belongs to whoever runs it, and in some folders to the group of the folder.
+pub type Owner = (u32, u32);
+/// `true`: of a group.
+pub type OwnerNames = HashMap<(bool, u32), String>;
+#[inline] pub fn mine(m: &Metadata) -> bool { m.uid() == unsafe { libc::geteuid() } }
+#[inline] pub fn same_owner(a: &Metadata, b: &Metadata) -> bool { a.uid() == b.uid() }
+/// Tried, not computed: setgid folders, mount options and network disks each have their own rule. `nameless`: what there is of it.
+pub(super) fn born_by(d: &Path, nameless: impl Fn(&Path) -> io::Result<File>) -> Option<Owner> {
+    let of = |f: File| f.metadata().ok().map(|m| (m.uid(), m.gid()));
+    if let Ok(f) = nameless(d) { return of(f) }
+    let t = d.join(format!(".glass-owner-{}", std::process::id())); if let Ok(f) = new_file(&t) { let r = of(f); let _ = fs::remove_file(&t); return r }
+    let m = fs::metadata(d).ok()?; Some(unsafe { (libc::geteuid(), if m.mode() & 0o2000 != 0 { m.gid() } else { libc::getegid() }) })
+}
+pub fn foreign(m: &Metadata, back: Option<Owner>, names: &mut OwnerNames) -> Option<String> {
+    let back = back?; if (m.uid(), m.gid()) == back { return None }
+    let mut name = |group: bool, id: u32| names.entry((group, id)).or_insert_with(|| unsafe {
+        let p = if group { let g = libc::getgrgid(id); if g.is_null() { ptr::null() } else { (*g).gr_name } } else { let u = libc::getpwuid(id); if u.is_null() { ptr::null() } else { (*u).pw_name } };
+        if p.is_null() { id.to_string() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+    }).clone();
+    let mut v = vec![]; for (group, what, is, new) in [(false, "owner", m.uid(), back.0), (true, "group", m.gid(), back.1)] { if is != new { v.push(format!("its {what} is {}, and unpack would make that {}", name(group, is), name(group, new))) } } Some(v.join("; "))
+}
+pub fn limit(f: &File, from: &[Metadata]) {
+    if let Ok(m) = f.metadata() {
+        let one = |x: &Metadata| { let (may, others) = (x.mode() & 0o066, x.mode() & 0o006); if m.gid() != x.gid() { may & (others << 3 | others) } else { may } }; // another group than the folder's
+        let may = from.iter().fold(0o066, |a, x| a & one(x));
+        let _ = set_mode(f, 0o600 | usual_mode() & may); // some file systems have no permissions
+    }
+}
+/// `copy`: copies the attributes, an access list among them; false: not all of them.
+pub(super) fn like_by(f: &File, old: &File, copy: impl Fn(&File, &File) -> bool) -> io::Result<Vec<String>> {
+    let m = old.metadata()?; let mut said = vec![];
+    if (m.uid(), m.gid()) != f.metadata().map(|n| (n.uid(), n.gid()))? { let (u, g) = (Some(m.uid()), Some(m.gid())); let fd = |u, g| std::os::unix::fs::fchown(f, u, g); if fd(u, g).is_err() { let _ = fd(None, g); } }
+    let n = f.metadata()?; let mut mode = m.mode() & 0o7777;
+    if n.uid() != m.uid() { said.push("the archive belongs to you now: only root can keep another owner".into()) }
+    if n.gid() != m.gid() { mode &= !0o070 | (mode & 0o007) << 3; said.push("the archive has another group now, since you are not in the one it had; that group may do no more than everybody".into()) }
+    if n.gid() == m.gid() && !copy(old, f) { said.push("the archive had attributes or an access list that could not be kept".into()) }
+    if m.nlink() > 1 { said.push("the archive has other names (hard links); under those it stays as it was".into()) }
+    set_mode(f, mode)?; Ok(said)
+}
+
+// locks
+#[inline] pub fn lock(f: &File, how: Lock) -> io::Result<()> { done(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_NB | match how { Lock::Shared => libc::LOCK_SH, Lock::Alone => libc::LOCK_EX }) }) }
+#[inline] pub fn unlock(f: &File) { unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) }; }
+pub fn hold_dir(p: &Path) -> io::Result<File> { let f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(p)?; lock(&f, Lock::Alone)?; Ok(f) }
+pub fn hold_new_dir(p: &Path) -> io::Result<File> { let f = File::open(p)?; let _ = lock(&f, Lock::Alone); Ok(f) }
+
+// standard input and output
+static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// See `at_start!`.
+pub extern "C" fn look() { if unsafe { libc::fcntl(0, libc::F_GETFD) } == -1 { CLOSED.store(true, std::sync::atomic::Ordering::Relaxed) } }
+pub fn stdin_closed() -> Option<io::Error> { CLOSED.load(std::sync::atomic::Ordering::Relaxed).then(|| io::Error::from_raw_os_error(libc::EBADF)) }
+pub fn stdin() -> ManuallyDrop<File> { ManuallyDrop::new(unsafe { File::from_raw_fd(0) }) }
+pub fn stdout_is_pipe() -> bool { let mut s: libc::stat = unsafe { std::mem::zeroed() }; unsafe { libc::fstat(1, &mut s) == 0 && matches!(s.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK) } }
+pub fn columns(fd: i32) -> Option<usize> { let mut w: libc::winsize = unsafe { std::mem::zeroed() }; (unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut w) } == 0 && w.ws_col > 0).then_some(w.ws_col as usize) }
+pub fn colours() -> bool { std::env::var_os("TERM").is_some_and(|t| t != "dumb") }
+pub fn pipe_errors_here() { unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut()); } }
+
+// the program
+#[inline] pub fn run(f: fn() -> ExitCode) -> ExitCode { f() }
+pub fn config_dir() -> Option<PathBuf> { std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))) }
+
+// memory
+#[inline] pub unsafe fn map(n: usize, align: usize) -> *mut u8 {
+    // map a little more to find an aligned stretch, and give the ends back
+    let Some(more) = n.checked_add(align) else { return ptr::null_mut() };
+    let p = libc::mmap(ptr::null_mut(), more, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
+    if p == libc::MAP_FAILED { return ptr::null_mut() }
+    let start = (p as usize).div_ceil(align) * align; let head = start - p as usize;
+    if head > 0 { libc::munmap(p, head); }
+    if align - head > 0 { libc::munmap((start + n) as *mut c_void, align - head); }
+    start as *mut u8
+}
+#[inline] pub unsafe fn unmap(p: *mut u8, n: usize) { libc::munmap(p as *mut c_void, n); }

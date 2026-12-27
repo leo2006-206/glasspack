@@ -153,7 +153,7 @@ fn run(c: &[String], src: &[u8], most: usize, dst: &mut Vec<u8>) -> Result<()> {
     let read = std::thread::scope(|s| {
         s.spawn(move || {
             // a command that stops reading must give an error here, not end glasspack
-            unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut()); }
+            crate::os::pipe_errors_here();
             let _ = to.write_all(src); // too few bytes sent shows in what comes back
         });
         let r = from.take(most as u64 + 1).read_to_end(dst); // the pipe closes here, so the writer always ends

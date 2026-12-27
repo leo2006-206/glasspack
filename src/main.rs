@@ -1,6 +1,7 @@
 use clap::{Args, Parser, Subcommand};
-use std::{ffi::OsString, io::Write, os::unix::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, process::ExitCode};
-use glasspack::{add, holes, backend::Backend, change, compare, config, format::{Entry, Kind}, grep, out::Obj, pack, query, query::table::Table, screen, plan::{self, show, Limits}, progress, read::{Archive, ANOTHER}, scan::Scan, util::*, replace, walk, input, names::{self, from_top, patterns, Tops}};
+use globset::Candidate;
+use std::{ffi::OsString, io::Write, path::{Path, PathBuf}, process::ExitCode};
+use glasspack::{add, holes, backend::Backend, change, compare, config, format::{Entry, Kind}, grep, out::Obj, pack, query, query::table::Table, screen, plan::{self, show, Limits}, progress, read::{Archive, ANOTHER}, scan::Scan, util::*, replace, walk, input, os, names::{self, from_top, patterns, Tops}};
 
 #[global_allocator] static MEMORY: glasspack::mem::Alloc = glasspack::mem::Alloc;
 
@@ -424,7 +425,7 @@ fn chosen<'g>(a: &Archive, path: &Path, globs: &'g [std::ffi::OsString]) -> Resu
     let named = names(a, globs); let mut rest = vec![]; // the patterns
     for (g, _) in globs.iter().zip(&named).filter(|x| !x.1) { rest.push(g.to_str().ok_or_else(|| Error::new("no-match", format!("the archive has no {}, and as a pattern it is not UTF-8", g.display())).fix("a pattern can have ? in place of each odd character; glass ls shows the names"))?) }
     let set = patterns(rest.iter().copied())?; let all = globs.is_empty(); let (mut seen, mut hits) = (vec![false; rest.len()], vec![]);
-    if !rest.is_empty() { for e in &a.index.entries { set.matches_into(std::ffi::OsStr::from_bytes(a.index.path(e)), &mut hits); for h in &hits { seen[h / 2] = true } } }
+    if !rest.is_empty() { for e in &a.index.entries { set.matches_candidate_into(&Candidate::from_bytes(a.index.path(e)), &mut hits); for h in &hits { seen[h / 2] = true } } }
     if let Some(i) = seen.iter().position(|s| !s) {
         let g = rest[i]; let (like, run) = suggest(a, g, path); let run = run.filter(|_| like.starts_with("did")); let jq = g.trim(); let jq = jq.strip_prefix("select(").and_then(|r| r.strip_suffix(')')).unwrap_or(jq);
         return Err(Error::new("no-match", format!("no file in the archive matches '{g}'")).fix(
@@ -436,7 +437,7 @@ fn chosen<'g>(a: &Archive, path: &Path, globs: &'g [std::ffi::OsString]) -> Resu
             else if like.starts_with("see") && Path::new(g).exists() { format!("{like}; a pattern like *.log needs quotes, '*.log', or the shell puts in the names of the files here") } else { like }).run(run))
     }
     let whole = Tops::new(globs.iter().zip(&named).filter(|x| *x.1).map(|x| from_top(x.0))); let some = !rest.is_empty();
-    Ok(move |p: &[u8]| all || whole.of(p, &mut |_| true) || some && set.is_match(std::ffi::OsStr::from_bytes(p)))
+    Ok(move |p: &[u8]| all || whole.of(p, &mut |_| true) || some && set.is_match_candidate(&Candidate::from_bytes(p)))
 }
 
 fn range(msg: String, was: &str, want: &str) -> Error { Error::new("lines", msg).fix(format!("-L {want}")).run(Run::Swap(was.into(), want.into())) }
@@ -512,13 +513,13 @@ fn run(cli: Cli) -> Result<u8> {
             let whole = inputs.len() == 1 && stdin.is_none() && std::fs::metadata(folder).map_or(true, |m| m.is_dir());
             let dest = if whole {
                 let real = folder.canonicalize().map_err(|e| {
-                    let b = bytes(folder); let folder = PathBuf::from(std::ffi::OsStr::from_bytes(&b[..b.iter().rposition(|&c| c != b'/').map_or(b.len(), |i| i + 1)]));
+                    let b = bytes(folder); let folder = PathBuf::from(os::word(&b[..b.iter().rposition(|&c| c != b'/').map_or(b.len(), |i| i + 1)]));
                     let (left, x) = (replace::leaving(&folder), io_at(&folder)(e)); if !left.exists() { return x }
                     // it may hold the archive itself, or files made since: let `add` compare before anything more is deleted
                     let archive = output.clone().unwrap_or_else(|| { let mut n = folder.as_os_str().to_owned(); n.push(".glass"); n.into() });
                     x.fix(format!("there is a folder {0}. If a --delete-originals that was interrupted while deleting left it, it may hold files that are nowhere else. To finish that, with every file compared first: mv {0} {1} && glass add {2} {1}/. --delete-originals{3}", shell(&left), shell(&folder), shell(&archive), names::typed(&exclude)))
                 })?;
-                let own = { let mut b = bytes(folder); while b.len() > 1 { b = match b { [r @ .., b'/'] | [r @ .., b'/', b'.'] => r, _ => break } } Path::new(std::ffi::OsStr::from_bytes(b)) }; // `link/` is the folder it leads to
+                let own = { let mut b = bytes(folder); while b.len() > 1 { b = match b { [r @ .., b'/'] | [r @ .., b'/', b'.'] => r, _ => break } } Path::new(os::word(b)) }; // `link/` is the folder it leads to
                 if delete_originals && std::fs::symlink_metadata(own).is_ok_and(|m| m.is_symlink()) { return Err(Error::new("link", format!("{} is a link to a folder", folder.display())).fix("with --delete-originals, give the folder itself")) }
                 match output { Some(o) => o, None => {
                     let mut n = real.file_name().ok_or_else(|| Error::new("name", "this folder has no name").fix("name the archive with -o"))?.to_owned(); n.push(".glass");
@@ -544,7 +545,7 @@ fn run(cli: Cli) -> Result<u8> {
             notes(&r.notes); notes(&r.warnings); next(&unread(r.lost));
             if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); left_json(j, &scan); lost_json(j, r.lost); })? }
             else { say!("{}: {}, {} -> {} ({:.2}x) in {}{}", dest.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), r.bytes as f64 / r.packed as f64, speed(r.bytes), left(&scan) + &lost(r.lost)) }
-            if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, peak()) }
+            if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
             if delete_originals { return remove(&dest, &scan, whole.then_some(folder), &r.warnings, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
         }
@@ -559,7 +560,7 @@ fn run(cli: Cli) -> Result<u8> {
                 let mut more = String::new(); if x.replaced > 0 { more += &format!(", {} of them in place of an older version", x.replaced) } if x.same > 0 { more += &format!("; {} already there", x.same) }
                 say!("{}: added {}{more}; {} -> {} in {}{}", archive.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), speed(r.bytes), left(&x.scan) + &lost(r.lost))
             }
-            if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, peak()) }
+            if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
             if delete_originals { return remove(&archive, &x.scan, None, &r.warnings, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
         }
@@ -601,8 +602,8 @@ fn run(cli: Cli) -> Result<u8> {
             let a = open(&archive, l.memory)?; let m = chosen(&a, &archive, &globs)?;
             let want = |e: &Entry| m(a.index.path(e));
             // app.log.glass with nothing but app.log in it is that file, not a folder
-            if let ([e], None) = (&a.index.entries[..], &output) { let p = a.index.path(e); if matches!(e.kind, Kind::File(_)) && !p.contains(&b'/') && archive.file_name().and_then(|n| n.as_bytes().strip_suffix(b".glass")) == Some(p) {
-                let file = Path::new(std::ffi::OsStr::from_bytes(p)); let fix = |e: Error| if e.code == "exists" { e.fix(format!("move it away, or unpack into a folder: glass unpack {} -o FOLDER", on_disk(&archive))) } else { e };
+            if let ([e], None) = (&a.index.entries[..], &output) { let p = a.index.path(e); if matches!(e.kind, Kind::File(_)) && !p.contains(&b'/') && archive.file_name().and_then(|n| n.as_encoded_bytes().strip_suffix(b".glass")) == Some(p) {
+                let file = &*os::path_of(p).map_err(|why| Error::new("name", format!("{}: {why}", String::from_utf8_lossy(p))).fix("to read it: glass cat ARCHIVE"))?; let fix = |e: Error| if e.code == "exists" { e.fix(format!("move it away, or unpack into a folder: glass unpack {} -o FOLDER", on_disk(&archive))) } else { e };
                 let r = { let _shown = progress::show(mode); a.unpack_file(e, file, &l) };
                 let n = match r { Err(e) if matches!(e.code, "damaged" | "newer") => {
                     let v = a.survey(&l, &|_| true)?; let some = v.iter().any(|h| !h.good().is_empty()); if v.is_empty() || !(partial && some) { return Err(if v.is_empty() { e } else { a.none_whole(&v, some) }) }
@@ -612,12 +613,12 @@ fn run(cli: Cli) -> Result<u8> {
             } }
             let into = output.is_some(); // a folder that was not named is never mixed with what is there
             let dest = match output { Some(o) => o, None => {
-                let n = archive.file_name().unwrap_or_default().as_bytes(); let s = n.strip_suffix(b".glass").filter(|s| !s.is_empty()).ok_or_else(|| Error::new("name", "cannot tell which folder to create").fix("name it with -o"))?;
-                PathBuf::from(std::ffi::OsString::from_vec(s.to_vec()))
+                let n = archive.file_name().unwrap_or_default().as_encoded_bytes(); let s = n.strip_suffix(b".glass").filter(|s| !s.is_empty()).ok_or_else(|| Error::new("name", "cannot tell which folder to create").fix("name it with -o"))?;
+                PathBuf::from(os::word(s))
             } };
-            let r = { let _shown = progress::show(mode); a.unpack(&dest, &want, into, partial, &l)? }; let (n, size) = (r.files, r.bytes); notes(&r.notes);
+            let r = { let _shown = progress::show(mode); a.unpack(&dest, &want, into, partial, &l)? }; let (n, size) = (r.files, r.bytes); notes(&r.notes); notes(&r.refused.iter().map(|x| format!("not unpacked: {x}")).collect::<Vec<_>>());
             if !json { say!("{}: {}, {} in {}", dest.display(), glasspack::util::count(n as u64, "file"), show(size), speed(size)) }
-            let end = if r.lost.is_empty() { Ok(0) } else { partly(&a, &archive, &r.lost, n, partial, json) }?; if json { record(&|j| { j.str("folder", bytes(&dest)).num("files", n as u64).num("bytes", size); })? } Ok(end.max(cut_short(&a, &archive, &l, json)))
+            let end = if r.lost.is_empty() { Ok(0) } else { partly(&a, &archive, &r.lost, n, partial, json) }?; if json { record(&|j| { j.str("folder", bytes(&dest)).num("files", n as u64).num("bytes", size); })? } Ok(end.max(cut_short(&a, &archive, &l, json)).max(!r.refused.is_empty() as u8))
         }
         Cmd::Cat { archive, paths, lines, limits } => {
             let (l, (archive, paths)) = (limits.get()?, target(archive, paths)?); let a = open(&archive, l.memory)?; let files = named(&a, &archive, &paths, "cat", false, cli.one)?;
@@ -679,7 +680,7 @@ fn run(cli: Cli) -> Result<u8> {
             if let Some(t) = &mut table { t.end(&mut b); o.write_all(&b)? } o.flush()?; Ok(0)
         }
         Cmd::Grep { pattern, archive, globs, ignore_case, fixed, word, invert, count, files, context, after_context, before_context, page, width, bare, plain, limits, .. } => {
-            unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) }; // searching allocates per column
+            os::give_back_from(1 << 20); // searching allocates per column
             let (l, (archive, globs)) = (limits.get()?, target(archive, globs)?); let p = grep::Pattern::new(&pattern, grep::How { ignore_case, fixed, word })?;
             let a = open(&archive, l.memory).map_err(|e| if pattern.ends_with(".glass") && Path::new(&pattern).is_file() && !bytes(&archive).ends_with(b".glass") { let f = format!("the pattern comes first: glass grep {} {}", shell(&archive), shell(Path::new(&pattern))); let mut v = typed(); if let (Some(i), Some(j)) = (v.iter().position(|a| **a == *pattern), v.iter().position(|a| a == archive.as_os_str())) { v.swap(i, j) } e.fix(f).run(Run::Words(v)) } else { e })?;
             let (list, binary) = text_files(&a, &archive, &globs)?;
@@ -696,7 +697,7 @@ fn run(cli: Cli) -> Result<u8> {
             Ok((s.lines == 0) as u8)
         }
         Cmd::Query { archive, globs, r#where, select, count, sort, count_by, avg, std, percentile, parse, header, page, format, plain, limits } => {
-            unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
+            os::give_back_from(1 << 20);
             if let (true, Some(f)) = (json, format.as_deref().filter(|f| *f != "jsonl")) { return Err(Error::new("usage", format!("--json and --format {f} ask for different things")).fix("leave one of the two out")) }
             if let (true, Some(f)) = (count, format.as_deref().filter(|f| *f != "jsonl")) { return Err(Error::new("usage", format!("--format {f} has no effect together with --count (-c): it prints one number")).fix("leave one of the two out")) }
             let columns = matches!(format.as_deref(), Some("table" | "csv")); let (rows_json, table) = (json || format.as_deref() == Some("jsonl"), format.as_deref() == Some("table") || format.is_none() && screen::on(1));
@@ -788,7 +789,7 @@ fn cut_short(a: &Archive, archive: &Path, l: &Limits, json: bool) -> u8 { a.unfi
 fn unquoted(e: Error, w: &str) -> Error {
     if e.code != "where" || w.is_empty() || !w.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.[]-".contains(&c)) { return e }
     let e = Error::new("where", format!("the condition is only '{w}', without an operator and a value")); let t = typed(); let good = |c: &str| query::expr::parse(c, &mut Default::default()).is_ok();
-    let file = { use std::os::fd::AsFd; std::io::stdout().as_fd().try_clone_to_owned().ok().and_then(|f| std::fs::File::from(f).metadata().ok()).filter(|m| m.is_file()).and_then(|_| std::fs::read_link("/proc/self/fd/1").ok()).and_then(|p| Some(p.file_name()?.to_str()?.to_string())) }; // where a > would have sent the output
+    let file = os::stdout_file().and_then(|p| Some(p.file_name()?.to_str()?.to_string())); // where a > would have sent the output
     let i = t.windows(2).position(|x| (x[0] == "--where" || x[0] == "-w") && x[1] == w).map(|i| i + 2); let rest: Vec<&str> = i.map_or(&[][..], |i| &t[i..]).iter().map_while(|a| a.to_str().filter(|a| !a.starts_with('-'))).collect();
     let took = file.filter(|f| f == "=" || f.parse::<f64>().is_ok() && rest.is_empty()); let op = match took.as_deref() { Some("=") => ">= ".into(), Some(f) => format!("> {f}"), None => String::new() };
     let whole = (0..=rest.len()).rev().map(|k| (k, format!("{w} {op}{}", rest[..k].join(" ")).trim_end().to_string())).find(|(_, c)| good(c));
@@ -816,10 +817,10 @@ fn stdin_name(paths: &[PathBuf], name: Option<&std::ffi::OsStr>, delete_original
 /// `A.glass:FILE` is the file FILE in A.glass, unless that is what an archive is called; of several that are there the longest name counts. FILE comes before the other names.
 fn target(archive: PathBuf, mut paths: Vec<std::ffi::OsString>) -> Result<(PathBuf, Vec<std::ffi::OsString>)> {
     let b = bytes(&archive); let at: Vec<usize> = memchr::memmem::find_iter(b, b".glass:").map(|i| i + ".glass".len()).collect(); let Some(&first) = at.first() else { return Ok((archive, paths)) };
-    let path = |b: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(b)); if std::fs::metadata(&archive).is_ok_and(|m| m.is_file()) { return Ok((archive, paths)) }
+    let path = |b: &[u8]| PathBuf::from(os::word(b)); if std::fs::metadata(&archive).is_ok_and(|m| m.is_file()) { return Ok((archive, paths)) }
     let i = at.iter().rev().copied().find(|&i| std::fs::metadata(path(&b[..i])).is_ok_and(|m| m.is_file())).unwrap_or(first); let (a, f) = (path(&b[..i]), &b[i + 1..]);
     if f.is_empty() { return Err(Error::new("name", format!("no file is named after the colon in {}", archive.display())).fix(format!("the names are shown by: glass ls {}", shell(&a)))) }
-    paths.insert(0, std::ffi::OsString::from_vec(f.to_vec())); Ok((a, paths))
+    paths.insert(0, os::word(f).to_owned()); Ok((a, paths))
 }
 
 /// The files these names and patterns stand for: their numbers in the index, in this order. A name wins over a pattern. Without any: the only file, or, if they are
@@ -828,7 +829,7 @@ fn named(a: &Archive, archive: &Path, paths: &[std::ffi::OsString], verb: &str, 
     let is_file = |e: &Entry| matches!(e.kind, Kind::File(_)); let files = || a.index.entries.iter().enumerate().filter(|(_, e)| is_file(e)).map(|(i, _)| i as u32);
     if paths.is_empty() {
         let v: Vec<u32> = files().take(if all { usize::MAX } else { 2 }).collect(); if v.is_empty() { return Err(Error::new("no-file", "the archive holds no files")) } if all || v.len() == 1 { return Ok(v) }
-        let mut n: Vec<&[u8]> = files().map(|i| a.index.path(&a.index.entries[i as usize])).collect(); n.sort_unstable(); let one = on_disk(Path::new(std::ffi::OsStr::from_bytes(n[0])));
+        let mut n: Vec<&[u8]> = files().map(|i| a.index.path(&a.index.entries[i as usize])).collect(); n.sort_unstable(); let one = on_disk(Path::new(&*String::from_utf8_lossy(n[0])));
         return Err(Error::new("which", format!("the archive holds {} files, so name one: {}{}", n.len(), n.iter().take(3).map(|p| String::from_utf8_lossy(p)).collect::<Vec<_>>().join(", "), if n.len() > 3 { ", ..." } else { "" })).fix(format!("e.g. glass {} {} {one}{}   or '*' for all of them; glass ls shows the names", verb.split(' ').next().unwrap(), shell(archive), verb.find(' ').map_or("", |i| &verb[i..]))))
     }
     // many names are looked up in one walk through the list; for a few of them a walk each is faster, for it ends where the name is
@@ -836,8 +837,8 @@ fn named(a: &Archive, archive: &Path, paths: &[std::ffi::OsString], verb: &str, 
     let place = |b: &[u8]| { let b = b.strip_prefix(b"./").unwrap_or(b); if many { at.get(b).copied() } else { a.index.entries.iter().position(|e| a.index.path(e) == b).map(|i| i as u32) } }; let entry = |b: &[u8]| place(b).map(|i| &a.index.entries[i as usize]); let mut found = vec![];
     for p in paths {
         // a name need not be UTF-8; a pattern must be
-        if let Some(i) = place(p.as_bytes()).or_else(|| place(p.as_bytes().strip_prefix(b"/")?)).filter(|&i| is_file(&a.index.entries[i as usize])) { found.push(i); continue }
-        let n = found.len(); let one = std::slice::from_ref(p); let slash = |mut b: &[u8]| { b = b.strip_prefix(b"./").unwrap_or(b); while let Some(c) = b.strip_prefix(b"/") { b = c } while let Some(c) = b.strip_suffix(b"/") { b = c } entry(b).is_some_and(|e| e.kind == Kind::Dir) }; let folder = slash(p.as_bytes()); let p = &*p.to_string_lossy();
+        if let Some(i) = place(p.as_encoded_bytes()).or_else(|| place(p.as_encoded_bytes().strip_prefix(b"/")?)).filter(|&i| is_file(&a.index.entries[i as usize])) { found.push(i); continue }
+        let n = found.len(); let one = std::slice::from_ref(p); let slash = |mut b: &[u8]| { b = b.strip_prefix(b"./").unwrap_or(b); while let Some(c) = b.strip_prefix(b"/") { b = c } while let Some(c) = b.strip_suffix(b"/") { b = c } entry(b).is_some_and(|e| e.kind == Kind::Dir) }; let folder = slash(p.as_encoded_bytes()); let p = &*p.to_string_lossy();
         if p.contains(['*', '?', '[', '{']) || folder && !only { let m = chosen(a, archive, one)?; found.extend(files().filter(|&i| m(a.index.path(&a.index.entries[i as usize])))) }
         if found.len() > n { continue }
         let q = p.trim_start_matches("./").trim_matches('/');
@@ -851,12 +852,12 @@ fn named(a: &Archive, archive: &Path, paths: &[std::ffi::OsString], verb: &str, 
 
 /// What `rm` takes away: numbers of entries. A name is that of a file, link or folder, from the top, a folder with all that is in it; only what is no name is a pattern.
 fn leaving(a: &Archive, archive: &Path, paths: &[std::ffi::OsString]) -> Result<Vec<u32>> {
-    let mut gone = vec![false; a.index.entries.len()]; let bare = |p: &'_ std::ffi::OsString| { let b = p.as_bytes(); let b = b.strip_prefix(b"./").unwrap_or(b); let b = b.strip_prefix(b"/").unwrap_or(b); (b.len() - b.iter().rev().take_while(|&&c| c == b'/').count(), p.len() - b.len()) };
-    let cut = |p| { let (n, from) = bare(p); &p.as_bytes()[from..from + n] };
+    let mut gone = vec![false; a.index.entries.len()]; let bare = |p: &'_ std::ffi::OsString| { let b = p.as_encoded_bytes(); let b = b.strip_prefix(b"./").unwrap_or(b); let b = b.strip_prefix(b"/").unwrap_or(b); (b.len() - b.iter().rev().take_while(|&&c| c == b'/').count(), p.len() - b.len()) };
+    let cut = |p| { let (n, from) = bare(p); &p.as_encoded_bytes()[from..from + n] };
     // for each name what it is or holds, in one walk through the list
     let t = Tops::new(paths.iter().map(cut)); let mut of: std::collections::HashMap<&[u8], Vec<u32>> = Default::default(); for (i, e) in a.index.entries.iter().enumerate() { t.of(a.index.path(e), &mut |n| { of.entry(n).or_default().push(i as u32); false }); }
     for p in paths {
-        let b = cut(p); let folder = p.as_bytes().ends_with(b"/");
+        let b = cut(p); let folder = p.as_encoded_bytes().ends_with(b"/");
         let mut any = false; let mut take = |i: usize| { gone[i] = true; any = true };
         for &i in of.get(b).into_iter().flatten() { let e = &a.index.entries[i as usize]; if !folder || e.kind == Kind::Dir || a.index.path(e).len() > b.len() { take(i as usize) } }
         if any { continue } let p = &*p.to_string_lossy();
@@ -944,7 +945,7 @@ fn compared(a: &Archive, archive: &Path, folder: &Path, r: compare::Compared, js
     if r.common == 0 && !a.index.entries.is_empty() && r.files > 0 { notes(&["no name is on both sides: is this the folder that was packed?".into()]) }
     Ok(!equal as u8)
 }
-fn bytes(p: &Path) -> &[u8] { p.as_os_str().as_bytes() }
+fn bytes(p: &Path) -> &[u8] { p.as_os_str().as_encoded_bytes() }
 
 fn info(archive: &Path, a: &Archive, json: bool) -> Result<()> {
     let ix = &a.index; let (unused, spare) = change::spare(ix, &|_| false);
@@ -989,7 +990,6 @@ fn suggest(a: &Archive, typed: &str, archive: &Path) -> (String, Option<Run>) {
     let mut v: Vec<&[u8]> = paths().filter(|q| last(q) == near.as_bytes()).collect(); let of = |q: &[u8]| q[..q.len() - near.len()].strip_suffix(b"/").unwrap_or(b"") == folder.as_bytes();
     if let Some(&q) = v.iter().find(|q| of(q)) { return mean(&[q]) } let depth = |q: &[u8]| memchr::memchr_iter(b'/', q).count(); let least = v.iter().map(|q| depth(q)).min(); v.retain(|q| Some(depth(q)) == least); v.sort_unstable(); v.truncate(3); mean(&v)
 }
-fn peak() -> String { std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(|l| l[6..].trim().to_string())).unwrap_or_default() }
 
 fn failed(e: &Error, json: bool) -> ExitCode {
     let run = e.run.as_ref().and_then(command);
@@ -1013,17 +1013,17 @@ fn commands() -> clap::Command {
 }
 /// `head -5` and `tail -5` stand for `-n5`, but not where an option waits for its value.
 fn short(mut v: Vec<OsString>) -> Vec<OsString> {
-    let end = v.iter().position(|a| a == "--").unwrap_or(v.len()); let Some(c) = v[..end].iter().skip(1).position(|a| !a.as_bytes().starts_with(b"-")).map(|i| i + 1).filter(|&i| v[i] == "head" || v[i] == "tail") else { return v };
-    for i in c + 1..end { let n = v[i].as_bytes(); if n.len() > 1 && n[0] == b'-' && n[1..].iter().all(u8::is_ascii_digit) && !["-n", "--lines", "-j", "--threads", "--memory"].iter().any(|o| v[i - 1] == *o) { v[i] = OsString::from_vec([b"-n", &n[1..]].concat()) } } v
+    let end = v.iter().position(|a| a == "--").unwrap_or(v.len()); let Some(c) = v[..end].iter().skip(1).position(|a| !a.as_encoded_bytes().starts_with(b"-")).map(|i| i + 1).filter(|&i| v[i] == "head" || v[i] == "tail") else { return v };
+    for i in c + 1..end { let n = v[i].as_encoded_bytes(); if n.len() > 1 && n[0] == b'-' && n[1..].iter().all(u8::is_ascii_digit) && !["-n", "--lines", "-j", "--threads", "--memory"].iter().any(|o| v[i - 1] == *o) { v[i] = os::word(&[b"-n", &n[1..]].concat()).to_owned() } } v
 }
 /// The words after `glass`.
 fn typed() -> Vec<OsString> { std::env::args_os().skip(1).collect() }
 /// The command that an error proposes, ready for a shell. None, if the parser does not take it, or if it would remove, replace or delete something: that is for the user to type.
 fn command(r: &Run) -> Option<String> {
     let v = match r { Run::Words(v) => v.clone(), Run::Swap(x, y) => {
-        let (mut n, join) = (0, |a: &[u8], b: &[u8]| OsString::from_vec([a, b].concat()));
-        let v = typed().into_iter().map(|a| { let (b, x) = (a.as_bytes(), x.as_bytes()); // alone, before a = or, as in A.glass:FILE, after a colon
-            let new = if b == x { y.clone() } else if let Some(r) = b.strip_prefix(x).filter(|r| x.starts_with(b"--") && r.starts_with(b"=")) { join(y.as_bytes(), r) } else if let Some(h) = b.strip_suffix(x).filter(|h| h.ends_with(b".glass:")) { join(h, y.as_bytes()) } else { return a };
+        let (mut n, join) = (0, |a: &[u8], b: &[u8]| os::word(&[a, b].concat()).to_owned());
+        let v = typed().into_iter().map(|a| { let (b, x) = (a.as_encoded_bytes(), x.as_encoded_bytes()); // alone, before a = or, as in A.glass:FILE, after a colon
+            let new = if b == x { y.clone() } else if let Some(r) = b.strip_prefix(x).filter(|r| x.starts_with(b"--") && r.starts_with(b"=")) { join(y.as_encoded_bytes(), r) } else if let Some(h) = b.strip_suffix(x).filter(|h| h.ends_with(b".glass:")) { join(h, y.as_encoded_bytes()) } else { return a };
             n += 1; new }).collect(); if n != 1 { return None } v } };
     match <Cli as Parser>::try_parse_from(short(std::iter::once("glass".into()).chain(v.iter().cloned()).collect())).ok()?.cmd {
         Cmd::Rm { .. } | Cmd::Pack { force: true, .. } | Cmd::Pack { delete_originals: true, .. } | Cmd::Add { force: true, .. } | Cmd::Add { delete_originals: true, .. } | Cmd::Merge { force: true, .. } => return None, _ => {} }
@@ -1040,11 +1040,11 @@ fn places(c: &Cmd) -> Option<(&'static str, PathBuf, Vec<OsString>)> {
 }
 /// Better advice for what only the whole command tells: names in the wrong order, an archive that is still to be made, a folder to unpack into.
 fn advise(e: Error, verb: &str, archive: &Path, paths: &[OsString]) -> Error {
-    let t = typed(); let at = |x: &std::ffi::OsStr| t.iter().position(|a| a == x); let ends = |p: &std::ffi::OsStr| p.as_bytes().ends_with(b".glass"); let gone = e.code == "io" && std::fs::symlink_metadata(archive).is_err();
+    let t = typed(); let at = |x: &std::ffi::OsStr| t.iter().position(|a| a == x); let ends = |p: &std::ffi::OsStr| p.as_encoded_bytes().ends_with(b".glass"); let gone = e.code == "io" && std::fs::symlink_metadata(archive).is_err();
     if gone || e.code == "not-glass" {
         if let (false, Some(p)) = (ends(archive.as_os_str()), paths.iter().find(|p| ends(p) && Path::new(p).is_file())) { if let (Some(i), Some(j)) = (at(archive.as_os_str()), at(p)) {
             let mut v = t.clone(); let word = archive.to_str().unwrap_or("*");
-            if verb == "grep" && i > 1 && i < j && t[i - 1..j].iter().all(|a| !a.as_bytes().starts_with(b"-")) && !Archive::open(Path::new(p), 256 << 20).is_ok_and(|a| a.find(word.as_bytes()).is_some() || word.contains(['*', '/'])) {
+            if verb == "grep" && i > 1 && i < j && t[i - 1..j].iter().all(|a| !a.as_encoded_bytes().starts_with(b"-")) && !Archive::open(Path::new(p), 256 << 20).is_ok_and(|a| a.find(word.as_bytes()).is_some() || word.contains(['*', '/'])) {
                 let whole = t[i - 1..j].join(std::ffi::OsStr::new(" ")); v.splice(i - 1..j, [whole]); return e.fix("a pattern with spaces in it needs quotes").run(Run::Words(v))
             }
             if i < j { let a = v.remove(j); v.insert(i, a) } let run = Run::Words(v); let c = command(&run).filter(|_| t[0] != "--json").map_or(String::new(), |c| format!(": {c}")); return e.fix(format!("the archive comes first{c}")).run(run)
@@ -1055,8 +1055,8 @@ fn advise(e: Error, verb: &str, archive: &Path, paths: &[OsString]) -> Error {
         }
     }
     if let (Some(g), "no-match", "unpack", true) = (paths.last(), e.code, verb, e.fix.as_ref().is_some_and(|f| !f.starts_with("did you mean"))) {
-        let b = g.as_bytes(); if e.msg.contains(&format!("'{}'", g.to_string_lossy())) && (b.ends_with(b"/") || Path::new(g).is_dir()) { if let Some(i) = at(g) {
-            let mut v = t; let mut to = v.remove(i); if b.len() > 1 && b.ends_with(b"/") { to = OsString::from_vec(b[..b.len() - 1].to_vec()) } v.extend(["-o".into(), to]); return e.fix("a folder to unpack into belongs to -o").run(Run::Words(v))
+        let b = g.as_encoded_bytes(); if e.msg.contains(&format!("'{}'", g.to_string_lossy())) && (b.ends_with(b"/") || Path::new(g).is_dir()) { if let Some(i) = at(g) {
+            let mut v = t; let mut to = v.remove(i); if b.len() > 1 && b.ends_with(b"/") { to = os::word(&b[..b.len() - 1]).to_owned() } v.extend(["-o".into(), to]); return e.fix("a folder to unpack into belongs to -o").run(Run::Words(v))
         } }
     }
     e
@@ -1118,7 +1118,7 @@ fn usage(e: &clap::Error) -> Error {
         (clap::error::ErrorKind::UnknownArgument, Some(s)) if arg.starts_with("--") => s.get_arguments().filter(|a| !a.is_hide_set()).filter_map(|a| a.get_long()).chain(["json", "help", "examples"]).map(|n| format!("--{n}")).collect(), _ => vec![] };
     let bad = if sub.is_empty() { arg } else { &sub }; let whole: Vec<&String> = names.iter().filter(|n| bad.len() > 4 && n.starts_with(bad)).collect(); let to_print = matches!(bad, "more" | "less" | "view" | "show" | "print" | "get" | "open" | "read"); let near = if to_print || !habit.is_empty() { None } else if let [n] = whole[..] { Some(&n[..]) } else { closest(bad, names.iter().map(|n| n.as_str())) };
     let swap = near.or(match (&verb[..], bad) { ("grep", "--max-count") | ("grep" | "query", "-n" | "--top" | "--head" | "--first") => Some("--limit"), ("pack" | "add" | "append", "--ignore") => Some("--exclude"),
-        _ if to_print => Some(if typed().iter().filter(|a| !a.as_bytes().starts_with(b"-")).count() > 2 { "cat" } else { "ls" }), _ => None }).map(|n| Run::Swap(bad.into(), n.into()));
+        _ if to_print => Some(if typed().iter().filter(|a| !a.as_encoded_bytes().starts_with(b"-")).count() > 2 { "cat" } else { "ls" }), _ => None }).map(|n| Run::Swap(bad.into(), n.into()));
     let longer = names.iter().filter(|n| n.len() > 5 && bad.starts_with(n.as_str())).max_by_key(|n| n.len()); let like = near.or(longer.map(|n| &n[..])).map(|s| format!("did you mean {s}?"));
     let own = if e.kind() == clap::error::ErrorKind::UnknownArgument && near.is_none() { c.find_subcommand(&verb).map(|s| s.clone().bin_name(format!("glass {verb}")).render_usage().to_string()) } else { None }; // that of clap names what it takes for near
     let line = own.as_deref().unwrap_or(&all).lines().find_map(|l| l.strip_prefix("Usage: ")).map(|l| format!("{l}   (glass help{} shows more)", if sub.is_empty() && !verb.is_empty() { format!(" {verb}") } else { String::new() }));
@@ -1155,25 +1155,20 @@ fn idle(c: &clap::Command, m: &clap::ArgMatches) -> Result<()> {
     Ok(())
 }
 
-/// Before Rust begins, which opens /dev/null in the place of a standard input that is closed: then nothing shows that it was.
-#[used] #[unsafe(link_section = ".init_array")] static EARLY: extern "C" fn() = { extern "C" fn look() { if unsafe { libc::fcntl(0, libc::F_GETFD) } == -1 { input::CLOSED.store(true, std::sync::atomic::Ordering::Relaxed) } } look };
-
-fn main() -> ExitCode {
+glasspack::at_start!();
+fn main() -> ExitCode { os::run(all) }
+fn all() -> ExitCode {
     let t = typed(); let mut before = t.iter().take_while(|a| *a != "--").map(|a| a.to_string_lossy()).peekable(); while let Some(a) = before.next() { if a == "--json" || matches!(&a[..], "--format=csv" | "--format=jsonl") || a == "--format" && before.peek().is_some_and(|f| f == "csv" || f == "jsonl") { screen::plain() } }
     let c = answer(); screen::end(); c
 }
 fn answer() -> ExitCode {
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL); // `glass cat ... | head` ends quietly
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10); // big buffers go back to the system when freed, so --memory holds
-        libc::mallopt(libc::M_ARENA_MAX, 4);
-    }
-    let t = typed(); let end = t.iter().position(|a| a == "--").unwrap_or(t.len()); let name = || t[..end].iter().find(|a| !a.as_bytes().starts_with(b"-") && *a != "help").map_or("".into(), |a| a.to_string_lossy());
+    os::begin();
+    let t = typed(); let end = t.iter().position(|a| a == "--").unwrap_or(t.len()); let name = || t[..end].iter().find(|a| !a.as_encoded_bytes().starts_with(b"-") && *a != "help").map_or("".into(), |a| a.to_string_lossy());
     if t[..end].iter().any(|a| a == "--examples") || t.len() == 1 && t[0] == "examples" { if let Some(x) = examples(&name().replace("examples", "")) { return match screen::page(&x, &x, 1) { Ok(()) => ExitCode::SUCCESS, Err(e) => failed(&e.into(), false) } } }
     let mut c = commands(); let m = c.try_get_matches_from_mut(short(std::env::args_os().collect()));
     let cli = match m.and_then(|m| { let x = <Cli as clap::FromArgMatches>::from_arg_matches(&m)?; Ok((x, idle(&c, &m))) }) { Ok((c, Ok(()))) => c, Ok((c, Err(e))) => return failed(&e, c.json), Err(e) => { if !e.use_stderr() || e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { let fd = if e.use_stderr() { 2 } else { 1 }; if !screen::on(fd) { e.exit() } let t = e.render(); let _ = screen::page(&t.to_string(), &t.ansi().to_string(), fd); return ExitCode::from(e.exit_code() as u8) }
         return failed(&usage(&e), std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a == "--json")) } }; let json = cli.json;
-    let places = places(&cli.cmd); let r = run(cli).map_err(|e| match &places { Some((c, a, p)) => advise(e, c, a, p), None => e }); if std::env::var_os("GLASS_STATS").is_some() { eprintln!("peak {}", peak()) }
+    let places = places(&cli.cmd); let r = run(cli).map_err(|e| match &places { Some((c, a, p)) => advise(e, c, a, p), None => e }); if std::env::var_os("GLASS_STATS").is_some() { eprintln!("peak {}", os::peak()) }
     match r {
         Ok(c) => ExitCode::from(c),
         Err(e) => failed(&e, json),

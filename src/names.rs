@@ -1,6 +1,7 @@
 //! Names and patterns of files in an archive, and `--exclude`, which leaves out what they fit.
 use crate::{scan::Root, util::*};
-use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, os::unix::ffi::OsStrExt, path::Path, sync::atomic::{AtomicBool, Ordering::Relaxed}};
+use globset::Candidate;
+use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, path::Path, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
 /// The patterns, two for each: the files it names, and what is in the folders it names.
 pub fn patterns<'g>(globs: impl Iterator<Item = &'g str>) -> Result<globset::GlobSet> {
@@ -14,7 +15,7 @@ pub fn patterns<'g>(globs: impl Iterator<Item = &'g str>) -> Result<globset::Glo
 }
 /// A name from the top of the archive: without `./` or slashes around it.
 pub fn from_top(g: &OsStr) -> &[u8] {
-    let mut b = g.as_bytes(); while let Some(r) = b.strip_prefix(b"./") { b = r } while let Some(r) = b.strip_prefix(b"/") { b = r } while let Some(r) = b.strip_suffix(b"/") { b = r } b
+    let mut b = g.as_encoded_bytes(); while let Some(r) = b.strip_prefix(b"./") { b = r } while let Some(r) = b.strip_prefix(b"/") { b = r } while let Some(r) = b.strip_suffix(b"/") { b = r } b
 }
 /// Names to look for among many paths. `first`: bytes they begin with, `long`: is there one of this length? Most paths need no more than that.
 pub struct Tops<'g> { pub set: HashSet<&'g [u8]>, first: [bool; 256], long: Vec<bool> }
@@ -38,7 +39,7 @@ impl Leave {
     /// `stdin`: the name that the standard input gets; if that were left out it is an error, for it cannot be read again. None: nothing is left out.
     pub fn new(given: &[OsString], roots: &[Root], stdin: Option<&[u8]>) -> Result<Option<Leave>> {
         if given.is_empty() { return Ok(None) }
-        let mut l = Leave { given: given.to_vec(), names: HashMap::new(), rest: vec![], set: globset::GlobSet::empty(), folders: given.iter().map(|g| g.as_bytes().ends_with(b"/")).collect(), seen: given.iter().map(|_| AtomicBool::new(false)).collect(), more: given.iter().map(|_| AtomicBool::new(false)).collect() };
+        let mut l = Leave { given: given.to_vec(), names: HashMap::new(), rest: vec![], set: globset::GlobSet::empty(), folders: given.iter().map(|g| g.as_encoded_bytes().ends_with(b"/")).collect(), seen: given.iter().map(|_| AtomicBool::new(false)).collect(), more: given.iter().map(|_| AtomicBool::new(false)).collect() };
         let mut text = vec![];
         for (i, g) in given.iter().enumerate() {
             let top = from_top(g); let folder = l.folders[i];
@@ -56,15 +57,15 @@ impl Leave {
         let mut any = false; let mut hit = |i: usize| { any = true; if !self.seen[i].load(Relaxed) { self.seen[i].store(true, Relaxed) } };
         if !self.names.is_empty() { for k in memchr::memchr_iter(b'/', p).chain([p.len()]) { for &i in self.names.get(&p[..k]).into_iter().flatten() { hit(i) } } }
         if !self.rest.is_empty() {
-            let mut found = vec![]; self.set.matches_into(OsStr::from_bytes(p), &mut found); for k in &found { let i = self.rest[k / 2]; if dir || !self.folders[i] { hit(i) } }
-            if self.rest.iter().any(|&i| self.folders[i]) { for k in memchr::memchr_iter(b'/', p) { self.set.matches_into(OsStr::from_bytes(&p[..k]), &mut found); for k in &found { let i = self.rest[k / 2]; if self.folders[i] { hit(i) } } } }
+            let mut found = vec![]; self.set.matches_candidate_into(&Candidate::from_bytes(p), &mut found); for k in &found { let i = self.rest[k / 2]; if dir || !self.folders[i] { hit(i) } }
+            if self.rest.iter().any(|&i| self.folders[i]) { for k in memchr::memchr_iter(b'/', p) { self.set.matches_candidate_into(&Candidate::from_bytes(&p[..k]), &mut found); for k in &found { let i = self.rest[k / 2]; if self.folders[i] { hit(i) } } } }
         }
         any
     }
     /// Something goes in: does it have a name that was taken for that of another one?
     pub fn stays(&self, p: &[u8], dir: bool) {
         let Some(k) = memchr::memrchr(b'/', p) else { return };
-        for &i in self.names.get(&p[k + 1..]).into_iter().flatten() { if !self.given[i].as_bytes().starts_with(b"/") && (dir || !self.folders[i]) { self.more[i].store(true, Relaxed) } }
+        for &i in self.names.get(&p[k + 1..]).into_iter().flatten() { if !self.given[i].as_encoded_bytes().starts_with(b"/") && (dir || !self.folders[i]) { self.more[i].store(true, Relaxed) } }
     }
     /// Did each of them fit something?
     pub fn all_seen(&self) -> bool { self.seen.iter().all(|s| s.load(Relaxed)) }

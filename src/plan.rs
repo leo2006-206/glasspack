@@ -45,10 +45,7 @@ pub fn parse_size(s: &str) -> std::result::Result<usize, String> {
 }
 pub fn default_threads() -> usize { std::thread::available_parallelism().map_or(1, |n| n.get()) }
 /// A quarter of RAM.
-pub fn default_memory() -> usize {
-    let kb = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemTotal"))?.split_whitespace().nth(1)?.parse::<usize>().ok());
-    kb.map_or(2 << 30, |k| k * 1024 / 4)
-}
+pub fn default_memory() -> usize { crate::os::memory().map_or(2 << 30, |n| n / 4) }
 pub fn too_small(need: u64, why: &str) -> Error {
     // round up to a whole 10 MiB so that the number can be typed back
     let m = need.div_ceil(10 << 20) * 10;

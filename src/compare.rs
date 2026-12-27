@@ -1,7 +1,7 @@
 //! `verify ARCHIVE FOLDER`: does the folder still hold what the archive holds? Every file of the archive is read and checked as `verify` does, and
 //! at the same time compared byte for byte with the one in the folder.
-use crate::{format::*, plan::Limits, read::Archive, scan::{Own, Root, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, os::unix::{ffi::OsStrExt, fs::{FileExt, OpenOptionsExt}}, path::{Path, PathBuf}, sync::atomic::{AtomicU8, Ordering::Relaxed}};
+use crate::{format::*, os::{self, At}, plan::Limits, read::Archive, scan::{Own, Root, Scan}, util::*};
+use std::{collections::{HashMap, HashSet}, fs::{self, File}, path::{Path, PathBuf}, sync::atomic::{AtomicU8, Ordering::Relaxed}};
 
 /// `New`: only in the folder. `Missing`: only in the archive. `Unread`: cannot be read in the folder, so nobody knows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -15,9 +15,9 @@ const CHANGED: u8 = 1;
 const UNREAD: u8 = 2;
 
 pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result<Compared> {
-    let ix = &a.index; let reading = a.reading(ix.pieces.iter().map(|p| p.block))?; let me = a.file().metadata()?;
+    let ix = &a.index; let reading = a.reading(ix.pieces.iter().map(|p| p.block))?; let me = os::id(a.file())?;
     if !fs::metadata(folder).map_err(io_at(folder))?.is_dir() { return Err(Error::new("folder", format!("{} is not a folder", folder.display())).fix(format!("give the folder that was packed; one file: glass cat {} FILE | cmp - {}", shell(archive), shell(folder)))) }
-    let scan = Scan::new(vec![Root::contents(folder)], &[Own::new(&me, archive, true)], None, (l.memory / 2).max(32 << 20), l.threads.min(8), &|n, list, said| crate::plan::least_to_read(&reading, ix.memory() + list * 2 + said * 2 + n * 200))?;
+    let scan = Scan::new(vec![Root::contents(folder)], &[Own::new(me, archive, true)], None, (l.memory / 2).max(32 << 20), l.threads.min(8), &|n, list, said| crate::plan::least_to_read(&reading, ix.memory() + list * 2 + said * 2 + n * 200))?;
     let there: HashMap<&[u8], usize> = scan.items.iter().enumerate().map(|(i, x)| (scan.path(x), i)).collect();
     let mut inner: HashSet<&[u8]> = HashSet::new(); // folders that have something in them, on one side or the other
     for p in ix.entries.iter().map(|e| ix.path(e)).chain(scan.items.iter().map(|i| scan.path(i))) { let mut p = p; while let Some(k) = memchr::memrchr(b'/', p) { p = &p[..k]; if !inner.insert(p) { break } } }
@@ -32,7 +32,7 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
         let x = &scan.items[i]; seen[i] = true; common += 1;
         match (e.kind, x.kind) {
             (Kind::Dir, Kind::Dir) => {}
-            (Kind::Link, Kind::Link) => if !fs::read_link(scan.real(x)).is_ok_and(|t| t.as_os_str().as_bytes() == ix.target(e)) { list.push((State::Changed, p.to_vec())) },
+            (Kind::Link, Kind::Link) => if !os::read_link(&scan.real(x)).is_ok_and(|t| t == ix.target(e)) { list.push((State::Changed, p.to_vec())) },
             (Kind::File(_), Kind::File(_)) if e.size == x.size => { real.insert(n, scan.real(x)); }
             _ => list.push((State::Changed, p.to_vec())),
         }
@@ -49,7 +49,7 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     let (real, st) = (&real, &state);
     let open = move |n: usize| -> Option<File> {
         let p = real.get(&n)?; let set = |s| { st[n].store(s, Relaxed); None };
-        match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p) {
+        match os::open_itself(p) {
             Ok(f) => if f.metadata().is_ok_and(|m| m.is_file() && m.len() == ix.entries[n].size) { Some(f) } else { set(CHANGED) },
             Err(e) => set(if e.kind() == std::io::ErrorKind::PermissionDenied { UNREAD } else { CHANGED }),
         }

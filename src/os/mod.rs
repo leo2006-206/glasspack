@@ -1,0 +1,236 @@
+//! All that depends on the operating system, and nothing else does: no other file names a system, calls it past the standard library, or knows a path such as /proc.
+//! What a function here PROMISES stands beside it, so that it can be written for a system without knowing the others. `unix.rs` holds what Linux and macOS share: `linux.rs` and
+//! `macos.rs` take it over with `pub use`, and what they define themselves goes before it. `windows.rs` stands alone. Every one of them has every function that is called below as `sys::`.
+//!
+//! What std does the same everywhere is used directly: `File::open`, `fs::rename` of a folder, `fs::symlink_metadata`, `OsStr::as_encoded_bytes`, `ErrorKind::CrossesDevices`.
+#[cfg(any(target_os = "linux", target_os = "macos"))] mod unix;
+#[cfg(target_os = "linux")] mod linux;
+#[cfg(target_os = "linux")] use linux as sys;
+#[cfg(target_os = "macos")] mod macos;
+#[cfg(target_os = "macos")] use macos as sys;
+#[cfg(target_os = "windows")] mod windows;
+#[cfg(target_os = "windows")] use windows as sys;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))] compile_error!("glasspack runs on Linux, macOS and Windows");
+use std::{borrow::Cow, ffi::OsStr, fs::{self, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode};
+
+// ---- Names. In an archive a name is bytes, with `/` between folders, the same on every system. On the disk it is a path.
+
+/// The name in an archive for a path on this disk, relative to the folder that is packed. Never fails and never changes a name in silence: what the system allows and UTF-8 does not has bytes of its own
+/// (on Windows half a surrogate pair, as `as_encoded_bytes` gives it), and `path_of` gives the same path back. Windows: `\` becomes `/`.
+#[inline] pub fn name_of(p: &Path) -> Cow<'_, [u8]> { sys::name_of(p) }
+/// The only way from a name in an archive to a path: relative, and below the folder that it is joined to, whatever the name is. An error says why this system cannot have a file of that name, or would take it for
+/// something else: Windows `C:x`, `a:b`, `..\x`, `CON`, `name.`; the caller has the name in front of it. `Archive::check_paths` has refused empty parts, `.`, `..` and NUL before. Looks only at the name, not at the disk.
+#[inline] pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> { sys::path_of(name) }
+/// Which of these names cannot get a file of their own in the folder `dest` (which need not be there yet; then the disk is that of the folder around it), each with the reason: those that `path_of` refuses, those that
+/// the disk would refuse, and those that it takes for the same as an EARLIER one (`File` and `file`, or the same letters written with other code points). `unpack` leaves them out, names them, and ends with 1.
+/// Given are the number of the entry, its name, and whether it is a folder; two folders that are one on the disk do no harm by themselves, but files in them can meet. Linux: none, without a look; if a disk there
+/// does take two names for one, making the second one fails and nothing is unpacked.
+#[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
+/// A part of what `OsStr::as_encoded_bytes` gave, cut beside a character of ASCII, or that with ASCII added: a word again, or a path as it was typed. NOT for names out of an archive.
+#[inline] pub fn word(b: &[u8]) -> &OsStr { sys::word(b) }
+/// The name of a file, or if it is long as much of its beginning as leaves room for 55 more characters: for a file beside it.
+#[inline] pub fn short(name: &OsStr) -> &OsStr { sys::short(name) }
+/// A word with characters that a shell would not leave alone, written so that the usual shell of the system takes it for one word.
+pub fn quote(s: &str) -> String { sys::quote(s) }
+
+// ---- New files. All are for their owner only at first, and none ever takes the place of something, or follows a link that is there.
+
+/// A new file that has a name; an error of the kind `AlreadyExists` if something has it. To read and write.
+#[inline] pub fn new_file(p: &Path) -> io::Result<File> { sys::new_file(p) }
+/// The same for a folder.
+#[inline] pub fn new_dir(p: &Path) -> io::Result<()> { sys::new_dir(p) }
+/// A new file in the folder `dir` that nobody sees, and that is gone when it is closed, however that comes about. `give_name` can give it a name, if `can_give_name`. An error, also where the system has no such files:
+/// then the caller uses `new_file` with a name that says what it is, and `place` or `replace`.
+#[inline] pub fn nameless(dir: &Path) -> io::Result<File> { sys::nameless(dir) }
+/// Can `give_name` do its work here? False where there is no `nameless`.
+#[inline] pub fn can_give_name() -> bool { sys::can_give_name() }
+/// Gives a file made by `nameless` a name; an error of the kind `AlreadyExists` if something has it.
+pub fn give_name(f: &File, to: &Path) -> io::Result<()> { sys::give_name(f, to) }
+/// A new file in the folder `dir` for this run alone, to write and then read; nothing is left of it when it is closed or the program is killed. Unlike `nameless` it works everywhere. It never gets a name.
+pub fn scratch(dir: &Path) -> io::Result<File> { sys::scratch(dir) }
+/// Renames a file, folder or link, but never over something that is there: then an error of the kind `AlreadyExists`, also if that came up at the same moment. To another disk: `CrossesDevices`.
+pub fn place(from: &Path, to: &Path) -> io::Result<()> { sys::place(from, to) }
+/// The same for disks that cannot do that in one step.
+pub fn place_by_hand(from: &Path, to: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(from)?.is_dir() { match fs::hard_link(from, to) { Ok(()) => return fs::remove_file(from), Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e), Err(_) => {} } }
+    if fs::symlink_metadata(to).is_ok() { return Err(io::ErrorKind::AlreadyExists.into()) } fs::rename(from, to)
+}
+/// Renames a file over the one that has the name, or to a free name, in one step: whoever opens `to` gets the old file or the new one, both whole. Who reads the old one meanwhile is not disturbed, or this fails.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> { sys::replace(from, to) }
+/// The same for the finished file `f` in the place of an archive that this run has locked (see `like`), and as far as the system can so that a kill cannot leave `t` behind. `t`: a free name beside it for the time
+/// between; `named`: `f` has that name already. Where there is no `nameless`, it always has. Takes off the mark (see `mark`). After an error `t` has the file only if `named`.
+pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { sys::take_place(f, t, dest, named) }
+/// `Some`: this file of ours, under a name for the time being, is not complete; if the user ends the program with Ctrl-C, it should go. `None`: there is none any more. Linux needs it only on disks without `nameless`,
+/// and does nothing: a killed program leaves it there.
+pub fn unfinished(p: Option<&Path>) { sys::unfinished(p) }
+/// Names that were given in this folder are on the disk, if the system can promise that; errors are not told.
+pub fn sync_dir(dir: &Path) { sys::sync_dir(dir) }
+
+// ---- Files that are there
+
+/// Opens a file to read; if the name is that of a link, that is an error: the link is not followed. Never waits, as opening a pipe would. A file that others have open, even to write, can be opened as far as the system allows it.
+#[inline] pub fn open_itself(p: &Path) -> io::Result<File> { sys::open_itself(p) }
+/// Opens a file that this run has made, to write; a link is not followed.
+#[inline] pub fn open_to_write(p: &Path) -> io::Result<File> { sys::open_to_write(p) }
+/// Opens a folder of ours, for `set_mode`, `set_time` and `id`. It can be renamed while it is open.
+#[inline] pub fn open_dir(p: &Path) -> io::Result<File> { sys::open_dir(p) }
+/// Reading and writing at a place in a file; `use os::At` gives a file `read_at`, `read_exact_at` and `write_all_at` as `std::os::unix::fs::FileExt` has them. Several threads do that with one file at the same time.
+/// Where the file stands for `Read` and `Write` is not known afterwards (Windows moves it): code that uses one of these never uses `Read`, `Write` or `Seek` on the same file after that.
+pub use sys::At;
+/// Is this error a spot on the disk that cannot be read? Then the rest of the file may still be good.
+pub fn bad_spot(e: &io::Error) -> bool { sys::bad_spot(e) }
+/// Asks the system to drop its copy of this file from memory, so that what is read next comes from the disk itself, if it can do that.
+pub fn forget_cached(f: &File) { sys::forget_cached(f) }
+
+/// The disk, and the number of the file on it: two paths or open files with the same `Id` are one file, whatever they are called, as long as one of them is open or nothing was deleted meanwhile.
+/// The number also stands in the marks of `partial.rs` and `pack.rs`: it must be the same in the next run.
+pub type Id = (u64, u64);
+/// Of an open file or folder.
+#[inline] pub fn id(f: &File) -> io::Result<Id> { sys::id(f) }
+/// Of what a path leads to, also through a link.
+#[inline] pub fn id_at(p: &Path) -> io::Result<Id> { sys::id_at(p) }
+/// Of what `symlink_metadata` gave `m` for at the path `p`: a link itself. Linux knows it from `m` alone and never asks for the path; Windows has to open the file.
+#[inline] pub fn id_of(m: &Metadata, p: impl FnOnce() -> PathBuf) -> io::Result<Id> { sys::id_of(m, p) }
+/// Is it that file? Asked for every file that is packed: Windows should look at what `m` tells first, and open only what may be it.
+#[inline] pub fn is(m: &Metadata, p: impl FnOnce() -> PathBuf, id: Id) -> bool { sys::is(m, p, id) }
+/// The first half of the `Id`: can a file be renamed from one place to the other?
+#[inline] pub fn disk_of(m: &Metadata, p: &Path) -> io::Result<u64> { sys::disk_of(m, p) }
+
+/// What tells that a file has not been written to between two looks. `ctime`: when anything about it changed, which no program can set; also when one of its names is deleted. `links`: how many names it has.
+#[derive(PartialEq, Clone, Copy)]
+pub struct Stamp { pub id: Id, pub size: u64, pub mtime: (i64, i64), pub ctime: (i64, i64), pub links: u64 }
+/// Of an open file; `m`: its metadata, taken just now.
+#[inline] pub fn stamp(f: &File, m: &Metadata) -> io::Result<Stamp> { sys::stamp(f, m) }
+/// Of the file at a path, itself if it is a link; `m`: its `symlink_metadata`, taken just now.
+#[inline] pub fn stamp_at(p: &Path, m: &Metadata) -> io::Result<Stamp> { sys::stamp_at(p, m) }
+
+/// When the content changed: seconds since 1970, rounded down also before it, and nanoseconds from there. As exact as the disk has it.
+#[inline] pub fn mtime(m: &Metadata) -> (i64, u32) { sys::mtime(m) }
+/// Sets it, as far as the disk is that exact, for an open file or folder.
+#[inline] pub fn set_time(f: &File, (s, nanos): (i64, u32)) -> io::Result<()> { sys::set_time(f, (s, nanos)) }
+
+/// Permissions as in Unix; bits above 0o7777 may hold anything. Windows has none: 644 for files, 755 for folders, and without the w's if the file is read-only.
+#[inline] pub fn mode(m: &Metadata) -> u32 { sys::mode(m) }
+/// Sets them, for an open file or folder. A system without them does what it can, such as read-only if the owner may not write, and the rest is no error.
+#[inline] pub fn set_mode(f: &File, mode: u32) -> io::Result<()> { sys::set_mode(f, mode) }
+/// The same by path.
+#[inline] pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { sys::set_mode_at(p, mode) }
+/// Permissions that a new folder gets if nothing else is said; without the x's: a new file.
+pub fn usual_mode() -> u32 { sys::usual_mode() }
+
+/// Where a link leads, as the archive holds it: with `/` between folders, where the system would take that for the same.
+#[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { sys::read_link(p) }
+/// Makes a link with this target, which need not be there, and gives it the time, if that can be done. `Ok(Some(why))`: this user or this disk cannot have links, or this target cannot be written here; nothing was made,
+/// and the rest goes on without it. `AlreadyExists` if something has the name.
+pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> { sys::make_link(target, at, time) }
+
+// ---- Whom a file belongs to, and what else it has that no archive holds
+
+/// Whom a file belongs to, to be compared.
+pub use sys::Owner;
+/// Names of users that were looked up so far.
+pub use sys::OwnerNames;
+/// Does it belong to the one who runs the program?
+#[inline] pub fn mine(m: &Metadata) -> bool { sys::mine(m) }
+/// Do both belong to the same user?
+#[inline] pub fn same_owner(a: &Metadata, b: &Metadata) -> bool { sys::same_owner(a, b) }
+/// Whom a new file in this folder would belong to. Tried, if the system does not tell for certain; nothing is left there. None: nobody can tell, or it does not matter on this system.
+pub fn born(dir: &Path) -> Option<Owner> { sys::born(dir) }
+/// Why a file is kept that would come back with another owner than it has: `back`, from `born`. None: it would not.
+pub fn foreign(m: &Metadata, back: Option<Owner>, names: &mut OwnerNames) -> Option<String> { sys::foreign(m, back, names) }
+/// What else the archive cannot bring back of a file or folder, in words after its name; None: nothing. `m`: its `symlink_metadata`. What the system itself puts on every file does not count.
+pub fn special(p: &Path, m: &Metadata) -> Option<String> { sys::special(p, m) }
+/// Lets nobody read a new archive who may not read each of the files or folders it is made from. `from`: their metadata.
+pub fn limit(f: &File, from: &[Metadata]) { sys::limit(f, from) }
+/// Gives a file that is to take the place of the file `old` its owner, permissions, access list and attributes, but never lets anybody do more with it than with `old`. Returns what to say about what could not be kept;
+/// also if `old` has other names (hard links), for under those it stays. An error only if permissions cannot be set at all.
+pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> { sys::like(f, old) }
+/// Writes some bytes on a file, beside its content, that a copy made by other programs does not have by accident; a file that has them was made by us. Where that cannot be done, nothing happens: then a file that a
+/// killed run left is never deleted, only named.
+pub fn mark(f: &File, value: &[u8]) { sys::mark(f, value) }
+/// Reads them; None: there are none.
+pub fn marked(f: &File) -> Option<Vec<u8>> { sys::marked(f) }
+
+// ---- Locks
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lock { /** Many can have it at once. */ Shared, /** One alone, while nobody has a shared one. */ Alone }
+/// Locks an archive for as long as this file, or a clone of it (`try_clone`), is open; does not wait: an error of the kind `WouldBlock` if another process has it, or another `File` of this one. Any other error: this disk has no locks.
+/// It keeps only other glasspacks away, and only where they ask for it: everybody can still read ALL of the file. Windows: so lock a byte far behind its end.
+#[inline] pub fn lock(f: &File, how: Lock) -> io::Result<()> { sys::lock(f, how) }
+/// Gives a lock back before the file is closed.
+#[inline] pub fn unlock(f: &File) { sys::unlock(f) }
+/// Opens a folder, not a link to one, and locks it until the file is closed; `WouldBlock`: another run holds it. Any other error: it cannot be opened, or nobody can tell whether another run has it.
+pub fn hold_dir(p: &Path) -> io::Result<File> { sys::hold_dir(p) }
+/// The same for a folder that this run has just made: where the disk has no locks it is only opened. It can be renamed while it is held.
+pub fn hold_new_dir(p: &Path) -> io::Result<File> { sys::hold_new_dir(p) }
+
+// ---- Standard input and output
+
+/// Some: the standard input was closed when the program began, not empty: the error for it. Only a program that has `at_start!` can know.
+pub fn stdin_closed() -> Option<io::Error> { sys::stdin_closed() }
+/// The standard input itself, without a buffer; it stays open at the end. Bytes come as they are.
+pub fn stdin() -> ManuallyDrop<File> { sys::stdin() }
+/// What the standard input is if it is a file on the disk, as after `<`; None: a pipe, a terminal, closed.
+pub fn stdin_file() -> Option<Metadata> { sys::stdin_file() }
+/// The file that the standard output goes to, as after `>`; None: something else, or the system does not tell.
+pub fn stdout_file() -> Option<PathBuf> { sys::stdout_file() }
+/// Does the standard output go to another program?
+pub fn stdout_is_pipe() -> bool { sys::stdout_is_pipe() }
+/// Columns of the window behind standard output (1) or standard error (2); None: it does not say.
+pub fn columns(fd: i32) -> Option<usize> { sys::columns(fd) }
+/// Does the terminal know the signs for bold and colour (`ESC[1m`)?
+pub fn colours() -> bool { sys::colours() }
+/// In this thread, writing to a pipe that nobody reads any more is an error like others, though `begin` lets it end the program elsewhere.
+pub fn pipe_errors_here() { sys::pipe_errors_here() }
+
+// ---- The program
+
+/// Runs the whole program, on a stack of 8 MB or so: reading JSON and expressions goes deep.
+pub fn run(f: fn() -> ExitCode) -> ExitCode { sys::run(f) }
+/// First thing in the program: writing to a pipe whose reader has gone away ends it quietly from now on, bytes and UTF-8 come out as they are, and what C libraries and small buffers free goes back to the system, so that `--memory` holds.
+pub fn begin() { sys::begin() }
+/// Buffers of the normal allocator from this size on go back to the system when they are freed.
+pub fn give_back_from(bytes: usize) { sys::give_back_from(bytes) }
+/// Main memory of the computer, in bytes.
+pub fn memory() -> Option<usize> { sys::memory() }
+/// The most memory that this program has had so far, for people; empty: not known.
+pub fn peak() -> String { sys::peak() }
+/// The folder for settings of programs, in which ours is `glasspack/config.toml`.
+pub fn config_dir() -> Option<PathBuf> { sys::config_dir() }
+
+// ---- Memory in large pieces, for `mem.rs`. Sizes are multiples of 2 MiB (`align`).
+
+/// `n` bytes of new memory, all 0, that takes room in main memory only where it is touched; its address is a multiple of `align` if the system has pages of that size to give. Null if there is none.
+/// # Safety
+/// Nothing but `unmap`, with the same `n`, gives it back.
+#[inline] pub unsafe fn map(n: usize, align: usize) -> *mut u8 { sys::map(n, align) }
+/// Gives it back to the system at once.
+/// # Safety
+/// `p` and `n` are those of `map`, and nobody uses it any more.
+#[inline] pub unsafe fn unmap(p: *mut u8, n: usize) { sys::unmap(p, n) }
+/// A wish: large pages for this part, for all of it is about to be filled. Does nothing if the system has none, or if `p` is not from `map`; no byte changes.
+/// # Safety
+/// `p` points to `n` bytes that belong to the caller.
+#[inline] pub unsafe fn large_pages(p: *mut u8, n: usize) { sys::large_pages(p, n) }
+/// The opposite, for a part of which only the beginning will be used.
+/// # Safety
+/// As for `large_pages`.
+#[inline] pub unsafe fn small_pages(p: *mut u8, n: usize) { sys::small_pages(p, n) }
+
+/// For `at_start!`, which every system defines: `main.rs` has it once, and it sees to it that `stdin_closed` knows. Where Rust leaves a closed input as it is, it is empty.
+#[cfg(any(target_os = "linux", target_os = "macos"))] pub use sys::look;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn never_over_something() {
+        let d = std::env::temp_dir().join(format!("glass-place-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let at = |s: &str| d.join(s);
+        for f in [place, place_by_hand] {
+            fs::create_dir_all(at("from/dir")).unwrap(); fs::create_dir(at("to")).unwrap(); fs::create_dir(at("to/empty")).unwrap(); for n in ["from/a", "from/b", "from/dir/c", "to/b"] { fs::write(at(n), n).unwrap() } make_link(b"nowhere", &at("from/link"), (0, 0)).unwrap();
+            for n in ["a", "dir", "link"] { f(&at("from").join(n), &at("to").join(n)).unwrap(); assert!(fs::symlink_metadata(at("from").join(n)).is_err()) } assert_eq!(fs::read(at("to/dir/c")).unwrap(), b"from/dir/c"); assert_eq!(fs::read_link(at("to/link")).unwrap(), Path::new("nowhere"));
+            for (a, b) in [("from/b", "to/b"), ("to/dir", "to/empty"), ("from/b", "to/link"), ("to/dir", "to/b")] { assert_eq!(f(&at(a), &at(b)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{a} {b}") } assert_eq!(fs::read(at("to/b")).unwrap(), b"to/b"); assert_eq!(fs::read(at("from/b")).unwrap(), b"from/b");
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+}

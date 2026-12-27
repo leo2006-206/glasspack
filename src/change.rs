@@ -4,8 +4,8 @@
 //! in it all that it should hold. Both copy blocks as they are, by their number of backend; a block of which only a part is used, and small neighbours, `compact` packs again.
 //!
 //! What is used is known from the pieces alone: a file that stays may refer to what was first stored with one that is gone.
-use crate::{add::{self, append, begin, clean, may_change, Next}, backend::Backend, block::Worker, crew::Alone, format::*, pack::Out, plan::{self, Limits}, read::{hold, Archive}, transform::{Class, Input, CLASSES}, util::*, walk};
-use std::{collections::{BTreeMap, HashMap}, fs::{self, File}, io::Write, os::unix::fs::{FileExt, MetadataExt}, path::{Path, PathBuf}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Condvar, Mutex}};
+use crate::{add::{self, append, begin, clean, may_change, Next}, backend::Backend, block::Worker, crew::Alone, format::*, os::{self, At, Lock}, pack::Out, plan::{self, Limits}, read::{hold, Archive}, transform::{Class, Input, CLASSES}, util::*, walk};
+use std::{collections::{BTreeMap, HashMap}, fs::File, io::Write, path::{Path, PathBuf}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Condvar, Mutex}};
 use xxhash_rust::xxh3::xxh3_64;
 
 /// The pieces of each block, in order of position: `by[at[b]..at[b + 1]]` are their numbers. Empty ones are left out.
@@ -179,7 +179,7 @@ pub struct Compacted { pub before: u64, pub after: Option<u64>, pub notes: Vec<S
 /// written anew, though there may be nothing to gain; but only if all blocks are good, for the damaged archive is gone then. `give_up`: the same without an end that is not complete.
 pub fn compact(archive: &Path, to: Option<&Path>, give_up: bool, l: &Limits) -> Result<Compacted> {
     let real = archive.canonicalize().map_err(crate::read::missing(archive))?; // the archive that a link leads to is replaced, not the link
-    let old = hold(&real, to.is_none(), if to.is_none() { libc::LOCK_EX } else { libc::LOCK_SH })?; let mut a = Archive::open(&real, (l.memory / 2).max(l.memory.saturating_sub(BESIDE)))?;
+    let old = hold(&real, to.is_none(), if to.is_none() { Lock::Alone } else { Lock::Shared })?; let mut a = Archive::open(&real, (l.memory / 2).max(l.memory.saturating_sub(BESIDE)))?;
     if !crate::read::still(a.file(), &real) { return Err(Error::new("busy", "the archive was replaced just now").fix("try again")) } sound(&a, archive, true, give_up, l)?; a.check_paths()?;
     let end = (a.torn > 0).then(|| add::given_up(&a, "left out", &add::end_of(&a, l.memory))); let hurt = if end.is_some() || to.is_some() { end } else { match a.index.harm { Some(h) if h.starts_with("the list") => Some("the list of files was damaged and is good again".to_string()), Some(h) => Some(format!("{} were damaged and are good again", h.split(" are ").next().unwrap_or(h))),
         None => a.index.check_copy(a.file(), l.memory).is_err_and(|e| e.code == "damaged").then(|| "the second copy of the list of files was damaged and is good again".into()) } };
@@ -247,10 +247,10 @@ fn equal(x: &Archive, y: &Archive, pairs: &[(u32, u32)], l: &Limits) -> Result<V
 
 /// Puts archives together in a new one, `to`. Their blocks are copied; nothing is packed again, and no command is run.
 pub fn merge(inputs: &[PathBuf], to: &Path, o: &Merge) -> Result<Merged> {
-    let l = &o.limits; let mut from: Vec<Archive> = vec![]; let (mut locks, mut metas) = (vec![], vec![]); let there = fs::metadata(to).ok().map(|m| (m.dev(), m.ino())); let mut held = 0;
+    let l = &o.limits; let mut from: Vec<Archive> = vec![]; let (mut locks, mut metas) = (vec![], vec![]); let there = os::id_at(to).ok(); let mut held = 0;
     let show = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
     for p in inputs {
-        let f = hold(p, false, libc::LOCK_SH)?; let m = f.metadata()?; if Some((m.dev(), m.ino())) == there { return Err(Error::new("exists", format!("{} is one of the archives to be merged, and they are not touched", to.display())).fix("choose another name with -o")) }
+        let f = hold(p, false, Lock::Shared)?; let m = f.metadata()?; if Some(os::id(&f)?) == there { return Err(Error::new("exists", format!("{} is one of the archives to be merged, and they are not touched", to.display())).fix("choose another name with -o")) }
         let a = Archive::open(p, (l.memory / 2).saturating_sub(held * 2).max(16 << 20))?; if !crate::read::still(a.file(), p) { return Err(Error::new("busy", format!("{} was replaced just now", p.display())).fix("try again")) }
         sound(&a, p, false, false, l)?; a.check_paths().map_err(|e| Error { msg: format!("{}: {}", p.display(), e.msg), ..e })?; held += a.index.memory(); from.push(a); locks.push(f); metas.push(m);
     }

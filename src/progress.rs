@@ -24,7 +24,7 @@ pub fn show(mode: Option<Mode>) -> Shown {
     let Some(mode) = mode else { return Shown(None) }; let (tx, rx) = channel(); let start = Instant::now();
     Shown(std::thread::Builder::new().spawn(move || {
         // if nobody reads it any more, the work still goes on
-        unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()); }
+        crate::os::pipe_errors_here();
         let mut wait = AFTER; let mut drawn = false;
         while rx.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
             wait = REDRAW; let Some((done, total, t)) = state() else { continue }; let mut b = vec![];
