@@ -1,5 +1,8 @@
 <p align="center">
-<img src="design/logo/name.svg" alt="glasspack" width="440">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="design/logo/name-dark.svg">
+  <img src="design/logo/name-light.svg" alt="glasspack" width="440">
+</picture>
 </p>
 
 # Glasspack
