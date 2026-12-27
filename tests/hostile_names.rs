@@ -1,0 +1,46 @@
+//! Archives that somebody made by hand to write outside the folder: on every system, by every way to unpack, nothing gets out, and nothing is written at all. Names that are only strange on one system: `only_windows.rs`, `only_macos.rs`.
+//! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
+mod forge;
+use forge::{made, renamed, What::*};
+use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
+mod sys;
+use sys::{clean, symlink};
+struct Dir(PathBuf);
+impl Dir {
+    fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hostile-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
+    fn at(&self, s: &str) -> PathBuf { self.0.join(s) }
+    fn put(&self, p: &str, b: impl AsRef<[u8]>) { let p = self.at(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, b).unwrap() }
+    fn run(&self, a: &[&str]) -> (i32, String, String) {
+        let o = Command::new(std::env::var_os("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into())).args(a).current_dir(&self.0).env("XDG_CONFIG_HOME", self.at("home")).stdin(Stdio::null()).output().unwrap(); (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    }
+}
+impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
+/// `x.glass` in a folder `in`, with `good` and a file whose name is to be changed.
+fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good", "good\n"); t.put("d/bad", "bad\n"); fs::create_dir(t.at("d/way")).unwrap(); assert_eq!(t.run(&["pack", "d"]).0, 0); let b = fs::read(t.at("d.glass")).unwrap(); clean(&t.at("d")); fs::remove_file(t.at("d.glass")).unwrap(); t.put("in/there/mine", "mine\n"); t.put("out/mine", "mine\n"); (t, b) }
+
+/// Parts such as `..`, empty ones, NUL, and a name twice: the whole archive is refused.
+#[test] fn out_of_the_folder() {
+    let (t, b) = project("out"); let abs = format!("{}/out/x", t.0.display());
+    for n in [&b"../x"[..], b"../../x", b"..", b".", b"way/../../x", b"way/../x", b"way/..", b"./x", b"/x", b"//x", b"/", b"way//x", b"way/", b"x/", b"", b"nul\0x", b"good", abs.replace('\\', "/").as_bytes()].into_iter().filter(|n| !cfg!(windows) || !n.contains(&b':')) {
+        t.put("in/x.glass", renamed(&b, &[("bad", n)])); let before = sys::listing(&t.0); let what = String::from_utf8_lossy(n);
+        for a in [&["unpack", "in/x.glass"][..], &["unpack", "in/x.glass", "-o", "in/new"], &["unpack", "in/x.glass", "-o", "in/there"], &["unpack", "in/x.glass", "good", "-o", "in/new"], &["unpack", "in/x.glass", "**", "-o", "in/new"], &["unpack", "in/x.glass", "--partial", "-o", "in/new"], &["unpack", "in/x.glass", "--partial", "-o", "in/there"]] {
+            let (c, _, e) = t.run(a); assert!(c == 2 && e.contains("error[unsafe-path]"), "{what:?} {a:?} ={c} {e}"); assert!(sys::listing(&t.0) == before, "{what:?} {a:?}: something was written");
+        }
+    }
+}
+/// A link out of the folder, and a file that would be written through it.
+#[test] fn through_a_link() {
+    let t = Dir::new("link"); t.put("d/good", "good\n"); t.put("d/bad", "bad\n"); fs::create_dir(t.at("out")).unwrap(); for (to, at) in [("../out", "way"), ("../../out", "deep")] { symlink(to, t.at("d").join(at)).unwrap() } assert_eq!(t.run(&["pack", "d"]).0, 0); let b = fs::read(t.at("d.glass")).unwrap(); clean(&t.at("d")); fs::remove_file(t.at("d.glass")).unwrap();
+    for n in ["way/bad", "way/more/bad", "deep/bad"] { t.put("x.glass", renamed(&b, &[("bad", n.as_bytes())])); for a in [&["unpack", "x.glass", "-o", "new"][..], &["unpack", "x.glass", "-o", "there"], &["unpack", "x.glass", n, "-o", "there"], &["unpack", "x.glass", "--partial", "-o", "new"]] {
+        t.put("there/mine", "mine\n"); let (c, o, e) = t.run(a); assert_eq!(fs::read_dir(t.at("out")).unwrap().count(), 0, "{n} {a:?}: written through the link"); assert_eq!(fs::read(t.at("there/mine")).unwrap(), b"mine\n"); assert!(!e.contains("panicked"), "{e}");
+// asked for alone it is a file in a folder like any other; else one of the two cannot be
+        if a.contains(&n) { assert_eq!(c, 0, "{e}"); assert_eq!(fs::read(t.at("there").join(n)).unwrap(), b"bad\n") } else if cfg!(target_os = "linux") { assert!(c == 2 && e.contains("error[same-name]"), "{e}") } else { assert!(c > 0 && format!("{o}{e}").contains(n), "{o} {e}") }
+        for d in ["new", "there"] { clean(&t.at(d)) }
+    } }
+}
+/// The helper that makes such archives makes good ones too: every kind of entry, with its permissions and time.
+#[test] fn made_archives_are_right() {
+    let t = Dir::new("made"); t.put("x.glass", made(&[(b"a", 0o644, (1_700_000_000, 100), File(b"one\ntwo")), (b"d", 0o755, (1_600_000_000, 0), Folder), (b"d/empty", 0o600, (-5, 700), File(b"")), (b"d/l", 0o777, (1, 0), Link(b"../a")), (b"z.csv", 0o444, (1, 0), File(b"k,v\n1,2\n"))]));
+    let ok = |a: &[&str]| { let (c, o, e) = t.run(a); assert_eq!(c, 0, "{a:?} {o} {e}"); o }; ok(&["verify", "x.glass"]); assert_eq!(ok(&["ls", "x.glass"]), "a\nd/empty\nd/l\nz.csv\n"); assert_eq!(ok(&["query", "x.glass", "--where", "v = 2"]), "k,v\n1,2\n"); ok(&["unpack", "x.glass", "-o", "o"]); ok(&["verify", "x.glass", "o"]);
+    assert_eq!(fs::read(t.at("o/d/l")).unwrap(), b"one\ntwo"); let m = |p: &str| { use sys::Meta; let m = fs::symlink_metadata(t.at(p)).unwrap(); (m.mode() & 0o777, m.mtime(), m.mtime_nsec()) }; assert_eq!((m("o/a"), m("o/d"), m("o/d/empty")), ((0o644, 1_700_000_000, 100), (0o755, 1_600_000_000, 0), (sys::kept(0o600), -5, 700)));
+}

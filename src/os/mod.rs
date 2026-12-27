@@ -224,6 +224,14 @@ pub fn config_dir() -> Option<PathBuf> { sys::config_dir() }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `At` as every caller takes it for granted: whole pieces, the end of the file, a gap, and several threads with one file.
+    #[test] fn at_a_place() {
+        let p = std::env::temp_dir().join(format!("glass-at-{}", std::process::id())); let _ = fs::remove_file(&p); let f = new_file(&p).unwrap(); let byte = |i: usize| (i * 7 + i / 251) as u8; let data: Vec<u8> = (0..3_000_000).map(byte).collect();
+        std::thread::scope(|s| for k in 0..8 { let (f, data) = (&f, &data); s.spawn(move || for (i, c) in data.chunks(1000).enumerate().filter(|x| x.0 % 8 == k) { f.write_all_at(c, 1000 * i as u64).unwrap() }); });
+        std::thread::scope(|s| for k in 0..8 { let (f, data) = (&f, &data); s.spawn(move || for i in 0..500 { let at = (i * 5987 + k * 331) % 2_990_000; let mut b = vec![0; 1 + (i * 97 + k) % 9000]; f.read_exact_at(&mut b, at as u64).unwrap(); assert!(b == data[at..at + b.len()]) }); });
+        let mut b = [1; 10]; assert_eq!(f.read_at(&mut b, 3_000_000).unwrap(), 0); assert_eq!(f.read_at(&mut b, 4_000_000).unwrap(), 0); assert_eq!(f.read_at(&mut b, 2_999_997).unwrap(), 3); assert_eq!(f.read_exact_at(&mut b, 2_999_997).unwrap_err().kind(), io::ErrorKind::UnexpectedEof); f.read_exact_at(&mut [], 9_000_000).unwrap(); f.write_all_at(b"", 9_000_000).unwrap(); assert_eq!(f.metadata().unwrap().len(), 3_000_000);
+        f.write_all_at(b"end", 3_000_010).unwrap(); f.read_exact_at(&mut b, 3_000_003).unwrap(); assert_eq!(&b, b"\0\0\0\0\0\0\0end"); drop(f); assert_eq!(fs::read(&p).unwrap()[..3_000_000], data[..]); fs::remove_file(&p).unwrap();
+    }
     #[test] fn never_over_something() {
         let d = std::env::temp_dir().join(format!("glass-place-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let at = |s: &str| d.join(s);
         for f in [place, place_by_hand] {
