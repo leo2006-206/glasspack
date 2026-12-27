@@ -43,7 +43,7 @@ curl -L https://github.com/leo2006-206/glasspack/releases/latest/download/glass-
 install -D glass-linux-x86_64/glass ~/.local/bin/glass
 ```
 
-**With [Rust](https://rustup.rs) and a C compiler:** only the command, built on your computer.
+**With [Rust](https://rustup.rs):** only the command, built on your computer. This also needs a C compiler, because Zstandard and other libraries inside glasspack are written in C. On Ubuntu and Debian: `sudo apt install build-essential`.
 ```bash
 cargo install glasspack
 ```
