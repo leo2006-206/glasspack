@@ -35,8 +35,8 @@ jobs:
           tar -xzf dist/glass-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/glass-linux-x86_64/glass" pack src -o "$RUNNER_TEMP/src.glass"
           "$RUNNER_TEMP/glass-linux-x86_64/glass" verify "$RUNNER_TEMP/src.glass" src
-          pip install dist/*.whl
-          GLASS=$(command -v glass) python3 python/test_glasspack.py
+          pip install dist/*.whl uv
+          GLASS=$(command -v glass) GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
       - run: gh release create "$TAG" --draft --verify-tag --title "glasspack ${TAG#v}" --notes-file notes.md dist/*
   pypi:
     if: github.event_name == 'release' && !github.event.repository.private

@@ -14,6 +14,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - run: pipx install uv   # for the tests of the wheel
       - name: Python
         run: GLASS=$PWD/target/release/glass python3 python/test_glasspack.py
   package:

@@ -428,7 +428,6 @@ class Names(Case):
 
 
 UV = os.environ.get("UV") or shutil.which("uv")
-@unittest.skipUnless(UV, "uv is not here, so the wheel is NOT TESTED")
 class MustHaves(Case):
     """Damaged archives, statistics, and progress."""
     def test_damage_gives_the_good_files(self):
@@ -491,6 +490,7 @@ class Progress(Case):
             os.chdir(here); os.environ.pop("XDG_CONFIG_HOME") if old is None else os.environ.update(XDG_CONFIG_HOME=old)
 
 
+@unittest.skipUnless(UV, "uv is not here, so the wheel is NOT TESTED")
 class Wheel(Case):
     @classmethod
     def setUpClass(c):
