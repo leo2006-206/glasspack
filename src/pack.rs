@@ -64,13 +64,14 @@ impl Out {
             Error::new("exists", format!("{} appeared while packing", self.dest.display())).fix("choose another name with -o; if it is an archive, --force replaces it") } else { io_at(&self.dest)(e) };
         let rename = |t: &Path| os::replace(t, &self.dest).map_err(|e| { let _ = fs::remove_file(t); io_at(&self.dest)(e) });
         // it may have changed since; and nobody may be adding to what is replaced, for they would be told that all went well
-        let _held = match &self.swap {
-            Some(old) => { if !crate::read::still(old, &self.dest) { return Err(Error::new("busy", format!("{} was replaced or removed meanwhile, and was left alone", self.dest.display())).fix("try again")) } None }
+        let swap = self.swap.is_some(); let mut held = match self.swap.take() {
+            Some(old) => { if !crate::read::still(&old, &self.dest) { return Err(Error::new("busy", format!("{} was replaced or removed meanwhile, and was left alone", self.dest.display())).fix("try again")) } Some(old) }
             None if self.force => { may_replace(&self.dest)?; let h = if fs::symlink_metadata(&self.dest).is_ok() { Some(crate::read::hold(&self.dest, false, Lock::Alone)?) } else { None }; may_replace(&self.dest)?; h }
             None => None,
         };
+        os::let_go(&mut held, &self.dest).map_err(io_at(&self.dest))?;
         match (self.tmp.take(), self.force) {
-            (t, _) if self.swap.is_some() => {
+            (t, _) if swap => {
                 let r = match &t { Some(t) => { mark(&self.f, t, true); os::take_place(&self.f, t, &self.dest, true) } None => Self::beside(&self.dest, |t| { mark(&self.f, t, true); os::take_place(&self.f, t, &self.dest, false) }).map(|_| ()) };
                 r.map_err(|e| { if let Some(t) = &t { let _ = fs::remove_file(t); } io_at(&self.dest)(e) })?
             }

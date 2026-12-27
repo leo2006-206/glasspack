@@ -82,6 +82,8 @@ pub fn place_by_hand(from: &Path, to: &Path) -> io::Result<()> {
 }
 /// Renames a file over the one that has the name, or to a free name, in one step: whoever opens `to` gets the old file or the new one, both whole. Who reads the old one meanwhile is not disturbed, or this fails.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> { sys::replace(from, to) }
+/// Just before `replace` or `take_place`: where a file that is open cannot be replaced, this closes `held`, the locked file at `dest`; then the replacement is refused if somebody changed it since.
+pub fn let_go(held: &mut Option<File>, dest: &Path) -> io::Result<()> { sys::let_go(held, dest) }
 /// The same for the finished file `f` in the place of an archive that this run has locked (see `like`), and as far as the system can so that a kill cannot leave `t` behind. `t`: a free name beside it for the time
 /// between; `named`: `f` has that name already. Where there is no `nameless`, it always has. Takes off the mark (see `mark`). After an error `t` has the file only if `named`.
 pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { sys::take_place(f, t, dest, named) }

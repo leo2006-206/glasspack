@@ -35,6 +35,7 @@ pub(super) fn unnamed(dir: &Path) -> io::Result<File> {
     let mut n = 0; loop { let t = dir.join(format!(".glass-stdin-{}-{n}", std::process::id())); match new_file(&t) { Ok(f) => { fs::remove_file(&t)?; return Ok(f) } Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1, Err(e) => return Err(e) } }
 }
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> { fs::rename(from, to) }
+pub fn let_go(_: &mut Option<File>, _: &Path) -> io::Result<()> { Ok(()) }
 pub fn sync_dir(dir: &Path) { if let Ok(d) = File::open(dir) { let _ = d.sync_all(); } }
 
 // files that are there

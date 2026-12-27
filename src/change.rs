@@ -192,7 +192,7 @@ pub fn compact(archive: &Path, to: Option<&Path>, give_up: bool, l: &Limits) -> 
     let mut first = vec![false; ix.pieces.len()]; for e in &ix.entries { if e.pieces.1 > 0 { first[e.pieces.0] = true } }
     let mut need: Vec<u8> = parts.iter().filter(|p| p.again).map(|p| ix.blocks[p.blocks[0] as usize].backend).collect(); need.sort_unstable(); need.dedup();
     let need = need.into_iter().map(|b| a.backend(b)).collect::<Result<Vec<_>>>()?; let held = ix.memory() * 3 + ix.pieces.len() * 24; let threads = plan::rewrite(l, need.into_iter(), ix.block, held)?;
-    let (out, mut notes) = match to { Some(t) => (Out::create(t, &[], &[old.metadata()?], false, "")?, vec![]), None => Out::instead(&real, old.try_clone()?)? }; notes.extend(beside.iter().cloned());
+    let (out, mut notes, _old) = match to { Some(t) => (Out::create(t, &[], &[old.metadata()?], false, "")?, vec![], Some(old)), None => { let (o, n) = Out::instead(&real, old)?; (o, n, None) } }; notes.extend(beside.iter().cloned());
     let wrong = |e: Error| if e.code == "io" { Error { msg: format!("{}: {}", to.unwrap_or(archive).display(), e.msg), ..e } } else { e };
     // the backends that are still in use; at least one
     let mut kept = vec![]; let mut numbers = vec![0u8; ix.backends.len()]; for p in &parts { let b = ix.blocks[p.blocks[0] as usize].backend; numbers[b as usize] = number(&mut kept, &ix.backends[b as usize])? } if kept.is_empty() { kept.push(ix.backends[ix.main() as usize].clone()) }
@@ -201,7 +201,7 @@ pub fn compact(archive: &Path, to: Option<&Path>, give_up: bool, l: &Limits) -> 
     for m in w.moved { let p = &mut a.index.pieces[m.piece as usize]; (p.off, p.row, p.mid) = (m.off, m.row, m.mid) } for p in a.index.pieces.iter_mut().filter(|p| p.len > 0) { p.block = w.place[0][p.block as usize] }
     let ix = &a.index; let left = Limits { memory: l.memory.saturating_sub(ix.memory() * 2), ..*l };
     let after = finish(&out, &w.blocks, &kept, ix.root, ix.kept(), w.at, &left, &|eat| { for e in &ix.entries { eat(Shown { path: ix.path(e), kind: e.kind, meta: e.meta, target: ix.target(e), size: e.size, crc: e.crc, pieces: ix.pieces(e) })? } Ok(()) }).map_err(wrong)?;
-    if right && after >= before { return nothing(beside) } out.finish()?; notes.extend(hurt.map(|h| if to.is_none() { h + "; every file was checked and is good" } else { h })); Ok(Compacted { before, after: Some(after), notes })
+    if right && after >= before { return nothing(beside) } drop(a) /* not every disk can replace a file that is open */; out.finish()?; notes.extend(hurt.map(|h| if to.is_none() { h + "; every file was checked and is good" } else { h })); Ok(Compacted { before, after: Some(after), notes })
 }
 
 /// What to do about a name that is in two archives with different content.
