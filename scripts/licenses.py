@@ -6,13 +6,15 @@ A library that offers a choice is used under MIT, else under the first of BSL, B
 import glob, json, os, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def run(*a): return subprocess.run(a, cwd=ROOT, capture_output=True, text=True, check=True).stdout
-m = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", "x86_64-unknown-linux-gnu"))
-packages = {p["id"]: p for p in m["packages"]}; nodes = {n["id"]: n for n in m["resolve"]["nodes"]}
-linked, todo = set(), [m["resolve"]["root"]]
-while todo:
-    i = todo.pop()
-    if i in linked or any("proc-macro" in t["kind"] for t in packages[i]["targets"]): continue
-    linked.add(i); todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+SYSTEMS = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]   # one list for all: some libraries are only in the program of one system
+packages, linked = {}, set()
+for system in SYSTEMS:
+    m = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", system)); packages |= {p["id"]: p for p in m["packages"]}; nodes = {n["id"]: n for n in m["resolve"]["nodes"]}; seen, todo = set(), [m["resolve"]["root"]]
+    while todo:
+        i = todo.pop()
+        if i in seen or any("proc-macro" in t["kind"] for t in packages[i]["targets"]): continue
+        seen.add(i); todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+    linked |= seen
 PREFER = ["LICENSE-MIT", "LICENSE.BSD-3-Clause", "LICENSE", "LICENSE_CC0", "LICENSE-MIT0", "LICENSE-APACHE"]
 MORE = {"zstd-sys": [("Zstandard, the C library (used under BSD, not under the GPL it also offers)", "zstd/LICENSE")], "lzma-sys": [("liblzma, the C library of XZ Utils", "xz-5.2/COPYING")],
         "libsais-sys": [("libsais, the C library", "libsais/LICENSE")], "regex-syntax": [("Unicode tables in regex-syntax", "src/unicode_tables/LICENSE-UNICODE")]}
@@ -21,7 +23,7 @@ def take(name, path): texts.setdefault(open(path, encoding="utf-8").read().repla
 for p in sorted((packages[i] for i in linked), key=lambda p: p["name"]):
     if p["source"] is None: continue   # ours
     d = os.path.dirname(p["manifest_path"]); name = f"{p['name']} {p['version']} ({p['license']})"
-    f = next((f for f in PREFER if os.path.exists(os.path.join(d, f))), None)
+    there = {f.lower(): f for f in sorted(os.listdir(d), reverse=True)}; f = next((there[f.lower()] for f in PREFER if f.lower() in there), None)   # some write the names in small letters
     if not f: sys.exit(f"no licence text for {name}")
     take(name, os.path.join(d, f))
     if f == "LICENSE.BSD-3-Clause" and os.path.exists(os.path.join(d, "LICENSE.BSD-2-Clause")): take(name, os.path.join(d, "LICENSE.BSD-2-Clause"))

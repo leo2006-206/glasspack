@@ -35,11 +35,13 @@ THE SOFTWARE.
 The same text also holds for anstyle 1.0.15 (MIT OR Apache-2.0).
 The same text also holds for anstyle-parse 1.0.1 (MIT OR Apache-2.0).
 The same text also holds for anstyle-query 1.1.6 (MIT OR Apache-2.0).
+The same text also holds for anstyle-wincon 3.0.12 (MIT OR Apache-2.0).
 The same text also holds for clap 4.6.10 (MIT OR Apache-2.0).
 The same text also holds for clap_builder 4.6.10 (MIT OR Apache-2.0).
 The same text also holds for clap_lex 1.1.2 (MIT OR Apache-2.0).
 The same text also holds for colorchoice 1.0.6 (MIT OR Apache-2.0).
 The same text also holds for is_terminal_polyfill 1.70.2 (MIT OR Apache-2.0).
+The same text also holds for once_cell_polyfill 1.70.2 (MIT OR Apache-2.0).
 The same text also holds for serde_spanned 1.1.3 (MIT OR Apache-2.0).
 The same text also holds for toml 1.2.3+spec-1.1.0 (MIT OR Apache-2.0).
 The same text also holds for toml_datetime 1.1.3+spec-1.1.0 (MIT OR Apache-2.0).
@@ -1009,6 +1011,33 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+```
+
+## windows-link 0.101.0 (MIT OR Apache-2.0)
+The same text also holds for windows-sys 0.101.0 (MIT OR Apache-2.0).
+
+```text
+MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
 ```
 
 ## winnow 1.0.5 (MIT)
