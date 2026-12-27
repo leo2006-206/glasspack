@@ -54,9 +54,9 @@ pub fn append(f: &File, archive: &Path, a: &Archive, fill: impl FnOnce(&File) ->
         let n = fill(f)?; let (at, footer) = n.index.close(f, Close { format: a.index.format(), blocks: &n.blocks, backends: &n.backends, by: &n.by, at: n.at, old: Some(&a.index) })?;
         f.sync_data()?; // everything a footer speaks of is on the disk before the footer is
         if !still(f, archive) { return Err(Error::new("busy", "the archive was replaced or removed while it was being changed").fix("try again")) }
-        f.write_all_at(&footer, at)?; f.sync_all()?; Ok(at + footer.len() as u64 - n.at)
+        f.write_all_at(&footer, at)?; os::sync(&f)?; Ok(at + footer.len() as u64 - n.at)
     })();
-    if done.is_err() { let _ = f.set_len(end); let _ = f.sync_all(); } done
+    if done.is_err() { let _ = f.set_len(end); let _ = os::sync(&f); } done
 }
 /// Names of files that the missing or damaged end held, and that go with it: new ones, and new versions. `None`: that cannot be known.
 fn dropped(a: &Archive, memory: usize) -> Option<Vec<String>> {
@@ -75,7 +75,7 @@ pub fn may_change(a: &Archive, archive: &Path, drop: bool, memory: usize) -> Res
 pub fn given_up(a: &Archive, how: &str, held: &str) -> String { format!("the last {} of the archive were {}not complete and were {how}; {held}", plan::show(a.torn), if a.index.older { "damaged or " } else { "" }) }
 /// Takes away what an interrupted add left after the end.
 pub fn clean(f: &File, a: &Archive, memory: usize) -> Result<Option<String>> {
-    if a.torn == 0 { return Ok(None) } let held = told(dropped(a, memory)); f.set_len(a.index.end)?; f.sync_all()?;
+    if a.torn == 0 { return Ok(None) } let held = told(dropped(a, memory)); f.set_len(a.index.end)?; os::sync(&f)?;
     Ok(Some(given_up(a, "removed", &held)))
 }
 

@@ -26,6 +26,8 @@ use std::{borrow::Cow, ffi::OsStr, fs::{self, DirEntry, File, Metadata}, io, mem
 /// Given are the number of the entry, its name, and whether it is a folder; two folders that are one on the disk do no harm by themselves, but files in them can meet. Linux: none, without a look; if a disk there
 /// does take two names for one, making the second one fails and nothing is unpacked.
 #[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
+/// May two folders of an archive become one on the disk? `refused` has seen to it then that no two files in them meet. Linux: no, for there `refused` does not look.
+pub const FOLDERS_MEET: bool = cfg!(not(target_os = "linux"));
 /// A part of what `OsStr::as_encoded_bytes` gave, cut beside a character of ASCII, or that with ASCII added: a word again, or a path as it was typed. NOT for names out of an archive.
 #[inline] pub fn word(b: &[u8]) -> &OsStr { sys::word(b) }
 /// The name of a file, or if it is long as much of its beginning as leaves room for 55 more characters: for a file beside it.
@@ -74,6 +76,9 @@ pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()
 /// `Some`: this file of ours, under a name for the time being, is not complete; if the user ends the program with Ctrl-C, it should go. `None`: there is none any more. Linux needs it only on disks without `nameless`,
 /// and does nothing: a killed program leaves it there.
 pub fn unfinished(p: Option<&Path>) { sys::unfinished(p) }
+/// What was written to this file is on the disk itself when this returns, not only in a memory of the disk. A disk that cannot promise that does what it can, and that is no error.
+#[cfg(not(target_os = "macos"))] pub fn sync(f: &File) -> io::Result<()> { f.sync_all() }
+#[cfg(target_os = "macos")] pub use sys::sync;
 /// Names that were given in this folder are on the disk, if the system can promise that; errors are not told.
 pub fn sync_dir(dir: &Path) { sys::sync_dir(dir) }
 

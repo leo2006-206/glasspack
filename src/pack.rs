@@ -58,7 +58,7 @@ impl Out {
         }
     }
     pub fn finish(mut self) -> Result<()> {
-        self.f.sync_all()?;
+        os::sync(&self.f)?;
         let link = |to: &Path| os::give_name(&self.f, to);
         let taken = |e: std::io::Error| if e.kind() == std::io::ErrorKind::AlreadyExists {
             Error::new("exists", format!("{} appeared while packing", self.dest.display())).fix("choose another name with -o; if it is an archive, --force replaces it") } else { io_at(&self.dest)(e) };
