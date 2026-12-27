@@ -100,7 +100,6 @@ pub fn stdin() -> ManuallyDrop<File> { ManuallyDrop::new(unsafe { File::from_raw
 pub fn stdout_is_pipe() -> bool { let mut s: libc::stat = unsafe { std::mem::zeroed() }; unsafe { libc::fstat(1, &mut s) == 0 && matches!(s.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK) } }
 pub fn columns(fd: i32) -> Option<usize> { let mut w: libc::winsize = unsafe { std::mem::zeroed() }; (unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut w) } == 0 && w.ws_col > 0).then_some(w.ws_col as usize) }
 pub fn colours() -> bool { std::env::var_os("TERM").is_some_and(|t| t != "dumb") }
-pub fn pipe_errors_here() { unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut()); } }
 
 // the program
 #[inline] pub fn run(f: fn() -> ExitCode) -> ExitCode { f() }

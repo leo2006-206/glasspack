@@ -1,7 +1,7 @@
 //! Backends: existing compressors behind one small interface.
 use crate::{config, text, format::Named, transform::{max_encoded, BLOCK, MAX_BLOCK}, util::*};
 use lzma_sys as xz;
-use std::{ffi::c_void, io::{Read, Write}, process::{Command, Stdio}, ptr, sync::Arc};
+use std::{ffi::c_void, io::Read, process::{Command, Stdio}, ptr, sync::Arc};
 use zstd::zstd_safe::{self as z, zstd_sys as sys};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,8 +153,7 @@ fn run(c: &[String], src: &[u8], most: usize, dst: &mut Vec<u8>) -> Result<()> {
     let read = std::thread::scope(|s| {
         s.spawn(move || {
             // a command that stops reading must give an error here, not end glasspack
-            crate::os::pipe_errors_here();
-            let _ = to.write_all(src); // too few bytes sent shows in what comes back
+            let _ = crate::os::feed(&mut to, src); // too few bytes sent shows in what comes back
         });
         let r = from.take(most as u64 + 1).read_to_end(dst); // the pipe closes here, so the writer always ends
         if r.is_err() || dst.len() - at > most { let _ = p.kill(); } r

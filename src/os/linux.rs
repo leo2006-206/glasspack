@@ -75,6 +75,7 @@ pub fn marked(f: &File) -> Option<Vec<u8>> { let mut b = vec![0u8; 1024]; let n 
 #[macro_export] macro_rules! at_start { () => { #[used] #[unsafe(link_section = ".init_array")] static EARLY: extern "C" fn() = $crate::os::look; } }
 pub fn stdin_file() -> Option<Metadata> { fs::metadata("/dev/stdin").ok().filter(|m| m.is_file()) }
 pub fn stdout_file() -> Option<PathBuf> { use std::os::fd::AsFd; io::stdout().as_fd().try_clone_to_owned().ok().and_then(|f| File::from(f).metadata().ok()).filter(|m| m.is_file()).and_then(|_| fs::read_link("/proc/self/fd/1").ok()) }
+pub fn pipe_errors_here() { unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()); } }
 
 pub fn begin() {
     unsafe {

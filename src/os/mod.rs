@@ -59,6 +59,9 @@ pub fn place_by_hand(from: &Path, to: &Path) -> io::Result<()> {
 }
 /// Renames a file over the one that has the name, or to a free name, in one step: whoever opens `to` gets the old file or the new one, both whole. Who reads the old one meanwhile is not disturbed, or this fails.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> { sys::replace(from, to) }
+/// Gives the folder of the user another name, for `--delete-originals`. `Some`: the system does not allow that, though nothing is wrong; why, in words after "kept NAME and all that is in it: ".
+#[cfg(not(target_os = "macos"))] pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> { fs::rename(from, to).map(|_| None) }
+#[cfg(target_os = "macos")] pub use sys::move_away;
 /// The same for the finished file `f` in the place of an archive that this run has locked (see `like`), and as far as the system can so that a kill cannot leave `t` behind. `t`: a free name beside it for the time
 /// between; `named`: `f` has that name already. Where there is no `nameless`, it always has. Takes off the mark (see `mark`). After an error `t` has the file only if `named`.
 pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { sys::take_place(f, t, dest, named) }
@@ -186,8 +189,12 @@ pub fn stdout_is_pipe() -> bool { sys::stdout_is_pipe() }
 pub fn columns(fd: i32) -> Option<usize> { sys::columns(fd) }
 /// Does the terminal know the signs for bold and colour (`ESC[1m`)?
 pub fn colours() -> bool { sys::colours() }
-/// In this thread, writing to a pipe that nobody reads any more is an error like others, though `begin` lets it end the program elsewhere.
-pub fn pipe_errors_here() { sys::pipe_errors_here() }
+/// Writes all of it to a program that this one has started. If that stops reading it is an error like others, though `begin` lets that end the program elsewhere. In a thread of its own: afterwards this may hold for all
+/// that the thread writes.
+#[cfg(not(target_os = "macos"))] pub fn feed(to: &mut std::process::ChildStdin, b: &[u8]) -> io::Result<()> { sys::pipe_errors_here(); io::Write::write_all(to, b) }
+/// The same for the standard error.
+#[cfg(not(target_os = "macos"))] pub fn tell(b: &[u8]) -> io::Result<()> { sys::pipe_errors_here(); io::Write::write_all(&mut io::stderr(), b) }
+#[cfg(target_os = "macos")] pub use sys::{feed, tell};
 
 // ---- The program
 

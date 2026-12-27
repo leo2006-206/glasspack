@@ -56,7 +56,8 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
     // a folder gets another name first: an interrupted run then cannot be taken for a folder with few files in it
     let moved = folder.map(|p| -> Result<(PathBuf, PathBuf)> { let real = p.canonicalize().map_err(io_at(p))?; let to = leaving(&real);
         if fs::symlink_metadata(&to).is_ok() { return Err(Error::new("exists", format!("{} is in the way; no original was deleted", to.display())).fix("if an interrupted --delete-originals left it, it may hold files that are nowhere else: look at it, then move it away")) }
-        fs::rename(&real, &to).map_err(|e| Error::new("io", format!("{}: {e}; no original was deleted", real.display())))?; Ok((real, to)) }).transpose()?;
+        if let Some(why) = os::move_away(&real, &to).map_err(|e| Error::new("io", format!("{}: {e}; no original was deleted", real.display())))? { return Err(Error::new("kept", why)) } Ok((real, to)) }).transpose();
+    let moved = match moved { Err(e) if e.code == "kept" => return Ok(Removed { kept: vec![format!("kept {} and all that is in it: {}", folder.unwrap_or(Path::new("")).display(), e.msg)], ..Default::default() }), m => m? };
     let place = |i: &Item| match &moved { Some((_, m)) => m.join(os::path_of(scan.path(i)).expect("found by the scan")), None => scan.real(i) };
     let mut r = Removed::default(); let mut since = HashMap::new();
     let mut dirs = vec![];
