@@ -1,6 +1,6 @@
 //! macOS only. What each function promises stands in `mod.rs`. A function of a name that `unix.rs` has too goes before that one.
 pub use super::unix::*;
-use std::{collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr}, fs::{self, File, Metadata}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
+use std::{collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr}, fs::{self, File, Metadata}, io::{self, ErrorKind, Write}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
     os::{fd::{AsRawFd, FromRawFd}, macos::fs::MetadataExt as Flags, unix::{ffi::OsStrExt, fs::MetadataExt}}};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -28,14 +28,14 @@ fn plain(name: &[u8]) -> bool {
     if name.is_ascii() { return !name.iter().any(|c| *c < 32 || *c == 127 || b"\"*:<>?\\|".contains(c)) && !matches!(name.last(), Some(b'.' | b' ')) }
     std::str::from_utf8(name).is_ok_and(|s| s.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c) || c.is_ascii() && plain(&[c as u8, b'x'])))
 }
-/// Is there anything to ask the disk? Not for plain names of which no two, and no two folders on the way to them, are equal in small letters.
+/// Is there anything to ask the disk? Not for plain names of which no two, and no two folders on the way to them, are equal in small letters, and none is a folder and something else at once.
 fn doubtful(names: &[(usize, &[u8], bool)]) -> bool {
-    let (mut seen, mut low, mut last): (Vec<(u64, u64)>, Vec<u8>, &[u8]) = (vec![], vec![], b"");
-    for (_, n, _) in names {
+    let (mut seen, mut low, mut last): (Vec<(u64, u64, bool)>, Vec<u8>, &[u8]) = (vec![], vec![], b"");
+    for (_, n, dir) in names {
         low.clear(); low.extend(n.iter().map(u8::to_ascii_lowercase)); let same = n.iter().zip(last).take_while(|(a, b)| a == b).count(); // folders that the last name was in too were looked at with it
-        for end in memchr::memchr_iter(b'/', n).chain([n.len()]).filter(|&e| e >= same) { let from = memchr::memrchr(b'/', &n[..end]).map_or(0, |k| k + 1); if !plain(&n[from..end]) { return true } seen.push((xxh3_64(&low[..end]), xxh3_64(&n[..end]))) } last = n;
+        for end in memchr::memchr_iter(b'/', n).chain([n.len()]).filter(|&e| e >= same) { let from = memchr::memrchr(b'/', &n[..end]).map_or(0, |k| k + 1); if !plain(&n[from..end]) { return true } seen.push((xxh3_64(&low[..end]), xxh3_64(&n[..end]), end < n.len() || *dir)) } last = n;
     }
-    seen.sort_unstable(); seen.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1)
+    seen.sort_unstable(); seen.windows(2).any(|w| w[0].0 == w[1].0 && w[0] != w[1])
 }
 /// The rules for letters differ between disks (APFS and HFS+ take é for e with an accent, each by its own edition of Unicode; both can be made to tell upper and lower case apart; FAT has rules of its own): so the disk
 /// is asked, not a table. Every part of a path gets a number, the same for names that are one on the disk; with these the folders and files are laid out in memory, in the order of the archive.
@@ -46,7 +46,7 @@ pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8]
     // first those that are not plain, so that the plain ones need only be looked for among them
     let parts: HashSet<&[u8]> = names.iter().flat_map(|n| n.1.split(|&c| c == b'/')).collect(); let (odd, usual): (Vec<&[u8]>, Vec<&[u8]>) = parts.into_iter().partition(|p| !plain(p));
     let mut number: HashMap<&[u8], Result<u64, String>> = HashMap::new();
-    for p in &odd { number.insert(p, match trial.ask(p, true) { Ok(n) => Ok(n.unwrap_or(0)), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => Err("this disk takes only names in UTF-8".into()), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }); }
+    for p in &odd { number.insert(p, match trial.ask(p, true) { Ok(n) => Ok(n.unwrap_or(0)), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => Err(if std::str::from_utf8(p).is_ok() { "this disk does not know one of its letters" } else { "this disk takes only names in UTF-8" }.into()), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }); }
     // a name of our own that is not among them tells whether upper and lower case are one here
     let own = (0..).map(|i| format!("glass-case-{i}")).find(|n| matches!(trial.ask(n.as_bytes(), false), Ok(None))).unwrap(); let one_case = trial.ask(own.as_bytes(), true).is_ok_and(|a| a.is_some()) && trial.ask(own.to_ascii_uppercase().as_bytes(), false).is_ok_and(|b| b.is_some());
     let mut low: HashMap<Vec<u8>, u64> = HashMap::new(); let mut next = u64::MAX; // numbers of files begin at the other end
@@ -80,6 +80,10 @@ pub fn place(from: &Path, to: &Path) -> io::Result<()> {
     let (a, b) = (c(from)?, c(to)?); if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 { return Ok(()) }
     let e = io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) { return Err(e) }
     super::place_by_hand(from, to) // FAT, and disks in the network
+}
+/// A folder that may not be written to cannot be renamed here, not even beside itself: `..` in it would change, says the system.
+pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> {
+    match fs::rename(from, to) { Ok(()) => Ok(None), Err(e) if e.kind() == ErrorKind::PermissionDenied && c(from).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK) } != 0) => Ok(Some("nobody may change this folder, by its permissions".into())), Err(e) => Err(e) }
 }
 /// The file has its name `t` already, and gets the other one in one step.
 pub fn take_place(f: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { fs::rename(t, dest)?; unsafe { libc::fremovexattr(f.as_raw_fd(), MARK.as_ptr(), 0) }; Ok(()) }
@@ -164,6 +168,10 @@ pub fn stdout_file() -> Option<PathBuf> {
     if unsafe { libc::fcntl(1, libc::F_GETFD) } == -1 { return None } file_at(1)?; let mut b = [0u8; libc::PATH_MAX as usize]; if unsafe { libc::fcntl(1, libc::F_GETPATH, b.as_mut_ptr()) } == -1 { return None }
     Some(PathBuf::from(OsStr::from_bytes(CStr::from_bytes_until_nul(&b).ok()?.to_bytes())))
 }
+/// SIGPIPE goes to the whole process here, not to the thread that wrote: to block it in one is no help. But a file can be told not to send it.
+pub fn feed(to: &mut std::process::ChildStdin, b: &[u8]) -> io::Result<()> { unsafe { libc::fcntl(to.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) }; to.write_all(b) }
+/// Others may write to the same pipe, and it is one switch for all: so only for this moment.
+pub fn tell(b: &[u8]) -> io::Result<()> { unsafe { let was = libc::fcntl(2, libc::F_GETNOSIGPIPE); libc::fcntl(2, libc::F_SETNOSIGPIPE, 1); let r = io::stderr().write_all(b); if was == 0 { libc::fcntl(2, libc::F_SETNOSIGPIPE, 0); } r } }
 
 // the program
 
