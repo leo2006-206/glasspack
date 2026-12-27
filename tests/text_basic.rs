@@ -1,4 +1,4 @@
-use text_packer::{pack, reader::unpack};
+use glasspack::text::{pack::pack, read::unpack};
 fn random(seed: &mut u64) -> u64 {
     *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     *seed >> 33
@@ -45,7 +45,7 @@ fn kinds() {
 }
 #[test]
 fn largest() {
-    assert!(pack(&vec![0; text_packer::reader::MAX_BLOCK + 1]).is_none());
+    assert!(pack(&vec![0; glasspack::text::read::MAX_BLOCK + 1]).is_none());
     let s = &mut 3;
-    both(&(0..text_packer::reader::MAX_BLOCK).map(|_| b"etaoin shrdlu\n"[(random(s) % 14) as usize]).collect::<Vec<_>>());
+    both(&(0..glasspack::text::read::MAX_BLOCK).map(|_| b"etaoin shrdlu\n"[(random(s) % 14) as usize]).collect::<Vec<_>>());
 }

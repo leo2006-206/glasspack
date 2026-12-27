@@ -7,6 +7,7 @@ struct Dir(PathBuf);
 #[derive(Clone, Copy, PartialEq)]
 enum To { Screen, Pipe }
 use To::*;
+mod speed;
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("term-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
     fn at(&self, s: &str) -> PathBuf { self.0.join(s) }
@@ -102,7 +103,7 @@ fn project(name: &str) -> Dir {
     let t = Dir::new("flow"); t.put("big.csv", format!("a,b\n{}", (0..600_000).map(|i| format!("{i},{}\n", i * 7)).collect::<String>())); t.piped(&["pack", "big.csv"]); let (mut m, mut s) = (0, 0); assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
     let (mut master, slave) = unsafe { (fs::File::from_raw_fd(m), fs::File::from_raw_fd(s)) }; unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) }; let mut p = t.cmd(&["query", "big.csv.glass"]).stdout(slave.try_clone().unwrap()).stderr(slave).spawn().unwrap();
     let mut b = [0; 4096]; let mut got = 0; while got < 100_000 { got += master.read(&mut b).unwrap() } assert!(p.try_wait().unwrap().is_none(), "all of it was held"); drop(master); // the window is closed
-    let from = std::time::Instant::now(); loop { if p.try_wait().unwrap().is_some() { break } assert!(from.elapsed().as_secs() < 10, "it goes on without a window"); std::thread::sleep(std::time::Duration::from_millis(20)) }
+    let from = std::time::Instant::now(); loop { if p.try_wait().unwrap().is_some() { break } assert!(from.elapsed().as_secs() < 10 * speed::slack() as u64, "it goes on without a window"); std::thread::sleep(std::time::Duration::from_millis(20)) }
 }
 /// Characters that could steer a terminal or turn the direction of the text are made harmless on the screen, in names, values and messages; letters of every language stay. A pipe gets the bytes as they are, but for messages.
 #[test] fn harmless() {

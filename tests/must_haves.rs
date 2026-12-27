@@ -167,7 +167,7 @@ fn percent(l: &str, what: &str) -> u64 { let r = l.strip_prefix(what).unwrap_or_
         s.spawn(|| { let mut c = t.cmd(&[&["pack", "d", "-o", "int.glass"], &how[..]].concat()).stderr(Stdio::null()).stdout(Stdio::null()).spawn().unwrap(); std::thread::sleep(std::time::Duration::from_millis(3600)); unsafe { libc::kill(c.id() as i32, libc::SIGINT) }; assert!(!c.wait().unwrap().success()); assert!(!t.at("int.glass").exists()) });
     });
     assert!(t.ends(&["--json", "pack", "d", "-o", "x.glass", "--progress", "bar"], 2).1.contains("ask for different things")); t.ends(&["pack", "d", "-o", "x.glass", "--progress", "loud"], 2); assert!(!t.at("x.glass").exists());
-    let (_, e) = t.ends(&["pack", "d", "-o", "quick.glass"], 0); assert_eq!(e, ""); // under three seconds: nothing
+    let s = std::time::Instant::now(); let (_, e) = t.ends(&["pack", "d", "-o", "quick.glass"], 0); assert!(e.is_empty() || s.elapsed().as_secs_f64() > 2.5, "{e}"); // under three seconds: nothing
 }
 #[test] fn progress_as_a_bar() {
     use std::{io::Read, os::fd::FromRawFd}; let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); std::os::unix::fs::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note

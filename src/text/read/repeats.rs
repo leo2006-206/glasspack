@@ -1,5 +1,5 @@
 //! Puts long repeats back into the text.
-use crate::{Error, Input};
+use super::{Error, Input};
 
 /// `list`: triples of numbers: letters to copy from `text`, length of the repeat, how far back it stands.
 pub fn put_back(text: &[u8], list: &[u8], n: usize) -> Result<Vec<u8>, Error> {

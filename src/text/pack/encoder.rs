@@ -1,5 +1,5 @@
-//! Writes yes/no answers: the other side of `text_reader::Decoder`.
-use text_reader::model::Bits;
+//! Writes yes/no answers: the other side of `read::Decoder`.
+use crate::text::read::model::Bits;
 
 pub struct Encoder<'a> {
     out: &'a mut Vec<u8>,

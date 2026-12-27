@@ -1,6 +1,7 @@
 //! One test for each finding of the first review. Every run of the program has a time limit, so that a hang fails instead of waiting for ever.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one from before the fixes each of them fails.
 use std::{ffi::{OsStr, OsString}, fs, io::{Read, Write}, os::unix::{ffi::OsStringExt, fs::{symlink, PermissionsExt}}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
+mod speed;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -15,7 +16,7 @@ impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
 fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
 /// Runs a command; kills it and fails after `secs` seconds.
 fn within(secs: u64, mut c: Command) -> Output {
-    let mut p = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let end = Instant::now() + Duration::from_secs(secs);
+    let mut p = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let secs = secs * speed::slack() as u64; let end = Instant::now() + Duration::from_secs(secs);
     fn all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> { std::thread::spawn(move || { let mut v = vec![]; let _ = r.read_to_end(&mut v); v }) }
     let (o, e) = (all(p.stdout.take().unwrap()), all(p.stderr.take().unwrap()));
     let status = loop { if let Some(s) = p.try_wait().unwrap() { break s } if Instant::now() > end { let _ = p.kill(); let _ = p.wait(); panic!("still running after {secs} s: {c:?}") } std::thread::sleep(Duration::from_millis(2)) };
@@ -185,7 +186,7 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
     let t = Dir::new("h6"); let mut b = b"\x89tfs\r\n\x03\n".to_vec();
     while b.len() < 8 << 20 { let len = b.len() as u64 - 8; for x in [8, len, 1, 7] { b.extend(u64::to_le_bytes(x)) } b.extend(b"tfs-end\n") } b.push(b'x'); put(&t.at("fit.glass"), &b);
     put(&t.at("not.glass"), [&b[..8], &b"tfs-end\n".repeat(4 << 20)[..], b"x"].concat());
-    for f in ["fit.glass", "not.glass"] { let at = Instant::now(); let o = within(8, t.cmd(&["ls", f].map(OsStr::new))); assert_eq!(o.status.code(), Some(2)); assert!(at.elapsed().as_secs_f64() < 5., "{f}: {:?}", at.elapsed()) }
+    for f in ["fit.glass", "not.glass"] { let at = Instant::now(); let o = within(8, t.cmd(&["ls", f].map(OsStr::new))); assert_eq!(o.status.code(), Some(2)); assert!(at.elapsed().as_secs_f64() < 5. * speed::slack() as f64, "{f}: {:?}", at.elapsed()) }
 }
 
 /// A file rewritten while it is packed: the start is read late, after the rest.

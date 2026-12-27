@@ -3,7 +3,7 @@
 /// The last column without the end mark, and the rows of the texts that begin at every `step` (`starts`).
 pub fn sort(text: &[u8]) -> (Vec<u8>, Vec<u32>) {
     let n = text.len();
-    let (step, count) = text_reader::starts(n);
+    let (step, count) = crate::text::read::starts(n);
     let mut sorted = vec![0u8; n];
     let mut work = vec![0i32; n];
     let mut from = vec![0i32; count];

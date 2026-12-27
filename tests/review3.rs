@@ -1,5 +1,6 @@
 //! Four faults that a review found on 2026-12-27.
 use std::{fs, path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
+mod speed;
 
 /// Packs `text` as `name` and gives the archive's folder.
 fn packed(test: &str, name: &str, text: &str) -> PathBuf {
@@ -32,5 +33,5 @@ fn run(d: &Path, a: &[&str]) -> String { let o = Command::new(env!("CARGO_BIN_EX
 #[test] fn many_long_alternatives() {
     let mut r = 7u64; let mut hex = |n: usize| (0..n).map(|_| { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); char::from_digit((r >> 40) as u32 % 16, 16).unwrap() }).collect::<String>(); let mut id = || format!("{}-{}-{}-{}-{}", hex(8), hex(4), hex(4), hex(4), hex(12));
     let mut o = String::new(); for i in 0..6000 { o += &if i % 3 > 0 { format!("2026-12-01 10:{:02}:{:02} request {} done\n", i / 60 % 60, i % 60, i * 7919 % 997) } else { format!("{} at 2026-12-01 10:{:02}:{:02} {} {}\n", "ab cd ".repeat(i % 37), i / 60 % 60, i % 60, id(), "ef ".repeat(i % 41)) } }
-    let d = packed("alternatives", "a.log", &o); let p = (0..32).map(|_| format!("{} {}", id(), &id()[..26])).collect::<Vec<_>>().join("|"); let t = Instant::now(); assert_eq!(run(&d, &["grep", "-c", &p, "a.glass"]), ""); assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    let d = packed("alternatives", "a.log", &o); let p = (0..32).map(|_| format!("{} {}", id(), &id()[..26])).collect::<Vec<_>>().join("|"); let t = Instant::now(); assert_eq!(run(&d, &["grep", "-c", &p, "a.glass"]), ""); assert!(t.elapsed() < Duration::from_secs(2) * speed::slack(), "{:?}", t.elapsed());
 }

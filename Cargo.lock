@@ -213,13 +213,12 @@ dependencies = [
  "crc32fast",
  "globset",
  "libc",
+ "libsais-sys",
  "lz4_flex",
  "lzma-sys",
  "memchr",
  "regex",
  "regex-syntax",
- "text-packer",
- "text-reader",
  "toml",
  "xxhash-rust",
  "zstd",
@@ -442,18 +441,6 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
-
-[[package]]
-name = "text-packer"
-version = "0.1.0"
-dependencies = [
- "libsais-sys",
- "text-reader",
-]
-
-[[package]]
-name = "text-reader"
-version = "0.1.0"
 
 [[package]]
 name = "toml"

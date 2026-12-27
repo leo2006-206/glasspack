@@ -1,6 +1,6 @@
 //! From packed bits back to the sorted text.
-use crate::model::{Bits, Model};
-use crate::Error;
+use super::model::{Bits, Model};
+use super::Error;
 
 /// Reads yes/no answers: a range coder with 64 bits, filled up 32 bits at a time.
 pub struct Decoder<'a> {

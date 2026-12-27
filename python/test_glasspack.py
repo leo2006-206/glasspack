@@ -511,7 +511,7 @@ class Wheel(Case):
     def test_what_is_in_it(self):
         with zipfile.ZipFile(self.w) as z: self.assertIsNone(z.testzip()); n = z.namelist(); i = {x.filename: x for x in z.infolist()}; m = z.read(next(x for x in n if x.endswith("METADATA"))).decode(); tag = z.read(next(x for x in n if x.endswith("/WHEEL"))).decode()
         v = backend.cargo("version"); self.assertEqual(sorted(n), sorted(["glasspack.py", f"glasspack-{v}.data/scripts/glass", f"glasspack-{v}.dist-info/METADATA", f"glasspack-{v}.dist-info/WHEEL", f"glasspack-{v}.dist-info/RECORD", *[f"glasspack-{v}.dist-info/licenses/{x}" for x in backend.LICENSES]])); self.assertIn(f"Version: {v}\n", m); self.assertTrue(i[f"glasspack-{v}.data/scripts/glass"].external_attr >> 16 & stat.S_IXUSR); self.assertIn(re.search(r"py3-none-\w+", self.w)[0], tag)
-        if sys.platform == "linux": self.assertRegex(self.w, r"manylinux_2_(\d|[12]\d|3[0-4])_")
+        if sys.platform == "linux": self.assertLessEqual(int(re.search(r"manylinux_2_(\d+)_", self.w)[1]), int(os.confstr("CS_GNU_LIBC_VERSION").split(".")[1]))  # never newer than the system it was built on
     def test_it_finds_its_own_program(self):
         """The environment is not activated, and an old glasspack is earlier on the PATH."""
         out = self.run_in(f"{self.v}/bin/python", self.WORK); self.assertEqual(out.split(), ["1", "x", f"{self.v}/bin/glass", backend.cargo("version")]); self.assertEqual(subprocess.run([f"{self.v}/bin/glass", "--version"], capture_output=True, text=True).stdout, f"glass {backend.cargo('version')}\n"); self.assertIn(f"{self.v}/bin/glass", self.run_in(f"{self.v}/bin/python", self.WORK, {"GLASS": f"{self.d}/old/glass"}))

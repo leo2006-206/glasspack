@@ -2,6 +2,8 @@ use clap::{Args, Parser, Subcommand};
 use std::{ffi::OsString, io::Write, os::unix::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, process::ExitCode};
 use glasspack::{add, holes, backend::Backend, change, compare, config, format::{Entry, Kind}, grep, out::Obj, pack, query, query::table::Table, screen, plan::{self, show, Limits}, progress, read::{Archive, ANOTHER}, scan::Scan, util::*, replace, walk, input, names::{self, from_top, patterns, Tops}};
 
+#[global_allocator] static MEMORY: glasspack::mem::Alloc = glasspack::mem::Alloc;
+
 #[derive(Parser)]
 #[command(name = "glass", version, about = "Small archives of text-like files (logs, CSV, JSON, text) that stay easy to read", after_help = "A file in an archive: A.glass FILE, or A.glass:FILE. Several, and patterns such as '*.log', may follow; an archive with one file needs no name.\nA name wins over a pattern: t.csv is the file at the top if there is one, '**/t.csv' every file of that name; a folder stands for all that is in it.\nExit codes: 0 done; 1 pack, add: some files were skipped, changed while reading, or not deleted, unpack: some files are damaged and were not restored, grep: no match, query: no row, slice and cat --lines: no such line, verify with a folder: they differ; 2 failed.\nSettings: ~/.config/glasspack/config.toml may hold threads = 8, memory = \"2G\", backend = \"small\" (or \"zstd:3\", which is --fast), and the commands allowed as backends:\n  [commands]\n  \"brotli -q 9\" = \"brotli -d\"\nAn example of each command: glass --examples. All commands with their options on one page: glass help --all. For AI agents, one page: glass help agents\nPython, if glasspack was installed with pip: import glasspack; help(glasspack)")]
 #[command(disable_help_subcommand = true)]

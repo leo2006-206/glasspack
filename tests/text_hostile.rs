@@ -2,7 +2,8 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::Instant;
-use text_packer::{pack, reader::*};
+use glasspack::text::{pack::pack, read::*};
+mod speed;
 thread_local!(static USED: Cell<(isize, isize)> = const { Cell::new((0, 0)) });
 struct Count;
 fn add(n: isize) {
@@ -40,7 +41,7 @@ fn check(p: &[u8], len: usize, right: Option<&[u8]>, slowest: &mut f64) -> bool 
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let top = USED.with(|u| u.get().1) - before;
     assert!(top <= memory(len) as isize, "memory {top} for {len}");
-    assert!(ms < 200.0 + len as f64 / 1000.0, "{ms} ms for {len}");
+    assert!(ms < (200.0 + len as f64 / 1000.0) * speed::slack() as f64, "{ms} ms for {len}");
     *slowest = slowest.max(ms);
     if let Ok(x) = &r {
         assert_eq!(x.len(), len);

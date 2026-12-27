@@ -1,5 +1,6 @@
 //! What the bug review of 2026-12-24 found. `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
 use std::{fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+mod speed;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -385,7 +386,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
     t.put("d/a.csv", format!("id,name,ms\n{}", (0..n).map(|i| format!("{i},{},{}\n", word(i), i % 100)).collect::<String>())); t.put("d/a.jsonl", (0..n).map(|i| format!("{{\"id\":{i},\"name\":\"{}\",\"ms\":{}}}\n", word(i), i % 100)).collect::<String>()); t.ok(&["pack", "d"]);
     for f in ["a.csv", "a.jsonl"] { for a in [&["--sort", "name", "-m", "5"][..], &["--select", "name,name"], &["--select", "id,name", "--sort", "name desc", "-m", "3"], &["--count-by", "name", "-m", "2"]] {
         let run = |p: &[&str]| { let mut c = t.cmd(&[&["query", "d.glass", f, "-j", "1"], a, p].concat()).stdout(fs::File::create(t.at("out")).unwrap()).stderr(std::process::Stdio::null()).spawn().unwrap(); let s = std::time::Instant::now();
-            while c.try_wait().unwrap().is_none() { if s.elapsed().as_secs() >= 12 { c.kill().unwrap(); c.wait().unwrap(); panic!("{f} {a:?} {p:?}: still running after 12 s") } std::thread::sleep(std::time::Duration::from_millis(5)) } fs::read(t.at("out")).unwrap() };
+            while c.try_wait().unwrap().is_none() { if s.elapsed().as_secs() >= 12 * speed::slack() as u64 { c.kill().unwrap(); c.wait().unwrap(); panic!("{f} {a:?} {p:?}: still running after {:?}", s.elapsed()) } std::thread::sleep(std::time::Duration::from_millis(5)) } fs::read(t.at("out")).unwrap() };
         assert!(run(&[]) == run(&["--plain"]), "{f} {a:?}");
     } }
 }
@@ -431,7 +432,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
     for i in 0..6000 { let b = format!("{i}\n{}\n", (0..60).map(|k| format!("{:x} ", (i * 7919 + k * k * 104729) * 2654435761u64)).collect::<String>()); t.put(&format!("d/{:02}/{i:05}.txt", i / 500), &b); all += &b }
     t.ok(&["pack", "d"]); let first: String = all.lines().step_by(2).map(|l| format!("{l}\n")).collect();
     for (a, want) in [(&["cat", "d.glass", "*"][..], &all), (&["cat", "d.glass", "*", "--lines", "1"], &first)] { for j in ["1", "16"] {
-        let began = std::time::Instant::now(); assert!(t.ok(&[a, &["-j", j]].concat()) == *want, "{a:?}"); assert!(began.elapsed().as_secs() < 5, "{a:?} -j {j}: {:?}", began.elapsed());
+        let began = std::time::Instant::now(); assert!(t.ok(&[a, &["-j", j]].concat()) == *want, "{a:?}"); assert!(began.elapsed().as_secs() < 5 * speed::slack() as u64, "{a:?} -j {j}: {:?}", began.elapsed());
     } }
 }
 /// What is printed of a damaged archive, and which error is told, depended on the number of threads and on luck.

@@ -1,11 +1,10 @@
-//! Packs plain text into blocks that `text-reader` reads. Same input, same bytes, on every computer.
+//! Packs plain text into blocks that `read` reads. Same input, same bytes, on every computer.
 mod encoder;
 mod repeats;
 mod sort;
 
 pub use encoder::Encoder;
-pub use text_reader as reader;
-use text_reader::{crc32, model::{Bits, Model}, HEAD, MAX_BLOCK, REPEATS, SORTED, STORED, VERSION};
+use super::read::{crc32, model::{Bits, Model}, HEAD, MAX_BLOCK, REPEATS, SORTED, STORED, VERSION};
 
 /// The most memory `pack` takes for a block of `len` bytes, the result included.
 pub const fn memory(len: usize) -> usize {

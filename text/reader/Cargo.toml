@@ -1,6 +1,0 @@
-[package]
-name = "text-reader"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
-description = "Reads blocks of packed plain text (FORMAT.md). No unsafe code, no other crate."

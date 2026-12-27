@@ -114,7 +114,7 @@ fn size(f: &mut dyn FnMut(usize) -> String) -> f64 {
 }
 /// 32-bit numbers cost four bytes, alone, in a table and in JSON; short decimals among them less; a number of 64 bits stays what it is.
 #[test] fn floats_cost_four_bytes() {
-    let mut r = seed(9); let mut f = |r: &mut Rng| format!("{:?}", (r.below(1 << 24) as f32 / 1234.5) as f64);
+    let mut r = seed(9); let f = |r: &mut Rng| format!("{:?}", (r.below(1 << 24) as f32 / 1234.5) as f64);
     let s = [size(&mut |_| f(&mut r)), size(&mut |i| format!("{i},{},x", f(&mut r))), size(&mut |i| format!("{{\"i\": {i}, \"v\": [{}, {}]}}", f(&mut r), f(&mut r))), size(&mut |_| format!("{:?}", (r.below(10_000) as f64 / 100.) as f32 as f64))];
     assert!(s[0] < 4.1 && s[1] < 4.2 && s[2] < 8.3 && s[3] < 2.0, "{s:?}");
 }

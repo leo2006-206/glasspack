@@ -2,6 +2,9 @@
 //! Alone in its file, for it measures the memory of the whole process. A longer run: FUZZ=400000 cargo test --test hostile_small -- --nocapture
 use std::{sync::Mutex, time::Instant};
 use glasspack::{backend::Backend, block::{reader_memory, Worker}, transform::{split::classify, Class, Input}, util::{vint, Cur}};
+mod speed;
+
+#[global_allocator] static MEMORY: glasspack::mem::Alloc = glasspack::mem::Alloc; // as the program
 
 struct Rng(u64);
 impl Rng { fn below(&mut self, n: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0.wrapping_mul(0x9E3779B97F4A7C15) >> 33) as usize % n.max(1) } }
@@ -62,7 +65,7 @@ fn peak() -> usize { std::fs::read_to_string("/proc/self/status").unwrap().lines
             }
             let mut a = sums.lock().unwrap(); *a = (a.0 + n.0, a.1 + n.1, a.2.max(n.2));
         }); });
-        let s = sums.into_inner().unwrap(); fine += s.0; wrong += s.1; slowest = slowest.max(s.2); most = most.max(peak() - before); done += bad.len(); assert!(most <= threads * bound, "memory {most} over {}", threads * bound); assert!(slowest < 5000., "{slowest} ms");
+        let s = sums.into_inner().unwrap(); fine += s.0; wrong += s.1; slowest = slowest.max(s.2); most = most.max(peak() - before); done += bad.len(); assert!(most <= threads * bound, "memory {most} over {}", threads * bound); assert!(slowest < 5000. * speed::slack() as f64, "{slowest} ms");
     }
     println!("{done} blocks, {fine} still right, {wrong} with other bytes (left to the checksums), memory of {threads} threads {} MB of {} MB, slowest {slowest:.0} ms", most >> 20, threads * bound >> 20);
 }

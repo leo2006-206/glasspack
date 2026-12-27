@@ -2,6 +2,9 @@
 //! It stands here and not beside the coder, for glasspack has its own way to ask the system for memory and to give it back (`mem.rs`).
 use glasspack::text::{self, memory};
 
+#[global_allocator]
+static MEMORY: glasspack::mem::Alloc = glasspack::mem::Alloc; // as the program
+
 fn peak() -> usize {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();
     s.lines().find(|l| l.starts_with("VmHWM")).unwrap().split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() << 10

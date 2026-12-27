@@ -1,4 +1,4 @@
-//! Reads blocks of packed plain text. The format is described in FORMAT.md.
+//! Reads blocks of packed plain text. The format is described in docs/TEXT-FORMAT.md.
 //!
 //! No unsafe code, no other crate. Any input gives the original bytes or an [`Error`]: never a panic, never more
 //! than the length asked for, and memory within [`memory`].

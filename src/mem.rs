@@ -1,5 +1,6 @@
 //! Memory for large buffers: 2 MiB pages where the system offers them (hundreds of times fewer page faults), and returned
 //! to the system as soon as it is freed, so that `--memory` holds. Everything else goes to the normal allocator.
+//! The program sets it (`main.rs`), not the library: who uses the library keeps the choice.
 use std::{alloc::{GlobalAlloc, Layout, System}, ffi::c_void, ptr, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
 const LARGE: usize = 1 << 20;
@@ -25,7 +26,7 @@ unsafe fn map(n: usize) -> *mut u8 {
 /// A new, empty list with room for the worst case, of which mostly only the beginning is used: small pages, so that it takes no more memory than it holds.
 pub fn sparse<T>(v: &mut Vec<T>) {
     let n = v.capacity() * std::mem::size_of::<T>();
-    // SAFETY: a buffer of this size is a mapping of its own (`map`); this changes only how the system fills it
+    // SAFETY: a buffer of this size is a mapping of its own (`map`); this changes only how the system fills it. With another allocator the system refuses the address, or takes the hint for a neighbour too: no byte changes either way
     if n >= LARGE { unsafe { libc::madvise(v.as_mut_ptr() as *mut c_void, round(n), libc::MADV_NOHUGEPAGE); } }
 }
 /// `n` bytes, rounded up to large pages if they fill most of the last one.

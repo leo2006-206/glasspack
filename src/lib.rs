@@ -1,6 +1,5 @@
 pub mod add;
 pub mod backend;
-pub mod text;
 pub mod block;
 pub mod change;
 pub mod chunk;
@@ -25,10 +24,8 @@ pub mod scan;
 pub mod schema;
 pub mod screen;
 pub mod table;
+pub mod text;
 pub mod transform;
 pub mod util;
 pub mod view;
 pub mod walk;
-
-#[global_allocator]
-static MEMORY: mem::Alloc = mem::Alloc;
