@@ -220,6 +220,13 @@ pub fn stamp(f: &File, _: &Metadata) -> io::Result<Stamp> {
     let (b, s): (FILE_BASIC_INFO, FILE_STANDARD_INFO) = (info(f, FileBasicInfo)?, info(f, FileStandardInfo)?); let t = |t| { let (s, n) = since(t); (s, n as i64) };
     Ok(Stamp { id: id_only(f)?, size: s.EndOfFile as u64, mtime: t(b.LastWriteTime), ctime: t(b.ChangeTime), links: s.NumberOfLinks as u64 })
 }
+/// A name is only gone when nobody has it open any more, and then ChangeTime moves. So the file is not held by this name, but opened by its number afterwards, which goes over one that is left.
+pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> {
+    let number = open(p, 0, true).and_then(|f| info::<FILE_ID_INFO>(&f, FileIdInfo)).ok(); let near = p.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| open(d, FILE_READ_ATTRIBUTES | SYNCHRONIZE, false).ok()); fs::remove_file(p)?;
+    let (Some(n), Some(near)) = (number, near) else { return Ok(None) }; let d = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: ExtendedFileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { ExtendedFileId: n.FileId } };
+    let g = unsafe { OpenFileById(h(&near), &d, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), FILE_FLAG_OPEN_REPARSE_POINT) }; if g == INVALID_HANDLE_VALUE { return Ok(None) }
+    let f = unsafe { File::from_raw_handle(g as _) }; Ok(f.metadata().and_then(|m| stamp(&f, &m)).ok())
+}
 pub fn stamp_at(p: &Path, m: &Metadata) -> io::Result<Stamp> { stamp(&open(p, 0, true)?, m) }
 pub fn mtime(m: &Metadata) -> (i64, u32) { since(m.last_write_time() as i64) }
 pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> {

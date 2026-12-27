@@ -74,8 +74,8 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
             Kind::File(_) => match fs::symlink_metadata(&p) {
                 Ok(m) if of[&n].1.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),
-                    None => { let linked = of[&n].1.get().is_some_and(|s| s.links > 1); let other = if linked { File::open(&p).ok() } else { None };
-                        fs::remove_file(&p).map(|_| { r.files += 1; r.bytes += m.len(); r.links += linked as usize; if let Some(s) = other.and_then(|f| os::stamp(&f, &f.metadata().ok()?).ok()) { if of[&n].1.get().is_some_and(|x| (x.size, x.mtime) == (s.size, s.mtime)) { since.insert(s.id, s.ctime); } } }).map_err(|e| e.to_string()) }
+                    None => { let linked = of[&n].1.get().is_some_and(|s| s.links > 1);
+                        (if linked { os::delete_name(&p) } else { fs::remove_file(&p).map(|_| None) }).map(|s| { r.files += 1; r.bytes += m.len(); r.links += linked as usize; if let Some(s) = s { if of[&n].1.get().is_some_and(|x| (x.size, x.mtime) == (s.size, s.mtime)) { since.insert(s.id, s.ctime); } } }).map_err(|e| e.to_string()) }
                 },
                 Ok(_) => Err("it changed".into()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()) /* gone already, perhaps under another path that leads to it */, Err(e) => Err(e.to_string()),
             },

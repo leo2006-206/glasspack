@@ -23,7 +23,7 @@ use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 /// Names of all that is in a folder, sorted.
 fn tree(d: &Path) -> Vec<String> {
-    let (mut v, mut todo) = (vec![], vec![d.to_path_buf()]); while let Some(x) = todo.pop() { for e in fs::read_dir(&x).unwrap() { let e = e.unwrap(); if e.file_type().unwrap().is_dir() { todo.push(e.path()) } else { v.push(e.path().strip_prefix(d).unwrap().to_str().unwrap().to_string()) } } } v.sort(); v
+    let (mut v, mut todo) = (vec![], vec![d.to_path_buf()]); while let Some(x) = todo.pop() { for e in fs::read_dir(&x).unwrap() { let e = e.unwrap(); if e.file_type().unwrap().is_dir() { todo.push(e.path()) } else { v.push(sys::slashes(e.path().strip_prefix(d).unwrap().to_str().unwrap().to_string())) } } } v.sort(); v
 }
 
 #[test] fn no_rows_is_1() {

@@ -132,6 +132,8 @@ pub type Id = (u64, u64);
 /// What tells that a file has not been written to between two looks. `ctime`: when anything about it changed, which no program can set; also when one of its names is deleted. `links`: how many names it has.
 #[derive(PartialEq, Clone, Copy)]
 pub struct Stamp { pub id: Id, pub size: u64, pub mtime: (i64, i64), pub ctime: (i64, i64), pub links: u64 }
+/// Deletes one name of a file that has others, and says how the file is after that, if that can be seen.
+pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> { sys::delete_name(p) }
 /// Of an open file; `m`: its metadata, taken just now.
 #[inline] pub fn stamp(f: &File, m: &Metadata) -> io::Result<Stamp> { sys::stamp(f, m) }
 /// Of the file at a path, itself if it is a link; `m`: its `symlink_metadata`, taken just now.
