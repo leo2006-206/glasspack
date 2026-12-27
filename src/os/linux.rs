@@ -1,6 +1,6 @@
 //! Linux only. What each function promises stands in `mod.rs`.
 pub use super::unix::*;
-use std::{ffi::{c_void, CStr, CString}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}};
+use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}};
 
 #[inline] pub fn refused<'a>(_: &Path, _: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { vec![] }
 
@@ -40,6 +40,12 @@ pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()
 #[inline] pub fn unfinished(_: Option<&Path>) {}
 
 pub fn forget_cached(f: &File) { unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED); } }
+
+fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: s, tv_nsec: nanos.min(999_999_999) as _ }; [t, t] }
+#[inline] pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { done(unsafe { libc::futimens(f.as_raw_fd(), times(t).as_ptr()) }) }
+pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
+    std::os::unix::fs::symlink(OsStr::from_bytes(target), at)?; let (p, t) = (c(at)?, times(time)); unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; Ok(None)
+}
 
 pub fn born(dir: &Path) -> Option<Owner> { born_by(dir, nameless) }
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {

@@ -232,12 +232,25 @@ impl Archive {
         if inside { self.room(dest, named, want)? } progress::begin("unpacked", ix.entries.iter().filter(|e| want(e)).fold(0, |n, e| n.saturating_add(e.size)));
         let (part, mut said) = if inside { let own = like_ours(ix.entries.iter().filter(|e| want(e)).map(|e| ix.path(e))); Partial::inside(dest, &|n| own.contains(n))? } else { Partial::beside(dest)? }; let root = &part.files(); let real = |e: &Entry| at(root, ix.path(e));
         let mut made: HashSet<&[u8]> = HashSet::new();
-        let mkdir = |p: &'_ [u8]| -> Result<()> { let q = at(root, p)?; os::new_dir(&q).map_err(same_name(&q)) };
         for e in &ix.entries {
             let p = ix.path(e); let d = match e.kind { Kind::Dir if want(e) => p, _ if want(e) => &p[..memchr::memrchr(b'/', p).unwrap_or(0)], _ => continue };
             if !d.is_empty() && made.insert(d) { let mut p = d; while let Some(k) = memchr::memrchr(b'/', p) { p = &p[..k]; if !made.insert(p) { break } } }
         }
-        let mut all: Vec<&[u8]> = made.iter().copied().collect(); all.sort_unstable(); for d in all { mkdir(d)? }
+        let mut all: Vec<&[u8]> = made.iter().copied().collect(); all.sort_unstable();
+        // `one`: folders that are the same on this disk as one made before, and which; the files of both go into that
+        let mut one: HashMap<&[u8], &[u8]> = HashMap::new(); let mut ids: HashMap<os::Id, &[u8]> = HashMap::new();
+        for (k, &d) in all.iter().enumerate() {
+            let q = at(root, d)?; match os::new_dir(&q) {
+                Ok(()) => if !ids.is_empty() { ids.insert(os::id_at(&q).map_err(io_at(&q))?, d); },
+                Err(e) if os::FOLDERS_MEET && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if ids.is_empty() { for &d in &all[..k] { let q = at(root, d)?; ids.insert(os::id_at(&q).map_err(io_at(&q))?, d); } }
+                    let first = fs::symlink_metadata(&q).ok().filter(|m| m.is_dir()).and_then(|_| os::id_at(&q).ok()).and_then(|i| ids.get(&i)); one.insert(d, *first.ok_or_else(|| same_name(&q)(e))?);
+                }
+                Err(e) => return Err(same_name(&q)(e)),
+            }
+        }
+        let last = |p: &[u8]| memchr::memrchr(b'/', p).map_or(0, |k| k + 1); let mut met: Vec<_> = one.iter().filter(|(a, b)| a[last(a)..] != b[last(b)..]).collect(); met.sort_unstable(); // not the folders in them, which have the same name
+        for (a, b) in met.iter().take(5) { said.push(format!("this disk takes the folders {} and {} for the same: the files of both are in it", String::from_utf8_lossy(b), String::from_utf8_lossy(a))) } if met.len() > 5 { said.push(format!("and {} more folders like that", met.len() - 5)) }
         // The folder was empty, so nothing we make can be there already: unless this disk takes two names of the archive for the same.
         const NEW: u8 = 0; const MAKING: u8 = 1; const MADE: u8 = 2; const FAILED: u8 = 3; let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(NEW)).collect();
         let open = |i: usize| -> Result<File> {
@@ -265,7 +278,7 @@ impl Archive {
         let mut parts: Vec<Option<Vec<u8>>> = vec![]; let mut used: HashSet<Vec<u8>> = HashSet::new(); if partial && some { used.extend(ix.entries.iter().map(|e| ix.path(e).to_vec())) }
         for h in &hurts {
             if !partial || h.good().is_empty() { parts.push(None); continue }
-            let name = (1..).map(|k| partial_name(ix.path(&ix.entries[h.entry]), k)).find(|n| !used.contains(n) && !(inside && at(dest, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok()))).unwrap(); used.insert(name.clone());
+            let name = (1..).map(|k| partial_name(ix.path(&ix.entries[h.entry]), k)).find(|n| !used.contains(n) && !(inside && at(dest, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok())) && !(os::FOLDERS_MEET && at(root, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok()))).unwrap(); used.insert(name.clone());
             let p = at(root, &name)?; let f = os::new_file(&p).map_err(same_name(&p))?; self.put_part(h, &f, l)?; parts.push(Some(name));
         }
         let (mut n, mut bytes) = (0, 0); let mut unlinked: HashSet<&[u8]> = HashSet::new();
@@ -280,14 +293,14 @@ impl Archive {
         let end = (|| -> Result<()> { if inside {
             let place = |p: &[u8]| at(dest, p); let up = |p: &[u8]| memchr::memrchr(b'/', p).map_or(0, |k| k);
             let mut v: Vec<&[u8]> = made.iter().copied().collect(); v.sort_unstable();
-            for p in v { let whole = new.contains(&p[..up(p)]); if whole || fs::symlink_metadata(place(p)?).is_err() { if !whole { moves.go(at(root, p)?, place(p)?)? } new.insert(p); } }
+            for p in v { if let Some(first) = one.get(p) { if new.contains(first) { new.insert(p); } continue } let whole = new.contains(&p[..up(p)]); if whole || fs::symlink_metadata(place(p)?).is_err() { if !whole { moves.go(at(root, p)?, place(p)?)? } new.insert(p); } }
             for e in ix.entries.iter().filter(|e| e.kind != Kind::Dir && want(e)) { let p = ix.path(e); if !new.contains(&p[..up(p)]) { moves.go(real(e)?, place(p)?)? } }
             for p in parts.iter().flatten() { if !new.contains(&p[..up(p)]) { moves.go(at(root, p)?, place(p)?)? } }
             made.retain(|p| new.contains(p)); // folders that were there stay as they are
         }
         let root = if inside { dest } else { root }; let real = |e: &Entry| at(root, ix.path(e));
         // folders last and deepest first: adding files changes their times, and they may be read-only
-        let mut dirs: Vec<&Entry> = ix.entries.iter().filter(|e| e.kind == Kind::Dir && made.remove(ix.path(e))).collect(); dirs.sort_unstable_by(|a, b| ix.path(b).cmp(ix.path(a)));
+        let mut dirs: Vec<&Entry> = ix.entries.iter().filter(|e| e.kind == Kind::Dir && made.remove(ix.path(e)) && !one.contains_key(ix.path(e))).collect(); made.retain(|p| !one.contains_key(p)); dirs.sort_unstable_by(|a, b| ix.path(b).cmp(ix.path(a)));
         for p in made { let q = at(root, p)?; os::set_mode_at(&q, os::usual_mode()).map_err(io_at(&q))? } // those the archive has no entry for
         for e in dirs {
             let p = real(e)?; let f = os::open_dir(&p).map_err(io_at(&p))?; os::set_mode(&f, e.meta.mode & 0o777)?; set_time(&f, &e.meta)?;
@@ -296,7 +309,9 @@ impl Archive {
         if let Err(e) = end {
             if moves.list.is_empty() { return Err(e) } drop(moves); let mut ours: HashSet<&[u8]> = parts.iter().flatten().map(|p| &p[..]).collect();
             for e in ix.entries.iter().filter(|e| want(e)) { let mut p = ix.path(e); while ours.insert(p) { match memchr::memrchr(b'/', p) { Some(k) => p = &p[..k], None => break } } }
-            return Err(part.back(e, &|p| ours.contains(p)))
+            // the disk may give a name back in another form than it got
+            let top = part.files(); let ids = std::cell::OnceCell::new(); let id = |p: &Path| fs::symlink_metadata(p).and_then(|m| os::id_of(&m, || p.into())).ok(); let look = || -> HashSet<os::Id> { ours.iter().filter_map(|p| id(&at(&top, p).ok()?)).collect() };
+            return Err(part.back(e, &|p| ours.contains(p) || os::FOLDERS_MEET && at(&top, p).ok().and_then(|q| id(&q)).is_some_and(|i| ids.get_or_init(look).contains(&i))))
         }
         moves.done = true; if !inside { part.finish(dest, ix.root)? } said.extend(notes); Ok(Unpacked { files: n, bytes, notes: said, refused, lost: hurts.into_iter().zip(parts).collect() })
     }

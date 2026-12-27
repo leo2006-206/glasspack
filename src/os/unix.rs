@@ -39,16 +39,11 @@ pub fn bad_spot(e: &io::Error) -> bool { e.raw_os_error() == Some(libc::EIO) }
 #[inline] pub fn stamp(_: &File, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
 #[inline] pub fn stamp_at(_: &Path, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
 #[inline] pub fn mtime(m: &Metadata) -> (i64, u32) { (m.mtime(), m.mtime_nsec() as u32) }
-fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: s, tv_nsec: nanos.min(999_999_999) as _ }; [t, t] }
-#[inline] pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { done(unsafe { libc::futimens(f.as_raw_fd(), times(t).as_ptr()) }) }
 #[inline] pub fn mode(m: &Metadata) -> u32 { m.mode() }
 #[inline] pub fn set_mode(f: &File, mode: u32) -> io::Result<()> { f.set_permissions(Permissions::from_mode(mode)) }
 #[inline] pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { fs::set_permissions(p, Permissions::from_mode(mode)) }
 pub fn usual_mode() -> u32 { 0o777 & !unsafe { let u = libc::umask(0o22); libc::umask(u); u as u32 } }
 #[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { Ok(fs::read_link(p)?.into_os_string().into_vec()) }
-pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
-    std::os::unix::fs::symlink(OsStr::from_bytes(target), at)?; let (p, t) = (c(at)?, times(time)); unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; Ok(None)
-}
 
 /// Owner and group. The archive holds neither: what `unpack` makes belongs to whoever runs it, and in some folders to the group of the folder.
 pub type Owner = (u32, u32);
