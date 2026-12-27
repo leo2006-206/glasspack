@@ -16,7 +16,7 @@ def put(p, b):
     with open(p, "wb") as f: f.write(b if isinstance(b, (bytes, bytearray)) else b.encode("utf-8", "surrogateescape"))
 def get(p):
     with open(p, "rb") as f: return f.read()
-def tree(d): return {os.path.relpath(os.path.join(r, f), d): get(os.path.join(r, f)) for r, _, v in os.walk(d) for f in v if not os.path.islink(os.path.join(r, f))}
+def tree(d): return {os.path.relpath(os.path.join(r, f), d).replace(os.sep, "/"): get(os.path.join(r, f)) for r, _, v in os.walk(d) for f in v if not os.path.islink(os.path.join(r, f))}
 def lines(b): return b.split(b"\n")[:-1] if b.endswith(b"\n") else b.split(b"\n") if b else []
 
 # --- What differs between systems ---
@@ -73,7 +73,7 @@ class Case(unittest.TestCase):
 
 
 class Reading(Case):
-    NAMES = ["a.log", "-v", "--help", "*.log", "x[1].txt", "x1.txt", "[*].log", "{a,b}.txt", "a?b", "ab.csv", "sp ace.txt", "é/ü.log", "new\nline.txt", "q'\"$.csv", "back\\slash", "deep/er/file.json", "deep/a.log", os.fsdecode(b"odd\xff.log"), os.fsdecode(b"odd\xfe[1].log"), "tab\t.txt", ".hidden", "a.glass:b", "~", "%s", "-"]
+    NAMES = ["a.log", "-v", "--help", "*.log", "x[1].txt", "x1.txt", "[*].log", "{a,b}.txt", "a?b", "ab.csv", "sp ace.txt", "é/ü.log", "new\nline.txt", "q'\"$.csv", "back\\slash", "deep/er/file.json", "deep/a.log", "odd\udcff.log", "odd\udcfe[1].log", "tab\t.txt", ".hidden", "a.glass:b", "~", "%s", "-"]
     NAMES = [n for n in NAMES if possible(n)]
     def content(self, d):
         k = d.randrange(9)
@@ -192,14 +192,14 @@ class Asking(Case):
         except ImportError: return
         a = self.make({"d.csv": "id,v\n1,0.1\n2,0.12345678901234567890\n3,4\n4,\n"}, "dec"); v = a.query("d.csv").pandas().v; self.assertEqual(v.dropna().sum(), decimal.Decimal("4.2234567890123456789")); self.assertEqual(v[0], decimal.Decimal("0.1"))
     def test_messages_in_python(self):
-        a = self.make({"app.log": "1\n2\n", "new\nline": "1\n", "web/x.log": "3\n", "web/t.csv": "id,s\n1,2\n"}, "msg")
+        a = self.make({"app.log": "1\n2\n", **({"new\nline": "1\n"} if possible("new\nline") else {}), "web/x.log": "3\n", "web/t.csv": "id,s\n1,2\n"}, "msg")
         # one file is asked for, so a folder is an error, as before; many files can be named by their folder
         for f in (a.head, a.tail, a.slice): self.assertIn("web is a folder", str(self.fails("no-file", lambda: list(f("web")))))
         for f in (a.read_bytes, a.read_text): self.fails("no-file", f, "web")
         with self.assertRaises(glasspack.Error): a.open("web").read()
         self.assertEqual({c.file: c.lines for c in a.wc("web")}, {"web/x.log": 1, "web/t.csv": 2}); self.assertNotIn("web", a); self.assertIn("web/x.log", a)
         # lines past the end are an empty list without a word; the command proposed for a shell does not get into `fix`
-        for f in ("app.log", "new\nline"): self.assertEqual(self.notes(lambda: list(a.slice(f, 5, 9))), ([], [])); self.assertEqual(self.notes(lambda: len(list(a.slice(f, 1, 9))))[1], [])
+        for f in filter(possible, ("app.log", "new\nline")): self.assertEqual(self.notes(lambda: list(a.slice(f, 5, 9))), ([], [])); self.assertEqual(self.notes(lambda: len(list(a.slice(f, 1, 9))))[1], [])
         for f in (a.read_bytes, lambda n: list(a.head(n)), lambda n: list(a.grep("x", n))):
             with self.assertRaises(glasspack.Error) as e: f("app.lgo")
             self.assertEqual(e.exception.fix, "did you mean app.log?"); self.assertNotIn("run:", str(e.exception))
@@ -266,7 +266,7 @@ class Changing(Case):
         self.assertEqual(glasspack.add(p, b"more\n", name="m.txt", at="2026/12", backend="store")["files"], 1); self.assertEqual(glasspack.open(p).read_text("2026/12/m.txt"), "more\n"); glasspack.pack([f"{self.d}/f", b"x"], p, name="y", force=True); self.assertEqual([f.path for f in glasspack.open(p).files()], ["f", "y"])
     def test_levels(self):
         """fast and small are names for a backend; what is added goes on with that of the archive, unless told."""
-        os.mkdir(f"{self.d}/l"); text = "".join(f"2026-12-25 host{i % 5} took {i * 7919 % 9000} ms\n" for i in range(20_000)); f = open(f"{self.d}/l/a.log", "w"); f.write(text); f.close(); size = {}
+        os.mkdir(f"{self.d}/l"); text = "".join(f"2026-12-25 host{i % 5} took {i * 7919 % 9000} ms\n" for i in range(20_000)); f = open(f"{self.d}/l/a.log", "w", newline="\n"); f.write(text); f.close(); size = {}
         for name, level in (("fast", {"fast": True}), ("default", {}), ("small", {"small": True}), ("off", {"fast": False, "small": False})):
             p = f"{self.d}/{name}.glass"; size[name] = glasspack.pack(f"{self.d}/l", p, **level)["packed"]; a = glasspack.open(p); self.assertEqual(a.read_text("a.log"), text); self.assertEqual(a.info()["backend"], {"fast": "zstd:3", "small": "small"}.get(name, "zstd:9")); self.assertEqual(a.count("host3 "), {"a.log": 4000})
         self.assertEqual(size["off"], size["default"]); self.assertLess(size["small"], size["default"]); self.assertLess(size["default"], size["fast"])
@@ -318,7 +318,7 @@ class Changing(Case):
     def test_compact_repairs(self):
         """A damaged list of files: reading works, changing does not, `compact` repairs it in place, and not if a block is damaged too."""
         a = self.make({"a.log": "one\n" * 500, "b.csv": "x\n1\n"}); good = get(a); p = f"{self.d}/bad.glass"; b = bytearray(good); b[-60] ^= 1; put(p, b); bad, n = self.notes(glasspack.open, p); self.assertIn("second copy", n[0])
-        self.assertEqual(self.notes(bad.read_text, "a.log")[0], "one\n" * 500); self.assertIn(f"glass compact {p}", self.fails("damaged", glasspack.verify, p).fix); self.fails("damaged", glasspack.add, p, b"x", name="n"); self.assertEqual(get(p), bytes(b))
+        self.assertEqual(self.notes(bad.read_text, "a.log")[0], "one\n" * 500); self.assertIn(f"glass compact {p}", self.fails("damaged", glasspack.verify, p).fix.replace('"', "")); self.fails("damaged", glasspack.add, p, b"x", name="n"); self.assertEqual(get(p), bytes(b))
         r, n = self.notes(glasspack.compact, bad); self.assertTrue(r["changed"]); self.assertEqual(n, ["the list of files was damaged and is good again; every file was checked and is good"]); self.assertTrue(glasspack.verify(p)["ok"]); self.assertEqual(bad.read_text("a.log"), "one\n" * 500); self.assertEqual(glasspack.compact(p)["changed"], False)
         b[(int.from_bytes(good[-32:-24], "little") + int.from_bytes(good[-56:-48], "little")) // 2] ^= 1; put(p, b); self.fails("damaged", glasspack.compact, p); self.assertEqual(get(p), bytes(b))
     def test_exclude(self):
@@ -571,7 +571,7 @@ class Systems(Case):
         a = f"{self.d}/in/deep/names.glass"; put(a, get(os.path.join(os.path.dirname(HERE), "tests", "names.glass"))); names = [f.path for f in glasspack.open(a).files()]; self.assertEqual(len(names), 26); self.assertEqual(glasspack.open(a).read_text("C:/glass-hostile"), "BAD\n"); there = {}
         for k, f in enumerate((lambda o: glasspack.unpack(a, o), lambda o: glasspack.open(a).unpack(o), lambda o: glasspack.unpack(a, o, partial=True), lambda o: glasspack.unpack(a, o, globs="**"))):
             o = f"{self.d}/in/deep/o{k}"; _, said = self.notes(f, o); there = tree(o); good = {n for n in names if possible(n) and not (WINDOWS and re.match(r"(?i)(con|nul|com[1\u00b9])(\.|$)", n))}; self.assertEqual(set(x.replace(os.sep, "/") for x in there), good)
-            self.assertEqual(len([x for x in said if x.startswith("not unpacked: ")]), len(names) - len(good)); shutil.rmtree(o); self.assertEqual(sorted(tree(self.d)), [os.path.join("in", "deep", "names.glass")])
+            self.assertEqual(len([x for x in said if x.startswith("not unpacked: ")]), len(names) - len(good)); shutil.rmtree(o); self.assertEqual(sorted(tree(self.d)), ["in/deep/names.glass"])
         for p in ("C:/glass-hostile", "/glass-hostile"): self.assertFalse(os.path.exists(p))
 
 
