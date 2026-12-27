@@ -8,8 +8,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# The branches port-macos* and port-windows* run only the jobs of their system, all others run everything.
 jobs:
   linux:
+    if: ${{ !startsWith(github.ref_name, 'port-macos') && !startsWith(github.ref_name, 'port-windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +26,7 @@ jobs:
       - name: Python
         run: GLASS=$PWD/target/release/glass python3 python/test_glasspack.py
   package:
+    if: ${{ !startsWith(github.ref_name, 'port-macos') && !startsWith(github.ref_name, 'port-windows') }}
     # Built on the oldest system we support: a program built on a newer one asks for a newer C library.
     runs-on: ubuntu-22.04
     steps:
@@ -35,4 +38,53 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: wheel
+          path: dist/*.whl
+  macos:
+    if: ${{ !startsWith(github.ref_name, 'port-windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]   # Apple silicon; Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --no-fail-fast
+      - run: cargo build --release --locked
+      - run: pipx install uv
+      - name: Python
+        run: GLASS=$PWD/target/release/glass python3 python/test_glasspack.py
+      - run: python3 python/backend.py dist
+      - name: The wheel in a new environment
+        run: uv venv new && uv pip install --python new --no-index dist/*.whl && new/bin/glass --version && new/bin/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/*.whl
+  windows:
+    if: ${{ !startsWith(github.ref_name, 'port-macos') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash   # the one of Git; its sh, gzip and sleep are what some tests run as a backend
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --no-fail-fast
+      - run: cargo build --release --locked
+      - run: pipx install uv
+      - name: Python
+        run: GLASS=$(cygpath -m "$PWD")/target/release/glass.exe PYTHONUTF8=1 python python/test_glasspack.py
+      - run: python python/backend.py dist
+      - name: The wheel in a new environment
+        run: uv venv new && uv pip install --python new --no-index dist/*.whl && new/Scripts/glass --version && new/Scripts/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}
           path: dist/*.whl
