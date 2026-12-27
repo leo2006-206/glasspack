@@ -396,8 +396,14 @@ class Leaving(Case):
                 while True: WORK
             except KeyboardInterrupt:
                 kept.close(); print(len(glasspack._live), KIDS, flush=True)""").replace("HERE", repr(HERE)).replace("ARCHIVE", repr(self.a.path)).replace("KIDS", 'open(f"/proc/self/task/{os.getpid()}/children").read().split()' if LINUX else '__import__("subprocess").run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()')
-        for work in ("list(a.grep('line'))", "a.read_bytes('a.log')", "a.query('t.csv').pandas()" if "pandas" in sys.modules else "a.read_columns('t.csv')", "a.read_bytes('s.txt')", "glasspack.verify(a)", "sum(1 for _ in a.slice('a.log'))", "len(a)"):
+        for work in ("list(a.grep('line'))", "a.read_bytes('a.log')", "a.query('t.csv').pandas()" if "pandas" in sys.modules else "a.read_columns('t.csv')", "a.read_bytes('s.txt')", "glasspack.verify(a)", "sum(map(len, a.slice('a.log')))", "len(a)"):  # no generator of the test's own: the next test
             p = subprocess.Popen([sys.executable, "-c", code.replace("WORK", work)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True); self.assertEqual(p.stdout.readline(), "go\n"); time.sleep(random.uniform(0.02, 0.15)); p.send_signal(signal.SIGINT); out, err = p.communicate(timeout=20); self.assertEqual((out, err), ("0 []\n", ""), work)
+    def test_ctrl_c_in_a_generator_of_the_caller(self):
+        """Python keeps that one, and what it loops over, until the exception was dealt with; then nothing may be left."""
+        def work(x): raise KeyboardInterrupt
+        try: sum(work(x) for x in self.a.slice("a.log")); self.fail()
+        except KeyboardInterrupt: pass
+        self.gone(); self.assertFalse(glasspack._live)
     def test_ctrl_c_while_a_loop_is_cleared_up(self):
         """It is not lost there: Python drops what is raised in a finalizer."""
         was = subprocess.Popen.wait
