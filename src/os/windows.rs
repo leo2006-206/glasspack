@@ -125,6 +125,8 @@ pub fn typed_here(help: &str) -> Cow<'_, str> {
 // These work in cmd and in PowerShell. `mkdir` and `move` of cmd take what follows a `/` for an option.
 pub fn to_make_dir(p: &str) -> String { format!("mkdir {}", p.replace('/', "\\")) }
 pub fn to_touch(p: &str) -> String { let p = if p.starts_with('\'') { p.into() } else { format!("'{}'", p.trim_matches('"').replace('\'', "''")) }; format!("powershell \"(Get-Item -Force -LiteralPath {}).LastWriteTime=Get-Date\"", p.replace('/', "\\")) }
+/// PowerShell takes what follows `"..."` for another word.
+pub fn all_in(p: &str) -> String { match p.strip_suffix('"').or(p.strip_suffix('\'')) { Some(s) => format!("{s}/.{}", &p[s.len()..]), None => format!("{p}/.") } }
 pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("move {} {}   and then: {then}", from.replace('/', "\\"), to.replace('/', "\\")) }
 
 // ---- new files
@@ -205,8 +207,8 @@ pub fn id_of(_: &Metadata, p: impl FnOnce() -> PathBuf) -> io::Result<Id> { know
 /// Opened is only what was made at the same moment: that stands in the folder, and is the same under every name of a file.
 pub fn is(m: &Metadata, p: impl FnOnce() -> PathBuf, id: Id) -> bool { if MADE.lock().unwrap().as_ref().and_then(|k| k.get(&id)).is_some_and(|&t| t != m.creation_time()) { return false } open(&p(), 0, true).and_then(|f| id_only(&f)).is_ok_and(|x| x == id) }
 pub fn disk_of(_: &Metadata, p: &Path) -> io::Result<u64> { Ok(id_only(&open(p, 0, true)?)?.0) }
-/// What stands in the folder may be old: a file with two names, or one that is being written to, is told right only by itself. Without that `add` could take a log that has grown for unchanged.
-pub fn metadata(e: &DirEntry) -> io::Result<Metadata> { let m = e.metadata()?; if m.is_file() { fs::symlink_metadata(e.path()) } else { Ok(m) } }
+/// What stands in the folder may be old: a file with two names, or one that is being written to, or the time of a folder, is told right only by itself. Without that `add` could take a log that has grown for unchanged.
+pub fn metadata(e: &DirEntry) -> io::Result<Metadata> { fs::symlink_metadata(e.path()) }
 pub fn regular(f: &File) -> io::Result<Option<Metadata>> { match unsafe { SetLastError(0); GetFileType(h(f)) } { FILE_TYPE_DISK => f.metadata().map(Some), 0 => { let e = io::Error::last_os_error(); if code(&e) == 0 { Ok(None) } else { Err(e) } } _ => Ok(None) } }
 
 /// Seconds from 1601, where Windows begins to count, to 1970, and steps in a second.
@@ -275,8 +277,10 @@ fn streams(p: &Path) -> io::Result<Vec<String>> {
 }
 /// The access list of an open file, as the system writes it down. None: this disk has none.
 fn access(f: &File) -> io::Result<Option<Vec<u64>>> {
-    if abilities(f) & ACCESS_LISTS == 0 { return Ok(None) } let mut n = 0; unsafe { GetKernelObjectSecurity(h(f), DACL_SECURITY_INFORMATION, null_mut(), 0, &mut n) }; let mut b = vec![0u64; (n as usize).div_ceil(8).max(1)];
-    done(unsafe { GetKernelObjectSecurity(h(f), DACL_SECURITY_INFORMATION, b.as_mut_ptr().cast(), n, &mut n) })?; Ok(Some(b))
+    if abilities(f) & ACCESS_LISTS == 0 { Ok(None) } else { security(f, DACL_SECURITY_INFORMATION).map(Some) }
+}
+fn security(f: &File, what: u32) -> io::Result<Vec<u64>> {
+    let mut n = 0; unsafe { GetKernelObjectSecurity(h(f), what, null_mut(), 0, &mut n) }; let mut b = vec![0u64; (n as usize).div_ceil(8).max(1)]; done(unsafe { GetKernelObjectSecurity(h(f), what, b.as_mut_ptr().cast(), n, &mut n) })?; Ok(b)
 }
 /// An entry of an access list: whether somebody may or may not, what comes along, what for, and who.
 type Entry = (u8, u8, u32, Vec<u8>);
@@ -288,23 +292,27 @@ unsafe fn entries(acl: *const ACL) -> Vec<Entry> {
         v.push((head.AceType, head.AceFlags, what, who));
     } v
 }
-/// What a new file gets in a folder that hands nothing down, such as the whole of some disks.
-fn usual() -> &'static [Entry] {
-    static USUAL: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new(); USUAL.get_or_init(|| unsafe {
-        let mut t = null_mut(); if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 { return vec![] } let t = File::from_raw_handle(t as _); let mut n = 0; GetTokenInformation(h(&t), TokenDefaultDacl, null_mut(), 0, &mut n); let mut b = vec![0u64; (n as usize).div_ceil(8).max(1)];
-        if GetTokenInformation(h(&t), TokenDefaultDacl, b.as_mut_ptr().cast(), n, &mut n) == 0 { return vec![] } let acl = (*b.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl; if acl.is_null() { vec![] } else { entries(acl) }
-    })
+/// What a new file, or folder, would get in the folder of this one.
+fn usual(p: &Path, dir: bool) -> io::Result<Vec<Entry>> {
+    let up = p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); let from = security(&open(up, READ_CONTROL, false)?, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?;
+    unsafe {
+        let mut t = null_mut(); done(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t))?; let t = File::from_raw_handle(t as _); let map = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: FILE_ALL_ACCESS };
+        let mut new: PSECURITY_DESCRIPTOR = null_mut(); done(CreatePrivateObjectSecurityEx(from.as_ptr() as _, null_mut(), &mut new, null(), dir as i32, SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK, h(&t), &map))?;
+        let v = list_of(new).map(|l| entries(l)); DestroyPrivateObjectSecurity(&new); Ok(v.unwrap_or_default())
+    }
 }
-/// Does it hold more than what a new file in this folder would get?
-fn of_its_own(list: &[u64]) -> bool { unsafe {
-    let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if GetSecurityDescriptorControl(d, &mut control, &mut x) != 0 && control & SE_DACL_PROTECTED != 0 { return true }
-    let (mut acl, mut is, mut x) = (null_mut::<ACL>(), 0, 0); if GetSecurityDescriptorDacl(d, &mut is, &mut acl, &mut x) == 0 || is == 0 || acl.is_null() { return true }
-    entries(acl).iter().any(|e| e.1 as u32 & INHERITED_ACE == 0 && !usual().contains(e))
-} }
+/// The entries of a list. None: there is no list, and everybody may do everything.
+unsafe fn list_of(d: PSECURITY_DESCRIPTOR) -> Option<*mut ACL> { let (mut acl, mut is, mut x) = (null_mut::<ACL>(), 0, 0); (GetSecurityDescriptorDacl(d, &mut is, &mut acl, &mut x) != 0 && is != 0 && !acl.is_null()).then_some(acl) }
+/// Does it hold more than what a new one in its place would get? Entries that came from a folder mostly say so; on some disks they do not, and have to be compared.
+fn of_its_own(list: &[u64], p: &Path, dir: bool) -> io::Result<bool> {
+    let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if unsafe { GetSecurityDescriptorControl(d, &mut control, &mut x) } != 0 && control & SE_DACL_PROTECTED != 0 { return Ok(true) }
+    let Some(l) = (unsafe { list_of(d) }) else { return Ok(true) }; let mut v = unsafe { entries(l) }; v.retain(|e| e.1 as u32 & INHERITED_ACE == 0); if v.is_empty() { return Ok(false) }
+    let new = usual(p, dir)?; Ok(v.iter().any(|e| !new.iter().any(|n| (n.0, n.1 & !(INHERITED_ACE as u8), n.2, &n.3) == (e.0, e.1, e.2, &e.3))))
+}
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {
     let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
     match streams(p) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has more than its content ({}), which the archive cannot keep", v.iter().map(|s| s.trim_start_matches(':').trim_end_matches(":$DATA")).collect::<Vec<_>>().join(", "))), Err(e) => return Some(format!("its streams cannot be read: {e}")) }
-    match open(p, READ_CONTROL, true).and_then(|f| access(&f)) { Ok(Some(l)) if of_its_own(&l) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(_) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
+    match open(p, READ_CONTROL, true).and_then(|f| access(&f)).and_then(|l| l.map_or(Ok(false), |l| of_its_own(&l, p, m.is_dir()))) { Ok(true) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(false) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
 }
 pub fn special_link(p: &Path) -> Option<String> { (open(p, 0, true).ok().and_then(|f| leads(&f)) == Some(JUNCTION)).then(|| "it is a junction, and unpack would make a link of it".into()) }
 pub fn limit(_: &File, _: &[Metadata]) {}
