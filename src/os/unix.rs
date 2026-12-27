@@ -21,6 +21,7 @@ pub fn typed_here(help: &str) -> Cow<'_, str> { help.into() }
 #[inline] pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> { fs::rename(from, to).map(|_| true) }
 #[inline] pub fn real(p: &Path) -> io::Result<PathBuf> { p.canonicalize() }
 #[inline] pub fn with_slashes(_: &OsStr) -> Option<OsString> { None }
+pub fn all_in(p: &str) -> String { format!("{p}/.") }
 pub fn to_make_dir(p: &str) -> String { format!("mkdir -p {p}") }
 pub fn to_touch(p: &str) -> String { format!("touch {p}") }
 pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("mv {from} {to} && {then}") }

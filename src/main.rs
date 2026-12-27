@@ -521,7 +521,7 @@ fn run(cli: Cli) -> Result<u8> {
                     let (left, x) = (replace::leaving(&folder), io_at(&folder)(e)); if !left.exists() { return x }
                     // it may hold the archive itself, or files made since: let `add` compare before anything more is deleted
                     let archive = output.clone().unwrap_or_else(|| { let mut n = folder.as_os_str().to_owned(); n.push(".glass"); n.into() });
-                    x.fix(format!("there is a folder {0}. If a --delete-originals that was interrupted while deleting left it, it may hold files that are nowhere else. To finish that, with every file compared first: {1}", shell(&left), os::to_rename(&shell(&left), &shell(&folder), &format!("glass add {} {}/. --delete-originals{}", shell(&archive), shell(&folder), names::typed(&exclude)))))
+                    x.fix(format!("there is a folder {0}. If a --delete-originals that was interrupted while deleting left it, it may hold files that are nowhere else. To finish that, with every file compared first: {1}", shell(&left), os::to_rename(&shell(&left), &shell(&folder), &format!("glass add {} {} --delete-originals{}", shell(&archive), os::all_in(&shell(&folder)), names::typed(&exclude)))))
                 })?;
                 let own = { let mut b = bytes(folder); while b.len() > 1 { b = match b { [r @ .., c] if os::between(*c) => r, [r @ .., c, b'.'] if os::between(*c) => r, _ => break } } Path::new(os::word(b)) }; // `link/` is the folder it leads to
                 if delete_originals && std::fs::symlink_metadata(own).is_ok_and(|m| m.is_symlink()) { return Err(Error::new("link", format!("{} is a link to a folder", folder.display())).fix("with --delete-originals, give the folder itself")) }

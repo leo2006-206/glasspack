@@ -468,7 +468,7 @@ pub fn replaced(dest: &Path, unread: &HashSet<&[u8]>, has: &dyn Fn(&[u8]) -> boo
 pub fn pack(root: &Path, dest: &Path, o: &Options) -> Result<(Report, Scan)> {
     let folder = fs::metadata(root).map_err(io_at(root))?;
     if !folder.is_dir() { return Err(Error::new("not-a-folder", format!("{} is not a folder", root.display())).fix("give the folder that holds the file")) }
-    let out = Out::create(dest, &[root.into()], &[folder.clone()], o.force, &again(dest, &format!("{}/.{}", shell(root).trim_end_matches('/'), names::typed(&o.exclude)), o.deletes))?;
+    let out = Out::create(dest, &[root.into()], &[folder.clone()], o.force, &again(dest, &format!("{}{}", os::all_in(shell(root).trim_end_matches('/')), names::typed(&o.exclude)), o.deletes))?;
     let roots = vec![Root::contents(root)]; let leave = Leave::new(&o.exclude, &roots, None)?; write(out, roots, leave, Some(os::mode(&folder)), dest, o, false)
 }
 /// Packs files and folders, each under its last name, and the standard input for `-` under the name `stdin`.

@@ -55,6 +55,8 @@ pub fn typed_here(help: &str) -> Cow<'_, str> { sys::typed_here(help) }
 pub fn to_make_dir(p: &str) -> String { sys::to_make_dir(p) }
 pub fn to_touch(p: &str) -> String { sys::to_touch(p) }
 pub fn to_rename(from: &str, to: &str, then: &str) -> String { sys::to_rename(from, to, then) }
+/// What is in a folder, for `glass add`: its name, as `quote` gave it, with `/.`
+pub fn all_in(p: &str) -> String { sys::all_in(p) }
 
 // ---- New files. All are for their owner only at first, and none ever takes the place of something, or follows a link that is there.
 
