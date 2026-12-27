@@ -141,7 +141,16 @@ if sys.platform == "win32":  # What each function promises stands beside the one
         try: args = [a if isinstance(a, str) else a.decode("utf-8", "surrogatepass") for a in args]
         except UnicodeDecodeError: raise Error("name", "Windows passes only text to a program, and this name is none", "give a pattern, with ? for each odd byte") from None
         alone = 0 if _system.GetConsoleCP() else subprocess.CREATE_NO_WINDOW  # a program with windows has no console: then none should open
-        return subprocess.Popen(args, creationflags=alone, **k)
+        return subprocess.Popen(args, creationflags=alone, env={**os.environ, "GLASS_ENDS": "256"}, **k)
+
+    def _which(name: str) -> str | None:  # not shutil.which: that looks into the current folder first
+        if os.path.dirname(name): return shutil.which(name)
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            p = os.path.join(d.strip('"'), name if name.lower().endswith(".exe") else name + ".exe")
+            if os.path.isabs(p) and os.path.isfile(p): return p
+        return None
+
+    def _code(code: int) -> int: return code - 256 if 256 <= code <= 258 else -1 if code in (0, 1, 2) else code  # who ends a program from outside gives it any code, mostly 1: by itself it adds 256, as `_popen` asks
 
     def _scratch() -> IO[bytes]: return tempfile.TemporaryFile()
 
@@ -163,6 +172,7 @@ if sys.platform == "win32":  # What each function promises stands beside the one
     def _gone(e: OSError) -> bool: return isinstance(e, BrokenPipeError) or e.errno == errno.EINVAL
 
     def _killed(code: int) -> tuple[str, str | None] | None:
+        if code == -1: return "another program", None
         code &= 0xffffffff
         if code < 0xc0000000: return None
         return {0xc000013a: ("Ctrl-C", None), 0xc0000017: ("Windows", "there was no memory left: give a smaller `memory`"), 0xc0000409: ("itself", "it may have been out of memory: give a smaller `memory`")}.get(code, (f"Windows, with the code 0x{code:X}", None))
@@ -173,6 +183,12 @@ else:
     def _popen(args: list[Any], **k: Any) -> subprocess.Popen[bytes]:
         """Starts the program with these words; a name or path is given in bytes."""
         return subprocess.Popen(args, **k)
+
+    _which = shutil.which  # finds a program on the PATH, never in the current folder
+
+    def _code(code: int) -> int:
+        """What the program itself says with the code that it ended with; one that `_killed` knows if something else ended it."""
+        return code
 
     def _scratch() -> IO[bytes]:
         """An empty file for this process and those it starts, which nobody else sees and which is gone when it is closed."""
@@ -229,7 +245,7 @@ def _find(given: str | None) -> str:
             if right: raise Error("no-program", f"{right[0]} may not be executed", f"chmod +x {right[0]}")
             what = f"{there[0]} is not the program that was installed with {__file__}: something else has replaced it" if there else f"the program that was installed with {__file__} is gone; it was {paths[0]}"
             raise Error("no-program", what, "install glasspack again, or set the environment variable GLASS to its program")
-    beside = os.path.join(here, _PROGRAM); p = beside if not given and os.path.isfile(beside) and os.access(beside, os.X_OK) else shutil.which(given or "glass")
+    beside = os.path.join(here, _PROGRAM); p = beside if not given and os.path.isfile(beside) and os.access(beside, os.X_OK) else _which(given or "glass")
     if not p:
         if given: raise Error("no-program", f"the environment variable GLASS names {given}, and there is no such program", "correct it, or unset it")
         raise Error("no-program", "the program glass was not found", "install the wheel, which holds it, or put the program beside glasspack.py, or set the environment variable GLASS to it")
@@ -355,7 +371,7 @@ class _Run:
     def finish(self, said: Iterable[str] = ()) -> None:
         """All of the answer was read: how did it go? `said`: what the caller was told already."""
         if self.stopped: raise ValueError("the archive was closed before all results were read")
-        code = self.p.wait(); self.err.seek(0); text = self.err.read().decode("utf-8", "replace"); self._close(); failed = None; notes = []
+        code = _code(self.p.wait()); self.err.seek(0); text = self.err.read().decode("utf-8", "replace"); self._close(); failed = None; notes = []
         if self.raw and (m := re.search(r"^error\[([\w-]+)\]: (.*?)(?:\n  fix: (.*?))?(?:\n  run: .*)?\Z", text.rstrip("\n"), re.M | re.S)):
             failed = Error(m[1], _words(m[2]), _words(m[3]) if m[3] else None); text = text[:m.start()]
         for x in text.split("\n"):

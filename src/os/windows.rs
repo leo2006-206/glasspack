@@ -371,7 +371,11 @@ pub fn for_terminal(b: &[u8]) -> Cow<'_, [u8]> {
 }
 
 // ---- the program
-pub fn run(f: fn() -> ExitCode) -> ExitCode { match std::thread::Builder::new().stack_size(8 << 20).spawn(f) { Ok(t) => t.join().unwrap_or(ExitCode::from(101)), Err(_) => f() } }
+/// `GLASS_ENDS=256` is what the Python module says: then 256 is added to the exit code. Whoever ends a program from outside gives it a code too, mostly 1, and that must not look like a result.
+pub fn run(f: fn() -> ExitCode) -> ExitCode {
+    let c = match std::thread::Builder::new().stack_size(8 << 20).spawn(f) { Ok(t) => t.join().unwrap_or(ExitCode::from(101)), Err(_) => f() };
+    if std::env::var_os("GLASS_ENDS").is_some_and(|v| v == "256") { if let Some(n) = (0..3u8).find(|&n| c == ExitCode::from(n)) { std::process::exit(256 + n as i32) } } c
+}
 pub fn begin() { for fd in [1, 2] { let mut m = 0; unsafe { if GetConsoleMode(standard(fd), &mut m) != 0 && m & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0 && SetConsoleMode(standard(fd), m | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT) == 0 { OLD.store(true, Relaxed) } } } }
 pub fn give_back_from(_: usize) {} // Windows gives back what is freed in pieces of half a megabyte and more
 pub fn memory() -> Option<usize> { unsafe { let mut m: MEMORYSTATUSEX = zeroed(); m.dwLength = size_of::<MEMORYSTATUSEX>() as u32; (GlobalMemoryStatusEx(&mut m) != 0).then_some(m.ullTotalPhys as usize) } }
