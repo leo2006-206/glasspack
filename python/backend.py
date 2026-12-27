@@ -4,7 +4,7 @@
 
 It needs Rust (cargo), and nothing else for Python. The program is built in a temporary folder, or in $CARGO_TARGET_DIR if that is set.
 """
-import base64, hashlib, os, re, shutil, subprocess, sys, sysconfig, tempfile, zipfile
+import base64, hashlib, os, re, shutil, struct, subprocess, sys, sysconfig, tempfile, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LICENSES = ["LICENSE", "THIRD-PARTY-LICENSES.md"]
@@ -36,6 +36,8 @@ def build(target):
     if not shutil.which("cargo"): raise SystemExit("glasspack is written in Rust, and there is no cargo here: install Rust (https://rustup.rs), or install a ready wheel")
     home = os.path.expanduser("~")
     env = {**os.environ, "CARGO_TARGET_DIR": target, "CARGO_PROFILE_RELEASE_STRIP": "debuginfo"}  # what debuggers need, five sixths of the file; the program does the same without
+    # the oldest macOS: the first there is for Apple silicon; on Intel the first that can set the time of a file by its number (futimens)
+    if sys.platform == "darwin": env.setdefault("MACOSX_DEPLOYMENT_TARGET", "11.0" if os.uname().machine == "arm64" else "10.13")
     if "RUSTFLAGS" not in env and "CARGO_ENCODED_RUSTFLAGS" not in env: env["CARGO_ENCODED_RUSTFLAGS"] = f"--remap-path-prefix={home}=~"  # messages name source files: without whose computer it was
     if subprocess.run(["cargo", "build", "--release", "--locked", "--bin", "glass"], cwd=ROOT, env=env, stdout=sys.stderr).returncode: raise SystemExit("cargo could not build glasspack; what it says is above")
     return os.path.join(target, "release", "glass" + (sysconfig.get_config_var("EXE") or ""))
@@ -48,8 +50,17 @@ def platform(exe):
 
 
 def macos(exe, here):
-    """TODO: macosx_X_Y_arm64 or macosx_X_Y_x86_64, with the oldest macOS that the PROGRAM asks for (otool -l: LC_BUILD_VERSION, minos) and its processor. `here` says what Python was built for, which can be another: universal2."""
-    raise SystemExit("backend.py cannot name a wheel for macOS yet")
+    """macosx_X_Y with the oldest macOS that the program asks for, and its processor: both stand in the program. Python itself may have been built for others (universal2)."""
+    with open(exe, "rb") as f: b = f.read(1 << 16)
+    magic, cpu, _, _, n = struct.unpack_from("<5I", b); arch = {0x0100000C: "arm64", 0x01000007: "x86_64"}.get(cpu); at = 32
+    if magic != 0xFEEDFACF or not arch: raise SystemExit(f"{exe} is not a program for macOS on arm64 or x86_64")
+    for _ in range(n):
+        kind, size = struct.unpack_from("<2I", b, at)
+        if kind in (0x32, 0x24):  # LC_BUILD_VERSION: system, oldest version; LC_VERSION_MIN_MACOSX: oldest version
+            v = struct.unpack_from("<I", b, at + (12 if kind == 0x32 else 8))[0]; major, minor = v >> 16, v >> 8 & 255
+            return f"macosx_{major}_{minor if major < 11 else 0}_{arch}"  # from 11 on installers know only the first number
+        at += size
+    raise SystemExit(f"{exe} does not say which macOS it needs")
 
 
 def linux(exe, here):
