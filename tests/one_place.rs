@@ -9,3 +9,12 @@ use std::{fs, path::Path};
     } }
     assert!(n > 40, "{n} files"); assert!(bad.is_empty(), "belongs into src/os:\n{}", bad.join("\n"));
 }
+/// On Windows whoever reads or writes at a place also moves the place where the file stands. A program that counts on where a file stands, for an archive that others read meanwhile, writes to the wrong place: so all of it gives the place, and nothing asks or sets where a file stands.
+#[test] fn nobody_counts_on_where_a_file_stands() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut todo = vec![src.clone()]; let (mut n, mut bad) = (0, vec![]);
+    while let Some(d) = todo.pop() { for e in fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path(); if p.is_dir() { todo.push(p); continue } if p.extension().is_none_or(|x| x != "rs") { continue } n += 1;
+        for (i, l) in fs::read_to_string(&p).unwrap().lines().enumerate() { for w in [".seek(", "SeekFrom", "stream_position", ".rewind()"] { if l.contains(w) { bad.push(format!("{}:{}: {w}", p.strip_prefix(&src).unwrap().display(), i + 1)) } } }
+    } }
+    assert!(n > 40, "{n} files"); assert!(bad.is_empty(), "give the place instead, with os::At:\n{}", bad.join("\n"));
+}
