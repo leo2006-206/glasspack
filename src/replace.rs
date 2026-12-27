@@ -20,7 +20,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
     if a.torn > 0 || ix.harm.is_some() { return Err(Error::new("unfinished", "the archive changed; no original was deleted")) }
     let names: HashMap<&[u8], usize> = ix.entries.iter().enumerate().map(|(i, e)| (ix.path(e), i)).collect();
     let differ = |p: &Path| Error::new("changed", format!("{} is not the same as in the archive; no original was deleted", p.display())).fix("the archive is complete as it was packed; add the new version with: glass add --force");
-    let unseen = |p: &Path| Error::new("changed", format!("{} has the size and time of the version in the archive, but other content; no original was deleted", p.display())).fix(format!("to add it as a new version: touch {} and run glass add --force", shell(p)));
+    let unseen = |p: &Path| Error::new("changed", format!("{} has the size and time of the version in the archive, but other content; no original was deleted", p.display())).fix(format!("to add it as a new version: {} and run glass add --force", os::to_touch(&shell(p))));
     let mut of: HashMap<usize, (PathBuf, OnceLock<Stamp>, bool)> = HashMap::new(); // the last: `add` took it for unchanged
     for (k, i) in items.iter().enumerate() {
         let real = scan.real(i); let n = *names.get(scan.path(i)).ok_or_else(|| differ(&real))?; let e = &ix.entries[n];
@@ -69,9 +69,9 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         if i.kind != Kind::Dir && !ours() { r.kept.push(format!("kept {} and what comes after it: {} is no longer the archive that was compared", String::from_utf8_lossy(scan.path(i)), archive.display())); break }
         let gone = if let Some(e) = twin(i) { Err(e) } else { match i.kind {
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
-            Kind::Link => if !same_link(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => fs::remove_file(&p).map_err(|e| e.to_string()) } },
+            Kind::Link => if !same_link(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { fs::remove_file(&p).map_err(|e| e.to_string()) } } },
             Kind::File(_) => match fs::symlink_metadata(&p) {
-                Ok(m) if of[&n].1.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::mode(&m) & 0o7777 == ix.entries[n].meta.mode => match special(&p, &m) {
+                Ok(m) if of[&n].1.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),
                     None => { let linked = of[&n].1.get().is_some_and(|s| s.links > 1); let other = if linked { File::open(&p).ok() } else { None };
                         fs::remove_file(&p).map(|_| { r.files += 1; r.bytes += m.len(); r.links += linked as usize; if let Some(s) = other.and_then(|f| os::stamp(&f, &f.metadata().ok()?).ok()) { if of[&n].1.get().is_some_and(|x| (x.size, x.mtime) == (s.size, s.mtime)) { since.insert(s.id, s.ctime); } } }).map_err(|e| e.to_string()) }

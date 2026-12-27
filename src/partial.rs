@@ -44,9 +44,9 @@ impl Partial {
     pub fn inside(dir: &Path, taken: &dyn Fn(&[u8]) -> bool) -> Result<(Partial, Vec<String>)> { Self::at(dir, "".as_ref(), dir, taken) }
     /// Beside a folder that is to be made.
     pub fn beside(dest: &Path) -> Result<(Partial, Vec<String>)> {
-        let mut b = dest.as_os_str().as_encoded_bytes(); while b.len() > 1 && b.ends_with(b"/") { b = &b[..b.len() - 1] } let (up, name) = b.split_at(memchr::memrchr(b'/', b).map_or(0, |k| k + 1));
+        let mut b = dest.as_os_str().as_encoded_bytes(); while b.len() > 1 && os::between(b[b.len() - 1]) { b = &b[..b.len() - 1] } let (up, name) = b.split_at(b.iter().rposition(|&c| os::between(c)).map_or(0, |k| k + 1)); no_file(dest)?;
         let up = if up.is_empty() { Path::new("") } else { Path::new(os::word(up)) };
-        if !up.as_os_str().is_empty() && !up.exists() { return Err(Error::new("io", format!("there is no folder {}", up.display())).fix(format!("make it first: mkdir -p {}", shell(up)))) }
+        if !up.as_os_str().is_empty() && !up.exists() { return Err(Error::new("io", format!("there is no folder {}", up.display())).fix(format!("make it first: {}", os::to_make_dir(&shell(up))))) }
         Self::at(up, os::short(os::word(name)), dest, &|_| false) // a longer one leaves no room for the end
     }
     fn at(up: &Path, name: &OsStr, dest: &Path, taken: &dyn Fn(&[u8]) -> bool) -> Result<(Partial, Vec<String>)> {
@@ -94,7 +94,7 @@ impl Partial {
         let top = self.files(); let mut todo = vec![PathBuf::new()];
         while let Some(d) = todo.pop() { for x in fs::read_dir(top.join(&d)).into_iter().flatten().flatten() {
             let p = d.join(x.file_name()); if x.file_type().is_ok_and(|t| t.is_dir()) { todo.push(p.clone()) }
-            if !ours(&os::name_of(&p)) { self.keep = true; let _ = fs::remove_file(self.dir.join(MARK)); return Error { msg: format!("{}; {} was put there meanwhile, and is now in {}", e.msg, p.display(), top.display()), ..e } }
+            if !ours(&os::name_of(&p)) { self.keep = true; let _ = fs::remove_file(self.dir.join(MARK)); return Error { msg: format!("{}; {} was put there meanwhile, and is now in {}", e.msg, String::from_utf8_lossy(&os::name_of(&p)), top.display()), ..e } }
         } } e
     }
 }

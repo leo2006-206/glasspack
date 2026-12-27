@@ -27,6 +27,7 @@ impl Out {
     /// `from`: the folder to pack, or the files and folders. `metas`: their metadata. The archive gives nobody more than each of them does.
     /// `else_`: what to do if the archive is there already.
     pub fn create(dest: &Path, from: &[PathBuf], metas: &[fs::Metadata], force: bool, else_: &str) -> Result<Out> {
+        no_file(dest)?;
         if fs::metadata(dest).is_ok_and(|m| m.is_dir()) { return Err(Error::new("is-a-folder", format!("{} is a folder", dest.display())).fix("give the name of the archive file with -o, e.g. -o FOLDER/NAME.glass")) }
         if fs::symlink_metadata(dest).is_ok() && from.iter().any(|r| inside(dest, r)) && !is_archive(dest) { // the archive would take its place, and could not hold it
             return Err(Error::new("exists", format!("{} is one of the files to be packed", dest.display())).fix("choose another name with -o"))

@@ -12,7 +12,7 @@ pub fn links(paths: &[PathBuf], at: &[u8], leave: Option<&crate::names::Leave>) 
 }
 /// A name for the archive from `--name`: folders in front are fine, but it must stay inside the folder it is unpacked into.
 pub fn name(s: &OsStr) -> Result<Vec<u8>> {
-    let b = s.as_encoded_bytes(); let no = |m: String| Err(Error::new("name", m).fix("give the name it should have in the archive, e.g. --name app.log or --name logs/app.log"));
+    let b = &*os::name_of(Path::new(s)); let no = |m: String| Err(Error::new("name", m).fix("give the name it should have in the archive, e.g. --name app.log or --name logs/app.log"));
     if b.is_empty() { return no("--name is empty".into()) } if b[0] == b'/' { return no(format!("--name must not begin with /: {}", s.display())) } if b.ends_with(b"/") { return no(format!("--name is the name of a file, not of a folder: {}", s.display())) }
     let parts: Vec<&[u8]> = b.split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").collect();
     if parts.contains(&&b".."[..]) { return no(format!("--name must not contain ..: {}", s.display())) } if parts.is_empty() { return no("--name is the name of a file, not of a folder".into()) }
@@ -27,14 +27,14 @@ pub fn take(archive: &Path) -> Result<Taken> {
     // not `std::io::stdin`: that takes a closed input for an empty one
     let mut input = os::stdin(); let bad = |e: std::io::Error| Error::new("io", format!("the standard input cannot be read: {e}; nothing was packed or added"));
     if let Some(e) = os::stdin_closed() { return Err(bad(e)) }
-    let m = input.metadata().map_err(bad)?; let mut f = os::scratch(dir).map_err(|e| Error::new("io", format!("{}: {e}; the standard input is first copied to there", dir.display())).fix("save it to a file on another disk, and pack that"))?;
+    let file = os::regular(&input).map_err(bad)?; let mut f = os::scratch(dir).map_err(|e| Error::new("io", format!("{}: {e}; the standard input is first copied to there", dir.display())).fix("save it to a file on another disk, and pack that"))?;
     let mut b = vec![0u8; 1 << 20]; let mut size = 0;
     loop { match input.read(&mut b) {
         Ok(0) => break, Err(e) if e.kind() == ErrorKind::Interrupted => {} Err(e) => return Err(bad(e)),
         Ok(n) => { size += n as u64; f.write_all(&b[..n]).map_err(|e| Error::new("io", format!("{}: {e}; the standard input is first copied to there, and nothing was packed or added", dir.display())))? }
     } }
     // a file keeps its time; what comes out of a program is of now
-    let file = m.is_file().then_some(m); if let Some(t) = file.as_ref().and_then(|m| m.modified().ok()) { let _ = f.set_times(FileTimes::new().set_modified(t)); }
+    if let Some(t) = file.as_ref().and_then(|m| m.modified().ok()) { let _ = f.set_times(FileTimes::new().set_modified(t)); }
     let (mtime, nanos) = os::mtime(&f.metadata()?); let mode = file.as_ref().map_or(0o666 & os::usual_mode(), |m| os::mode(m) & 0o777);
     Ok(Taken(Arc::new(Given { f, meta: Meta { mode, mtime, nanos }, size })))
 }

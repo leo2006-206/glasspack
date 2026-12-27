@@ -21,16 +21,19 @@ impl fmt::Display for Error {
         Ok(())
     }
 }
-impl From<io::Error> for Error { fn from(e: io::Error) -> Self { Error::new("io", e.to_string()) } }
+/// A pipe that nobody reads any more can only be the standard output here: what reads from other programs, and writes to them, looks at its errors itself.
+impl From<io::Error> for Error { fn from(e: io::Error) -> Self { if e.kind() == io::ErrorKind::BrokenPipe { crate::os::nobody_reads() } Error::new("io", e.to_string()) } }
 /// Byte order mark, as Windows programs write it at the start of a file. It is no part of the first line.
 pub const BOM: &[u8] = "\u{feff}".as_bytes();
 pub fn io_at(p: &Path) -> impl Fn(io::Error) -> Error + '_ { move |e| Error::new("io", format!("{}: {e}", p.display())) }
 /// A path as it can be pasted into a shell.
 pub fn shell(p: &Path) -> String {
-    let s = p.to_string_lossy(); if s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+,:@%=".contains(&c)) && !s.is_empty() && !s.starts_with('-') { s.into_owned() } else { crate::os::quote(&s) }
+    crate::os::quote(&p.to_string_lossy())
 }
 /// The same for a file on the disk: one that begins with `-` must not be taken for an option.
 pub fn on_disk(p: &Path) -> String { if p.as_os_str().as_encoded_bytes().starts_with(b"-") { shell(&Path::new(".").join(p)) } else { shell(p) } }
+/// A path that the user gave for a new file or folder: could the system take its last part for something else, such as a device?
+pub fn no_file(p: &Path) -> Result<()> { let Some(n) = p.file_name() else { return Ok(()) }; crate::os::path_of(n.as_encoded_bytes()).map(|_| ()).map_err(|why| Error::new("name", format!("{}: {why}", p.display())).fix("choose another name with -o")) }
 /// The name most like `s`: the same but for case, or with one or two letters wrong, missing, added or swapped (one in short names).
 pub fn closest<'a>(s: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let low = |s: &str| s.to_lowercase().chars().take(100).collect::<Vec<char>>(); let a = low(s);

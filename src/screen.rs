@@ -42,7 +42,7 @@ impl Out {
 }
 impl Write for Out {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> { if self.on { self.write_all(b).map(|_| b.len()) } else { self.w.write(b) } }
-    fn write_all(&mut self, b: &[u8]) -> io::Result<()> { self.before(b)?; self.w.write_all(b) }
+    fn write_all(&mut self, b: &[u8]) -> io::Result<()> { self.before(b)?; if self.on { self.w.write_all(&os::for_terminal(b)) } else { self.w.write_all(b) } }
     fn flush(&mut self) -> io::Result<()> { self.w.flush() }
 }
 /// One line of the result, in words.

@@ -11,7 +11,7 @@
 #[cfg(target_os = "windows")] mod windows;
 #[cfg(target_os = "windows")] use windows as sys;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))] compile_error!("glasspack runs on Linux, macOS and Windows");
-use std::{borrow::Cow, ffi::OsStr, fs::{self, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode};
+use std::{borrow::Cow, ffi::OsStr, fs::{self, DirEntry, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode};
 
 // ---- Names. In an archive a name is bytes, with `/` between folders, the same on every system. On the disk it is a path.
 
@@ -30,8 +30,17 @@ use std::{borrow::Cow, ffi::OsStr, fs::{self, File, Metadata}, io, mem::Manually
 #[inline] pub fn word(b: &[u8]) -> &OsStr { sys::word(b) }
 /// The name of a file, or if it is long as much of its beginning as leaves room for 55 more characters: for a file beside it.
 #[inline] pub fn short(name: &OsStr) -> &OsStr { sys::short(name) }
-/// A word with characters that a shell would not leave alone, written so that the usual shell of the system takes it for one word.
+/// A word as it can be pasted into the usual shells of the system: as it is if no shell changes anything about it, else in quotes; an empty one and one that begins with `-` too.
 pub fn quote(s: &str) -> String { sys::quote(s) }
+/// Does this byte stand between folders in a path as people type it here? For words from the command line; names in an archive have only `/`.
+#[inline] pub fn between(c: u8) -> bool { sys::between(c) }
+/// The files that a path with `*` or `?` stands for, sorted, where the shell leaves that to the program and no file can have such a name: else, and if it has none, the path itself.
+/// None: no file fits.
+pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { sys::stands_for(p) }
+/// Commands for the usual shells of the system, in messages: makes a folder and those around it; gives a file the present time; renames something, and then does another thing.
+pub fn to_make_dir(p: &str) -> String { sys::to_make_dir(p) }
+pub fn to_touch(p: &str) -> String { sys::to_touch(p) }
+pub fn to_rename(from: &str, to: &str, then: &str) -> String { sys::to_rename(from, to, then) }
 
 // ---- New files. All are for their owner only at first, and none ever takes the place of something, or follows a link that is there.
 
@@ -96,6 +105,11 @@ pub type Id = (u64, u64);
 /// The first half of the `Id`: can a file be renamed from one place to the other?
 #[inline] pub fn disk_of(m: &Metadata, p: &Path) -> io::Result<u64> { sys::disk_of(m, p) }
 
+/// The metadata of what a folder holds, itself if it is a link, as they are now. Windows: what stands in the folder can be old for a file that is being written to.
+#[inline] pub fn metadata(e: &DirEntry) -> io::Result<Metadata> { sys::metadata(e) }
+/// The metadata of an open file, if it is one on a disk; None: a pipe, a terminal. An error if it cannot be used at all.
+#[inline] pub fn regular(f: &File) -> io::Result<Option<Metadata>> { sys::regular(f) }
+
 /// What tells that a file has not been written to between two looks. `ctime`: when anything about it changed, which no program can set; also when one of its names is deleted. `links`: how many names it has.
 #[derive(PartialEq, Clone, Copy)]
 pub struct Stamp { pub id: Id, pub size: u64, pub mtime: (i64, i64), pub ctime: (i64, i64), pub links: u64 }
@@ -109,8 +123,12 @@ pub struct Stamp { pub id: Id, pub size: u64, pub mtime: (i64, i64), pub ctime: 
 /// Sets it, as far as the disk is that exact, for an open file or folder.
 #[inline] pub fn set_time(f: &File, (s, nanos): (i64, u32)) -> io::Result<()> { sys::set_time(f, (s, nanos)) }
 
+/// Is this the same time, as far as a disk of this system could tell? One of them may come from an archive of another system. Linux: only if they are equal.
+#[inline] pub fn same_time(a: (i64, u32), b: (i64, u32)) -> bool { sys::same_time(a, b) }
 /// Permissions as in Unix; bits above 0o7777 may hold anything. Windows has none: 644 for files, 755 for folders, and without the w's if the file is read-only.
 #[inline] pub fn mode(m: &Metadata) -> u32 { sys::mode(m) }
+/// Are these the same permissions, as far as this system has them? `dir`: of a folder. Linux: only if they are equal.
+#[inline] pub fn same_mode(a: u32, b: u32, dir: bool) -> bool { sys::same_mode(a, b, dir) }
 /// Sets them, for an open file or folder. A system without them does what it can, such as read-only if the owner may not write, and the rest is no error.
 #[inline] pub fn set_mode(f: &File, mode: u32) -> io::Result<()> { sys::set_mode(f, mode) }
 /// The same by path.
@@ -121,8 +139,8 @@ pub fn usual_mode() -> u32 { sys::usual_mode() }
 /// Where a link leads, as the archive holds it: with `/` between folders, where the system would take that for the same.
 #[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { sys::read_link(p) }
 /// Makes a link with this target, which need not be there, and gives it the time, if that can be done. `Ok(Some(why))`: this user or this disk cannot have links, or this target cannot be written here; nothing was made,
-/// and the rest goes on without it. `AlreadyExists` if something has the name.
-pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> { sys::make_link(target, at, time) }
+/// and the rest goes on without it. `AlreadyExists` if something has the name. `to_be`: where it will be in the end, if it is made in a folder of ours first: from there the target may be another one.
+pub fn make_link(target: &[u8], at: &Path, to_be: &Path, time: (i64, u32)) -> io::Result<Option<String>> { sys::make_link(target, at, to_be, time) }
 
 // ---- Whom a file belongs to, and what else it has that no archive holds
 
@@ -140,6 +158,8 @@ pub fn born(dir: &Path) -> Option<Owner> { sys::born(dir) }
 pub fn foreign(m: &Metadata, back: Option<Owner>, names: &mut OwnerNames) -> Option<String> { sys::foreign(m, back, names) }
 /// What else the archive cannot bring back of a file or folder, in words after its name; None: nothing. `m`: its `symlink_metadata`. What the system itself puts on every file does not count.
 pub fn special(p: &Path, m: &Metadata) -> Option<String> { sys::special(p, m) }
+/// The same for a link: it is none of the kind that `make_link` makes. Unix: there is only one kind.
+pub fn special_link(p: &Path) -> Option<String> { sys::special_link(p) }
 /// Lets nobody read a new archive who may not read each of the files or folders it is made from. `from`: their metadata.
 pub fn limit(f: &File, from: &[Metadata]) { sys::limit(f, from) }
 /// Gives a file that is to take the place of the file `old` its owner, permissions, access list and attributes, but never lets anybody do more with it than with `old`. Returns what to say about what could not be kept;
@@ -181,6 +201,10 @@ pub fn stdout_is_pipe() -> bool { sys::stdout_is_pipe() }
 pub fn columns(fd: i32) -> Option<usize> { sys::columns(fd) }
 /// Does the terminal know the signs for bold and colour (`ESC[1m`)?
 pub fn colours() -> bool { sys::colours() }
+/// Writing to the standard output failed, for nobody reads the pipe any more: ends the program quietly, where `begin` cannot see to it that the system does. Unix: nothing.
+pub fn nobody_reads() { sys::nobody_reads() }
+/// What is sent to a terminal instead of these bytes, if it cannot take all of them. Unix: as they are.
+#[inline] pub fn for_terminal(b: &[u8]) -> Cow<'_, [u8]> { sys::for_terminal(b) }
 /// In this thread, writing to a pipe that nobody reads any more is an error like others, though `begin` lets it end the program elsewhere.
 pub fn pipe_errors_here() { sys::pipe_errors_here() }
 
@@ -235,7 +259,7 @@ mod tests {
     #[test] fn never_over_something() {
         let d = std::env::temp_dir().join(format!("glass-place-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let at = |s: &str| d.join(s);
         for f in [place, place_by_hand] {
-            fs::create_dir_all(at("from/dir")).unwrap(); fs::create_dir(at("to")).unwrap(); fs::create_dir(at("to/empty")).unwrap(); for n in ["from/a", "from/b", "from/dir/c", "to/b"] { fs::write(at(n), n).unwrap() } make_link(b"nowhere", &at("from/link"), (0, 0)).unwrap();
+            fs::create_dir_all(at("from/dir")).unwrap(); fs::create_dir(at("to")).unwrap(); fs::create_dir(at("to/empty")).unwrap(); for n in ["from/a", "from/b", "from/dir/c", "to/b"] { fs::write(at(n), n).unwrap() } make_link(b"nowhere", &at("from/link"), &at("to/link"), (0, 0)).unwrap();
             for n in ["a", "dir", "link"] { f(&at("from").join(n), &at("to").join(n)).unwrap(); assert!(fs::symlink_metadata(at("from").join(n)).is_err()) } assert_eq!(fs::read(at("to/dir/c")).unwrap(), b"from/dir/c"); assert_eq!(fs::read_link(at("to/link")).unwrap(), Path::new("nowhere"));
             for (a, b) in [("from/b", "to/b"), ("to/dir", "to/empty"), ("from/b", "to/link"), ("to/dir", "to/b")] { assert_eq!(f(&at(a), &at(b)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{a} {b}") } assert_eq!(fs::read(at("to/b")).unwrap(), b"to/b"); assert_eq!(fs::read(at("from/b")).unwrap(), b"from/b");
             fs::remove_dir_all(&d).unwrap();

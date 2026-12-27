@@ -15,15 +15,15 @@ const LOOK_BACK: u64 = 1 << 30;
 
 /// Name inside the archive for `--at`, or another `option`.
 pub fn folder_name(option: &str, s: &OsStr) -> Result<Vec<u8>> {
-    let parts: Vec<&[u8]> = s.as_encoded_bytes().split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").collect();
-    if s.as_encoded_bytes().first() == Some(&b'/') || parts.contains(&&b".."[..]) { return Err(Error::new("name", format!("{option} must be a folder inside the archive")).fix(format!("e.g. {option} logs/2026"))) }
+    let b = os::name_of(Path::new(s)); let parts: Vec<&[u8]> = b.split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").collect();
+    if b.first() == Some(&b'/') || parts.contains(&&b".."[..]) { return Err(Error::new("name", format!("{option} must be a folder inside the archive")).fix(format!("e.g. {option} logs/2026"))) }
     Ok(parts.join(&b'/'))
 }
 /// A path goes in under its last name; `folder/.` stands for what is in the folder. `archive`: that it is added to, if there is one already.
 pub fn root(p: &Path, at: &[u8], archive: Option<&Path>) -> Result<Root> {
-    let b = p.as_os_str().as_encoded_bytes(); let end = b.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1); let last = b[..end].rsplit(|&c| c == b'/').next().unwrap_or(b"");
+    let b = p.as_os_str().as_encoded_bytes(); let end = b.iter().rposition(|&c| !os::between(c)).map_or(0, |i| i + 1); let last = b[..end].rsplit(|&c| os::between(c)).next().unwrap_or(b"");
     let mut prefix = at.to_vec(); if !at.is_empty() { prefix.push(b'/') }
-    if matches!(last, b"" | b"." | b"..") { return if b.is_empty() { Err(Error::new("name", "an empty path")) } else { Ok(Root { prefix, ..Root::contents(p) }) } }
+    if matches!(last, b"" | b"." | b"..") || p.parent().is_none() { return if b.is_empty() { Err(Error::new("name", "an empty path")) } else { Ok(Root { prefix, ..Root::contents(p) }) } }
     if let Some(archive) = archive.filter(|a| at.is_empty() && a.file_stem() == Some(os::word(last)) && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) {
         let (a, n) = (shell(archive), os::word(&b[..end])); let inside = shell(&Path::new(n).join(".")); let n = n.to_string_lossy();
         return Err(Error::new("which", format!("{n} has the name of the archive: is it the folder the archive was made from?")).fix(format!("to add what is new in it: glass add {a} {inside}   to put it inside as a folder: glass add {a} --at {} {inside}", shell(Path::new(os::word(last))))));
@@ -149,12 +149,12 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
     scan.set_aside(|s, i| {
         let p = s.path(i); let is_dir = i.kind == Kind::Dir;
         let Some(&n) = old.get(p) else { if !is_dir && inner.contains(p) { clash = Some(show(p)) } return true };
-        let e = &ix.entries[n as usize]; let time = (e.meta.mtime, e.meta.nanos) == (i.meta.mtime, i.meta.nanos);
+        let e = &ix.entries[n as usize]; let time = os::same_time((e.meta.mtime, e.meta.nanos), (i.meta.mtime, i.meta.nanos)); let mode = os::same_mode(e.meta.mode, i.meta.mode, i.kind == Kind::Dir);
         if is_dir != (e.kind == Kind::Dir) { clash = Some(show(p)); return true }
         let same = match (e.kind, i.kind) {
-            (Kind::Dir, _) => time && e.meta.mode == i.meta.mode,
+            (Kind::Dir, _) => time && mode,
             (Kind::Link, Kind::Link) => time && os::read_link(&s.real(i)).is_ok_and(|t| t == ix.target(e)),
-            (Kind::File(_), Kind::File(_)) => time && e.size == i.size && e.meta.mode == i.meta.mode,
+            (Kind::File(_), Kind::File(_)) => time && e.size == i.size && mode,
             _ => false,
         };
         if !same { dropped.insert(n); if !is_dir { changed.push(show(p)) } } !same

@@ -1,6 +1,6 @@
 //! What Linux and macOS share. What each function promises stands in `mod.rs`.
 use super::{Id, Lock, Stamp};
-use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr}, fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
+use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr}, fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
     os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}}}};
 pub use std::os::unix::fs::FileExt as At;
 
@@ -12,7 +12,12 @@ pub(super) fn c(p: &Path) -> io::Result<CString> { Ok(CString::new(p.as_os_str()
 #[inline] pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> { Ok(Cow::Borrowed(Path::new(OsStr::from_bytes(name)))) }
 #[inline] pub fn word(b: &[u8]) -> &OsStr { OsStr::from_bytes(b) }
 #[inline] pub fn short(name: &OsStr) -> &OsStr { OsStr::from_bytes(&name.as_bytes()[..name.len().min(200)]) }
-pub fn quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
+pub fn quote(s: &str) -> String { if s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+,:@%=".contains(&c)) && !s.is_empty() && !s.starts_with('-') { s.into() } else { format!("'{}'", s.replace('\'', "'\\''")) } }
+#[inline] pub fn between(c: u8) -> bool { c == b'/' }
+pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { Some(vec![p.into()]) }
+pub fn to_make_dir(p: &str) -> String { format!("mkdir -p {p}") }
+pub fn to_touch(p: &str) -> String { format!("touch {p}") }
+pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("mv {from} {to} && {then}") }
 
 // new files
 fn new() -> OpenOptions { let mut o = OpenOptions::new(); o.read(true).write(true).mode(0o600); o }
@@ -38,6 +43,10 @@ pub fn bad_spot(e: &io::Error) -> bool { e.raw_os_error() == Some(libc::EIO) }
 #[inline] pub fn disk_of(m: &Metadata, _: &Path) -> io::Result<u64> { Ok(m.dev()) }
 #[inline] pub fn stamp(_: &File, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
 #[inline] pub fn stamp_at(_: &Path, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
+#[inline] pub fn metadata(e: &DirEntry) -> io::Result<Metadata> { e.metadata() }
+#[inline] pub fn regular(f: &File) -> io::Result<Option<Metadata>> { let m = f.metadata()?; Ok(m.is_file().then_some(m)) }
+#[inline] pub fn same_time(a: (i64, u32), b: (i64, u32)) -> bool { a == b }
+#[inline] pub fn same_mode(a: u32, b: u32, _: bool) -> bool { a == b }
 #[inline] pub fn mtime(m: &Metadata) -> (i64, u32) { (m.mtime(), m.mtime_nsec() as u32) }
 fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: s, tv_nsec: nanos.min(999_999_999) as _ }; [t, t] }
 #[inline] pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { done(unsafe { libc::futimens(f.as_raw_fd(), times(t).as_ptr()) }) }
@@ -46,7 +55,7 @@ fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec
 #[inline] pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { fs::set_permissions(p, Permissions::from_mode(mode)) }
 pub fn usual_mode() -> u32 { 0o777 & !unsafe { let u = libc::umask(0o22); libc::umask(u); u as u32 } }
 #[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { Ok(fs::read_link(p)?.into_os_string().into_vec()) }
-pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
+pub fn make_link(target: &[u8], at: &Path, _: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
     std::os::unix::fs::symlink(OsStr::from_bytes(target), at)?; let (p, t) = (c(at)?, times(time)); unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; Ok(None)
 }
 
@@ -71,6 +80,7 @@ pub fn foreign(m: &Metadata, back: Option<Owner>, names: &mut OwnerNames) -> Opt
     }).clone();
     let mut v = vec![]; for (group, what, is, new) in [(false, "owner", m.uid(), back.0), (true, "group", m.gid(), back.1)] { if is != new { v.push(format!("its {what} is {}, and unpack would make that {}", name(group, is), name(group, new))) } } Some(v.join("; "))
 }
+pub fn special_link(_: &Path) -> Option<String> { None }
 pub fn limit(f: &File, from: &[Metadata]) {
     if let Ok(m) = f.metadata() {
         let one = |x: &Metadata| { let (may, others) = (x.mode() & 0o066, x.mode() & 0o006); if m.gid() != x.gid() { may & (others << 3 | others) } else { may } }; // another group than the folder's
@@ -105,6 +115,8 @@ pub fn stdin() -> ManuallyDrop<File> { ManuallyDrop::new(unsafe { File::from_raw
 pub fn stdout_is_pipe() -> bool { let mut s: libc::stat = unsafe { std::mem::zeroed() }; unsafe { libc::fstat(1, &mut s) == 0 && matches!(s.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK) } }
 pub fn columns(fd: i32) -> Option<usize> { let mut w: libc::winsize = unsafe { std::mem::zeroed() }; (unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut w) } == 0 && w.ws_col > 0).then_some(w.ws_col as usize) }
 pub fn colours() -> bool { std::env::var_os("TERM").is_some_and(|t| t != "dumb") }
+pub fn nobody_reads() {}
+#[inline] pub fn for_terminal(b: &[u8]) -> Cow<'_, [u8]> { b.into() }
 pub fn pipe_errors_here() { unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut()); } }
 
 // the program

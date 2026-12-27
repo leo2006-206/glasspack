@@ -36,8 +36,8 @@ fn meant(p: &Path) -> Option<(String, Option<Run>)> {
 
 impl Archive {
     pub fn open(p: &Path, limit: usize) -> Result<Archive> {
-        let f = File::open(p).map_err(missing(p))?; let m = f.metadata()?;
-        if !m.is_file() { return Err(Error::new("not-glass", format!("{} is not a file", p.display())).fix("give the .glass file")).map_err(|e| match meant(p) { Some((m, r)) => e.fix(m).run(r), None => e }) }
+        let no = || { let e = Error::new("not-glass", format!("{} is not a file", p.display())).fix("give the .glass file"); match meant(p) { Some((m, r)) => e.fix(m).run(r), None => e } };
+        let f = File::open(p).map_err(|e| if p.is_dir() { no() } else { missing(p)(e) })?; let m = f.metadata()?; if !m.is_file() { return Err(no()) } // not every system opens a folder
         let which = |e: Error| if matches!(e.code, "not-glass" | "format" | "damaged") { Error { msg: format!("{}: {}", p.display(), e.msg), ..e } } else { e }; // of several archives, or of a name and an archive
         let mut a = Self::of(f, m.len(), limit).map_err(which)?;
         // An add may have ended since we looked at the length: what seemed left over is then part of it. While we hold the lock no other can begin.
@@ -270,7 +270,7 @@ impl Archive {
         }
         let (mut n, mut bytes) = (0, 0); let mut unlinked: HashSet<&[u8]> = HashSet::new();
         for e in ix.entries.iter().filter(|e| want(e)) { match e.kind {
-            Kind::Link => { let p = real(e)?; if let Some(why) = os::make_link(ix.target(e), &p, (e.meta.mtime, e.meta.nanos)).map_err(same_name(&p))? { unlinked.insert(ix.path(e)); refused.push(no_name(ix.path(e), &why).msg) } }
+            Kind::Link => { let p = real(e)?; if let Some(why) = os::make_link(ix.target(e), &p, &at(dest, ix.path(e))?, (e.meta.mtime, e.meta.nanos)).map_err(same_name(&p))? { unlinked.insert(ix.path(e)); refused.push(no_name(ix.path(e), &why).msg) } }
             Kind::File(_) => { n += 1; bytes += e.size }
             Kind::Dir => {}
         } }

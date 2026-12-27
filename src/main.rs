@@ -505,21 +505,21 @@ fn run(cli: Cli) -> Result<u8> {
         Ok((n > 0) as u8)
     };
     match cli.cmd {
-        Cmd::Pack { inputs, output, name, exclude, level, force, delete_originals, progress, limits } => {
-            let mode = progress.get(json)?;
+        Cmd::Pack { inputs: given, output, name, exclude, level, force, delete_originals, progress, limits } => {
+            let mode = progress.get(json)?; let inputs = stars(given)?;
             glasspack::mem::HUGE_PAGES.store(true, std::sync::atomic::Ordering::Relaxed);
             let stdin = stdin_name(&inputs, name.as_deref(), delete_originals)?; let folder = &inputs[0];
             // one folder is the archive; anything else goes into it under its name
             let whole = inputs.len() == 1 && stdin.is_none() && std::fs::metadata(folder).map_or(true, |m| m.is_dir());
             let dest = if whole {
                 let real = folder.canonicalize().map_err(|e| {
-                    let b = bytes(folder); let folder = PathBuf::from(os::word(&b[..b.iter().rposition(|&c| c != b'/').map_or(b.len(), |i| i + 1)]));
+                    let b = bytes(folder); let folder = PathBuf::from(os::word(&b[..b.iter().rposition(|&c| !os::between(c)).map_or(b.len(), |i| i + 1)]));
                     let (left, x) = (replace::leaving(&folder), io_at(&folder)(e)); if !left.exists() { return x }
                     // it may hold the archive itself, or files made since: let `add` compare before anything more is deleted
                     let archive = output.clone().unwrap_or_else(|| { let mut n = folder.as_os_str().to_owned(); n.push(".glass"); n.into() });
-                    x.fix(format!("there is a folder {0}. If a --delete-originals that was interrupted while deleting left it, it may hold files that are nowhere else. To finish that, with every file compared first: mv {0} {1} && glass add {2} {1}/. --delete-originals{3}", shell(&left), shell(&folder), shell(&archive), names::typed(&exclude)))
+                    x.fix(format!("there is a folder {0}. If a --delete-originals that was interrupted while deleting left it, it may hold files that are nowhere else. To finish that, with every file compared first: {1}", shell(&left), os::to_rename(&shell(&left), &shell(&folder), &format!("glass add {} {}/. --delete-originals{}", shell(&archive), shell(&folder), names::typed(&exclude)))))
                 })?;
-                let own = { let mut b = bytes(folder); while b.len() > 1 { b = match b { [r @ .., b'/'] | [r @ .., b'/', b'.'] => r, _ => break } } Path::new(os::word(b)) }; // `link/` is the folder it leads to
+                let own = { let mut b = bytes(folder); while b.len() > 1 { b = match b { [r @ .., c] if os::between(*c) => r, [r @ .., c, b'.'] if os::between(*c) => r, _ => break } } Path::new(os::word(b)) }; // `link/` is the folder it leads to
                 if delete_originals && std::fs::symlink_metadata(own).is_ok_and(|m| m.is_symlink()) { return Err(Error::new("link", format!("{} is a link to a folder", folder.display())).fix("with --delete-originals, give the folder itself")) }
                 match output { Some(o) => o, None => {
                     let mut n = real.file_name().ok_or_else(|| Error::new("name", "this folder has no name").fix("name the archive with -o"))?.to_owned(); n.push(".glass");
@@ -550,7 +550,7 @@ fn run(cli: Cli) -> Result<u8> {
             Ok(!r.warnings.is_empty() as u8)
         }
         Cmd::Add { archive, paths, at, name, exclude, level, force, delete_originals, drop_unfinished, progress, limits } => {
-            let mode = progress.get(json)?;
+            let mode = progress.get(json)?; let paths = stars(paths)?;
             glasspack::mem::HUGE_PAGES.store(true, std::sync::atomic::Ordering::Relaxed);
             let l = limits.get()?; let at = at.map_or(Ok(vec![]), |s| add::folder_name("--at", &s))?; let backend = level.get().map(Backend::parse).transpose()?;
             let stdin = stdin_name(&paths, name.as_deref(), delete_originals)?; let shown = progress::show(mode); let x = add::add(&archive, &paths, &add::Options { limits: l, backend, at, force, gate: pack::Gate::default(), stdin, exclude, deletes: delete_originals, drop: drop_unfinished }); drop(shown); let x = x?; let r = &x.report;
@@ -585,6 +585,7 @@ fn run(cli: Cli) -> Result<u8> {
             else if r.after.is_none() { say!("{}: nothing to gain, left as it is; {}; its files were not checked, to do that: glass verify {}", archive.display(), show(r.before), on_disk(&archive)) } else { say!("{}: {} -> {} in {:.2} s", to.display(), show(r.before), show(after), started.elapsed().as_secs_f64()) } Ok(0)
         }
         Cmd::Merge { archives, output, on_conflict, prefix, force, limits } => {
+            let archives = stars(archives)?;
             if !prefix.is_empty() && prefix.len() != archives.len() { return Err(Error::new("usage", format!("--prefix is there {}, but {} to be merged", if prefix.len() == 1 { "once".into() } else { format!("{} times", prefix.len()) }, if archives.len() == 1 { "1 archive is".into() } else { format!("{} archives are", archives.len()) })).fix("give it once for each archive, in their order; '' stands for the top: --prefix a --prefix ''")) }
             let prefix = prefix.iter().map(|p| add::folder_name("--prefix", p)).collect::<Result<Vec<_>>>()?; let conflict = match &on_conflict[..] { "keep-first" => change::Conflict::First, "keep-last" => change::Conflict::Last, _ => change::Conflict::Error };
             let r = change::merge(&archives, &output, &change::Merge { prefix, conflict, force, limits: limits.get()? })?; notes(&r.notes);
@@ -945,6 +946,10 @@ fn compared(a: &Archive, archive: &Path, folder: &Path, r: compare::Compared, js
     if r.common == 0 && !a.index.entries.is_empty() && r.files > 0 { notes(&["no name is on both sides: is this the folder that was packed?".into()]) }
     Ok(!equal as u8)
 }
+/// The files that patterns stand for, where the shell leaves them as they are.
+fn stars(given: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    let mut v = vec![]; for p in given { v.extend(os::stands_for(&p).ok_or_else(|| Error::new("no-file", format!("there is no file here that fits {}", p.display())).fix("* stands for any letters, ? for one"))?) } Ok(v)
+}
 fn bytes(p: &Path) -> &[u8] { p.as_os_str().as_encoded_bytes() }
 
 fn info(archive: &Path, a: &Archive, json: bool) -> Result<()> {
@@ -1055,8 +1060,8 @@ fn advise(e: Error, verb: &str, archive: &Path, paths: &[OsString]) -> Error {
         }
     }
     if let (Some(g), "no-match", "unpack", true) = (paths.last(), e.code, verb, e.fix.as_ref().is_some_and(|f| !f.starts_with("did you mean"))) {
-        let b = g.as_encoded_bytes(); if e.msg.contains(&format!("'{}'", g.to_string_lossy())) && (b.ends_with(b"/") || Path::new(g).is_dir()) { if let Some(i) = at(g) {
-            let mut v = t; let mut to = v.remove(i); if b.len() > 1 && b.ends_with(b"/") { to = os::word(&b[..b.len() - 1]).to_owned() } v.extend(["-o".into(), to]); return e.fix("a folder to unpack into belongs to -o").run(Run::Words(v))
+        let b = g.as_encoded_bytes(); if e.msg.contains(&format!("'{}'", g.to_string_lossy())) && (b.last().is_some_and(|&c| os::between(c)) || Path::new(g).is_dir()) { if let Some(i) = at(g) {
+            let mut v = t; let mut to = v.remove(i); if b.len() > 1 && os::between(b[b.len() - 1]) { to = os::word(&b[..b.len() - 1]).to_owned() } v.extend(["-o".into(), to]); return e.fix("a folder to unpack into belongs to -o").run(Run::Words(v))
         } }
     }
     e

@@ -69,7 +69,7 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     for &n in real.keys() {
         let e = &ix.entries[n]; let p = ix.path(e);
         match state[n].load(Relaxed) { UNREAD => list.push((State::Unread, p.to_vec())), CHANGED => list.push((State::Changed, p.to_vec())),
-            _ => { let m = &scan.items[there[p]].meta; same += 1; touched += ((e.meta.mtime, e.meta.nanos, e.meta.mode) != (m.mtime, m.nanos, m.mode)) as usize } }
+            _ => { let m = &scan.items[there[p]].meta; same += 1; touched += !(os::same_time((e.meta.mtime, e.meta.nanos), (m.mtime, m.nanos)) && os::same_mode(e.meta.mode, m.mode, e.kind == Kind::Dir)) as usize } }
     }
     list.sort_unstable(); notes.extend(scan.notes); Ok(Compared { list, same, touched, files: scan.files, common, notes, skipped: scan.skipped })
 }

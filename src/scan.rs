@@ -85,7 +85,7 @@ impl Scan {
         for e in list {
             let e = e.map_err(io_at(dir))?; let rel = dir.join(e.file_name());
             if let Some(l) = leave { let d = e.file_type().is_ok_and(|t| t.is_dir()); let p = name(&rel); if l.out(&p, d) { if self.leave_out(&e, d, ignore) { inner.push((n, rel, true)) } continue } l.stays(&p, d) }
-            let m = match e.metadata() { Ok(m) => m, Err(x) => { self.skip(format!("{}: {x}", rel.display())); if x.kind() != std::io::ErrorKind::NotFound { self.miss(name(&rel)) } continue } };
+            let m = match os::metadata(&e) { Ok(m) => m, Err(x) => { self.skip(format!("{}: {x}", rel.display())); if x.kind() != std::io::ErrorKind::NotFound { self.miss(name(&rel)) } continue } };
             if m.is_dir() { match crate::partial::left(&root.base.join(&rel), &m) {
                 Some(true) => { self.skip(format!("{}: left by a glass unpack that was interrupted, or in use by one now; if none is running, delete it", rel.display())); continue }
                 Some(false) => { let s = format!("{}: taken for a folder of yours, though its name is like that of what an interrupted unpack of an older glasspack leaves; if it is that, delete it", rel.display()); self.said += s.len() + 48; self.notes.push(s) }
