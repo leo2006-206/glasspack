@@ -109,7 +109,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     // something that could not be packed: nothing goes
     if sys::fifo(s.join("pipe")) { let o = glass!(t, "pack", "src", "-o", "2.glass", "--delete-originals"); assert_eq!(o.status.code(), Some(1)); assert!(s.join("d/e/b.csv").exists()); fs::remove_file(s.join("pipe")).unwrap() }
     // a link to the folder; and what an interrupted run leaves
-    symlink("src", t.at("ln")).unwrap(); err(glass!(t, "pack", "ln", "--delete-originals"), "link"); fs::rename(&s, t.at("src.glass-deleting")).unwrap(); assert!(err(glass!(t, "pack", "src"), "io").contains("mv src.glass-deleting src")); fs::rename(t.at("src.glass-deleting"), &s).unwrap();
+    symlink("src", t.at("ln")).unwrap(); err(glass!(t, "pack", "ln", "--delete-originals"), "link"); fs::rename(&s, t.at("src.glass-deleting")).unwrap(); assert!(err(glass!(t, "pack", "src"), "io").contains(&sys::typed("mv src.glass-deleting src"))); fs::rename(t.at("src.glass-deleting"), &s).unwrap();
     // add: new and unchanged files go, the folder itself stays
     put(&s.join("new.log"), log(7, 700)); ok(glass!(t, "add", "src.glass", "src/.", "--force", "--delete-originals")); assert_eq!(fs::read_dir(&s).unwrap().count(), 0);
     ok(glass!(t, "unpack", "src.glass", "-o", "again")); assert_eq!(fs::read_to_string(t.at("again/new.log")).unwrap(), log(7, 700)); assert_eq!(fs::read_to_string(t.at("again/d/hard.log")).unwrap(), log(0, 5000));

@@ -239,7 +239,7 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
 /// Same size and time as in the archive, other content: the advice has to work.
 #[test] fn m7_advice_for_unseen_changes() {
     let t = Dir::new("m7"); put(&t.at("s/a.log"), log(99)); ok(glass!(t, "pack", "s")); ok(glass!(t, "unpack", "s.glass", "-o", "o")); let new = log(99).replace("took", "TOOK"); put(&t.at("s/a.log"), &new); sys::time_of(t.at("o/a.log"), t.at("s/a.log"));
-    let e = err(glass!(t, "add", "s.glass", "s/.", "--delete-originals"), "changed"); assert!(t.at("s/a.log").exists()); assert!(e.contains("touch s/./a.log") || e.contains("touch s/a.log"), "{e}");
+    let e = err(glass!(t, "add", "s.glass", "s/.", "--delete-originals"), "changed"); assert!(t.at("s/a.log").exists()); assert!(e.contains(&sys::typed("touch s/./a.log")) || e.contains(&sys::typed("touch s/a.log")), "{e}");
     sys::time_now(t.at("s/a.log")); ok(glass!(t, "add", "s.glass", "s/.", "--force", "--delete-originals")); assert!(!t.at("s/a.log").exists()); assert_eq!(ok(glass!(t, "cat", "s.glass", "a.log")), new);
 }
 
@@ -356,7 +356,7 @@ fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs
 #[test] fn r4_values_that_begin_with_a_dash() {
     let t = Dir::new("r4"); put(&t.at("s/a.log"), "- job 1 done\n- job 2 done\n"); put(&t.at("s/b.csv"), "-x,y\n1,2\n-3,4\n"); ok(glass!(t, "pack", "s"));
     for (a, want) in [(&["query", "s.glass", "a.log", "--parse", "- job {n} done"][..], "--parse='- job {n} done'"), (&["query", "s.glass", "b.csv", "--where", "-x < 0"], "--where='-x < 0'"), (&["query", "s.glass", "b.csv", "-s", "-x"], "--select=-x"), (&["grep", "- job 1", "s.glass"], "glass grep -- '- job 1' s.glass")] {
-        let e = err(t.run(&a.iter().map(OsStr::new).collect::<Vec<_>>()), "usage"); assert!(e.contains(want), "{a:?} {e}");
+        let e = err(t.run(&a.iter().map(OsStr::new).collect::<Vec<_>>()), "usage"); assert!(e.contains(&sys::typed(want)), "{a:?} {e}");
     }
     assert_eq!(ok(glass!(t, "query", "s.glass", "a.log", "--parse=- job {n} done", "-c")), "2\n"); assert_eq!(ok(glass!(t, "query", "s.glass", "b.csv", "--where=-x < 0", "--select=-x")), "-x\n-3\n"); assert_eq!(ok(glass!(t, "grep", "--", "- job 1", "s.glass")), "a.log:1:- job 1 done\n");
 }

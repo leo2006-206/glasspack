@@ -91,10 +91,10 @@ fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 /// What a message tells to type must work when pasted.
 #[test] fn advice() {
     let t = Dir::new("advice"); t.put("my logs/f", "1\n"); sys::symlink("f", t.at("my logs/lnk")).unwrap(); t.put("v/a.log", "1\n"); t.put("v/sub/a.log", "2\n"); t.ok(&["pack", "my logs"]); t.ok(&["pack", "v"]); fs::create_dir(t.at("x.glass")).unwrap();
-    assert!(t.err(&["add", "my logs.glass", "my logs"], "which").contains("glass add 'my logs.glass' 'my logs/.' "));
+    assert!(t.err(&["add", "my logs.glass", "my logs"], "which").contains(&sys::typed("glass add 'my logs.glass' 'my logs/.' ")));
     assert!(!t.err(&["cat", "my logs.glass", "lnk"], "no-file").contains("did you mean lnk")); assert!(!t.err(&["ls", "x.glass"], "not-glass").contains("did you mean")); assert!(!t.err(&["ls", "v.glass", "date=1/*.csv"], "no-match").contains("--where"));
     fs::remove_file(t.at("v/a.log")).unwrap(); let h = t.ok(&["help", "verify"]); assert!(h.contains("ARCHIVE /NAME")); t.ok(&["unpack", "v.glass", "/a.log", "-o", "v"]); assert_eq!(fs::read(t.at("v/a.log")).unwrap(), b"1\n");
-    fs::rename(t.at("v"), t.at("v.glass-deleting")).unwrap(); for a in ["v", "v/"] { assert!(t.err(&["pack", a], "io").contains("mv v.glass-deleting v && glass add v.glass v/. --delete-originals")) }
+    fs::rename(t.at("v"), t.at("v.glass-deleting")).unwrap(); for a in ["v", "v/"] { assert!(t.err(&["pack", a], "io").contains(&sys::typed("mv v.glass-deleting v && glass add v.glass v/. --delete-originals"))) }
 }
 /// The system may allow fewer threads than asked for.
 /// Only Linux: no other system has such a limit for one program

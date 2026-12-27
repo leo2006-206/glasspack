@@ -1,6 +1,7 @@
 //! `rm`, `compact`, `merge`: against a model, killed, without room on the disk, side by side, with damaged and made-up archives; and each point of INTERFACE.md, "Learned from the reviews".
 //! A longer random run, and one with files of many blocks: CHANGE_SEED=7 CHANGE_STEPS=2000 CHANGE_SIZE=20 cargo test --test change random_0
 use std::{collections::BTreeMap, fs::{self, File}, io::Read, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant, SystemTime}};
+mod forge;
 mod speed;
 mod sys;
 use sys::Meta;
@@ -34,7 +35,7 @@ fn noise(d: &mut Dice, n: u64) -> Vec<u8> { (0..n).map(|_| d.roll(256) as u8).co
 /// A folder of plain files on which everything is done as well that is done to the archive.
 type Model = BTreeMap<String, Vec<u8>>;
 fn model(root: &Path) -> Model {
-    fn go(root: &Path, at: &Path, m: &mut Model) { for e in fs::read_dir(at).unwrap() { let p = e.unwrap().path(); let t = fs::symlink_metadata(&p).unwrap(); if t.is_dir() { go(root, &p, m) } else { m.insert(p.strip_prefix(root).unwrap().to_str().unwrap().into(), if t.is_symlink() { b"\0link".to_vec() } else { fs::read(&p).unwrap() }); } } }
+    fn go(root: &Path, at: &Path, m: &mut Model) { for e in fs::read_dir(at).unwrap() { let p = e.unwrap().path(); let t = fs::symlink_metadata(&p).unwrap(); if t.is_dir() { go(root, &p, m) } else { m.insert(sys::name(p.strip_prefix(root).unwrap()), if t.is_symlink() { b"\0link".to_vec() } else { fs::read(&p).unwrap() }); } } }
     let mut m = Model::new(); go(root, root, &mut m); m
 }
 /// Copies what is in a folder into another, over what is there, with times and permissions. `over`: also files that are there.
@@ -147,10 +148,11 @@ fn seed(n: u64) -> u64 { std::env::var("CHANGE_SEED").ok().and_then(|s| s.parse:
 #[test] fn random_5() { random(seed(5), steps()) }
 
 /// Names win over patterns (I-3), folders go whole, a name that fits nothing removes nothing, and what others refer to stays.
+const STAR: &str = if cfg!(windows) { "z-star" } else { "z*" }; // no file of Windows can be called so, but one in an archive can
 #[test] fn rm_takes_what_is_named() {
-    let t = Dir::new("rm"); let mut d = Dice(5); let long = log(&mut d, 3000); for (n, b) in [("x[1].txt", &b"one\n"[..]), ("x1.txt", b"two\n"), ("web/a.log", &long), ("web/deep/b.log", b"b\n"), ("web2.log", &long), ("-dash", b"d\n"), ("z*", b"star\n"), ("zz", b"zz\n")] { t.put(&format!("d/{n}"), b) }
+    let t = Dir::new("rm"); let mut d = Dice(5); let long = log(&mut d, 3000); for (n, b) in [("x[1].txt", &b"one\n"[..]), ("x1.txt", b"two\n"), ("web/a.log", &long), ("web/deep/b.log", b"b\n"), ("web2.log", &long), ("-dash", b"d\n"), (STAR, b"star\n"), ("zz", b"zz\n")] { t.put(&format!("d/{n}"), b) }
     fs::create_dir(t.at("d/x[2].d")).unwrap(); t.put("d/x[2].d/in", "in\n"); t.put("d/x2.d/in", "in2\n");
-    t.ok(&["pack", "d"]); let first = t.get("d.glass"); let again = || fs::write(t.at("d.glass"), &first).unwrap(); let all = t.ls("d.glass"); let without = |v: &[&str]| all.iter().filter(|n| !v.contains(&&n[..])).cloned().collect::<Vec<_>>();
+    t.ok(&["pack", "d"]); if STAR != "z*" { t.put("d.glass", forge::renamed(&t.get("d.glass"), &[(STAR, b"z*")])) } let first = t.get("d.glass"); let again = || fs::write(t.at("d.glass"), &first).unwrap(); let all = t.ls("d.glass"); let without = |v: &[&str]| all.iter().filter(|n| !v.contains(&&n[..])).cloned().collect::<Vec<_>>();
     let was = fs::metadata(t.at("d.glass")).unwrap().modified().unwrap(); assert_eq!(t.ok(&["rm", "d.glass", "x[1].txt", "--dry-run"]), "x[1].txt\n"); assert!(t.get("d.glass") == first && fs::metadata(t.at("d.glass")).unwrap().modified().unwrap() == was);
     for (a, gone) in [(&["x[1].txt"][..], &["x[1].txt"][..]), (&["x[2].d"], &["x[2].d/in"]), (&["x[12].txt"], &["x1.txt"]), (&["web"], &["web/a.log", "web/deep/b.log"]), (&["web/"], &["web/a.log", "web/deep/b.log"]), (&["./web/deep", "/zz"], &["web/deep/b.log", "zz"]), (&["*.log"], &["web/a.log", "web/deep/b.log", "web2.log"]), (&["/*.log"], &["web2.log"]), (&["web/**"], &["web/a.log", "web/deep/b.log"]), (&["z*"], &["z*"]), (&["--", "-dash"], &["-dash"]), (&["zz", "zz", "z?"], &["zz", "z*"])] {
         let o = t.ok(&[&["rm", "d.glass"], a].concat()); assert!(o.contains(&format!("removed {} file", gone.len())) && o.contains("glass compact d.glass"), "{o}"); assert_eq!(t.ls("d.glass"), without(gone), "{a:?}"); t.ok(&["verify", "d.glass"]); assert!(t.get("d.glass").starts_with(&first)); again();
@@ -314,7 +316,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) { let o = t.cmd(a).env("GLASS_STAT
 }
 /// `--json`, and advice that can be pasted.
 #[test] fn words() {
-    let t = Dir::new("words"); t.put("d/a b.log", "a\n"); t.put("d/c.log", "c\n"); t.ok(&["pack", "d", "-o", "my d.glass"]); assert!(t.ok(&["rm", "my d.glass", "c.log"]).contains("until: glass compact 'my d.glass'")); assert_eq!(t.ok(&["rm", "my d.glass", "*", "--dry-run", "--json"]), "{\"file\":\"a b.log\"}\n");
+    let t = Dir::new("words"); t.put("d/a b.log", "a\n"); t.put("d/c.log", "c\n"); t.ok(&["pack", "d", "-o", "my d.glass"]); assert!(t.ok(&["rm", "my d.glass", "c.log"]).contains(&sys::typed("until: glass compact 'my d.glass'"))); assert_eq!(t.ok(&["rm", "my d.glass", "*", "--dry-run", "--json"]), "{\"file\":\"a b.log\"}\n");
     let j = t.ok(&["compact", "my d.glass", "--json"]); assert!(j.starts_with("{\"archive\":\"my d.glass\",\"before\":") && j.ends_with("\"changed\":true}\n"), "{j}"); assert!(t.ok(&["compact", "my d.glass", "--json"]).ends_with("\"changed\":false}\n")); assert!(t.ok(&["merge", "my d.glass", "-o", "m.glass", "--json"]).starts_with("{\"archive\":\"m.glass\",\"inputs\":1,\"files\":1,\"bytes\":2,\"packed\":"));
     for (a, says) in [(&["rm", "-r", "m.glass", "x"][..], "always takes everything"), (&["join", "a", "b"], "glass merge"), (&["gc", "a"], "glass compact"), (&["delete", "a"], "glass rm"), (&["compact", "m.glass", "--force"], "without -o")] { let e = t.err(a, "usage"); assert!(e.contains(says), "{a:?} {e}") } t.ok(&["remove", "m.glass", "a b.log"]); for c in ["rm", "compact", "merge"] { assert!(t.ok(&["help", c]).contains("glass ")) }
 }

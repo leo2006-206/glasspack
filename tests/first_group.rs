@@ -97,6 +97,7 @@ fn project(name: &str) -> Dir {
 impl Dir {
     /// Fails with 2; the message has these words, and proposes this command, which then works in a shell. "" stands for: no command.
     fn advises(&self, a: &[&str], say: &str, run: &str) {
+        let run = &sys::typed(run)[..];
         let (_, e) = self.ends(a, 2); assert!(e.contains(say), "{a:?} wants {say:?}: {e}"); let got = e.lines().find_map(|l| l.strip_prefix("  run: ").or_else(|| l.split_once("comes first: ").map(|x| x.1))).unwrap_or(""); assert_eq!(got, run, "{a:?} {e}");
         if run.is_empty() { return } let o = self.shell(run); assert!(o.status.success(), "{run} {}", text(&o.stderr));
     }
@@ -152,7 +153,7 @@ impl Dir {
 #[test] fn a_condition_without_quotes() {
     let t = project("where"); let q = |line: &str| { let o = t.shell(line); assert_eq!(o.status.code(), Some(2)); text(&o.stderr) };
     t.advises(&["query", "d.glass", "t.csv", "--where", "host", "=", "om1"], "quotes", "glass query d.glass t.csv --where 'host = om1'"); t.advises(&["query", "d.glass", "--where", "host", "=", "om1", "t.csv"], "quotes", "glass query d.glass --where 'host = om1' t.csv"); t.advises(&["query", "d.glass", "t.csv", "--where", "status"], "without an operator and a value", "");
-    let e = q("glass query d.glass t.csv --where status >= 500"); assert!(e.contains("emptied the file =\n") && e.contains("run: glass query d.glass t.csv --where 'status >= 500'\n"), "{e}"); let e = q("glass query d.glass t.csv --where ms > 40"); assert!(e.contains("emptied the file 40\n") && e.contains("--where 'ms > 40'\n"), "{e}");
+    let e = q("glass query d.glass t.csv --where status >= 500"); assert!(e.contains("emptied the file =\n") && e.contains(&sys::typed("run: glass query d.glass t.csv --where 'status >= 500'\n")), "{e}"); let e = q("glass query d.glass t.csv --where ms > 40"); assert!(e.contains("emptied the file 40\n") && e.contains(&sys::typed("--where 'ms > 40'\n")), "{e}");
     let e = q("glass query d.glass t.csv --where status > out.csv"); assert!(!e.contains("run:") && e.contains("status >= 500 or"), "{e}");
 }
 

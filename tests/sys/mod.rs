@@ -154,6 +154,16 @@ pub fn bash(line: &str) -> Command { let mut c = Command::new(if cfg!(windows) {
 #[cfg(windows)] pub fn pause(c: &Child) { assert!(unsafe { NtSuspendProcess(std::os::windows::io::AsRawHandle::as_raw_handle(c)) } >= 0) }
 #[cfg(windows)] pub fn go_on(c: &Child) { assert!(unsafe { NtResumeProcess(std::os::windows::io::AsRawHandle::as_raw_handle(c)) } >= 0) }
 
+/// A command in a message or on a page: written here for a shell of Unix, read in the words that this system is told. Windows: what works in cmd and in PowerShell alike.
+#[cfg(unix)] pub fn typed(line: &str) -> String { line.into() }
+#[cfg(windows)] pub fn typed(line: &str) -> String {
+    if let Some(p) = line.strip_prefix("touch ") { return format!("powershell \"(Get-Item -Force -LiteralPath '{}').LastWriteTime=Get-Date\"", p.replace('/', "\\")) }
+    let l = line.replace('\'', "\""); match l.strip_prefix("mv ") { Some(l) => format!("move {}", l.replace(" && ", "   and then: ")), None => l }
+}
+/// The name in an archive of a file at this place in a folder.
+#[cfg(unix)] pub fn name(p: &Path) -> String { p.to_str().unwrap().into() }
+#[cfg(windows)] pub fn name(p: &Path) -> String { p.to_str().unwrap().replace('\\', "/") }
+
 // ---- Memory of this process
 
 /// The most it has had since `reset_peak`, in bytes. Only Linux can begin anew: elsewhere there is no number, and only what comes out is tested.
