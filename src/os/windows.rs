@@ -2,7 +2,7 @@
 use super::{Id, Lock, Stamp};
 use std::{borrow::Cow, collections::HashMap, ffi::{c_void, OsStr, OsString}, fs::{self, DirEntry, File, Metadata, OpenOptions}, io::{self, ErrorKind}, mem::{size_of, zeroed, ManuallyDrop}, path::{Component, Path, PathBuf, Prefix}, process::ExitCode, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration,
     os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{FileExt, MetadataExt, OpenOptionsExt}, io::{AsRawHandle, FromRawHandle}}};
-use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::GetCurrentProcess, IO::OVERLAPPED}};
+use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::{GetCurrentProcess, OpenProcessToken}, IO::OVERLAPPED}};
 
 fn h(f: &File) -> HANDLE { f.as_raw_handle() as HANDLE }
 fn done(r: i32) -> io::Result<()> { if r != 0 { Ok(()) } else { Err(io::Error::last_os_error()) } }
@@ -27,7 +27,22 @@ fn abilities(f: &File) -> u32 { let mut n = 0; if unsafe { GetVolumeInformationB
 const POSIX: u32 = 0x400;
 const ACCESS_LISTS: u32 = 8;
 
+/// Without `\\?\` where the path means the same without it.
+pub fn real(p: &Path) -> io::Result<PathBuf> {
+    let r = fs::canonicalize(p)?; let mut c = r.components(); let start = match c.next() { Some(Component::Prefix(x)) => match x.kind() { Prefix::VerbatimDisk(d) => format!("{}:", d as char), Prefix::VerbatimUNC(a, b) if a.to_str().is_some() && b.to_str().is_some() => format!("\\\\{}\\{}", a.display(), b.display()), _ => return Ok(r) }, _ => return Ok(r) };
+    let rest = c.as_path(); if rest.components().any(|c| matches!(c, Component::Normal(n) if bad(n.as_encoded_bytes()).is_some())) { return Ok(r) } let mut s = OsString::from(start); s.push(rest); Ok(s.into())
+}
+/// Who opens something that is being deleted is refused, until it is gone.
+pub fn there(p: &Path) -> io::Result<Metadata> { patiently(|| fs::symlink_metadata(p)) }
+/// Nothing in a folder may be open when it is renamed. Virus scanners let go after a moment, other programs do not.
+pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> {
+    match patiently(|| fs::rename(from, to)) { Ok(()) => Ok(true), Err(e) if matches!(code(&e), ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) && open(from, DELETE, true).is_ok_and(|f| abilities(&f) != 0) => Ok(false), Err(e) if code(&e) == ERROR_SHARING_VIOLATION => Ok(false), Err(e) => Err(e) }
+}
+/// `glass`, not `glass.exe`.
+pub fn arguments() -> Vec<OsString> { let mut v: Vec<_> = std::env::args_os().collect(); if let Some(p) = v.first_mut().filter(|p| Path::new(p).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))) { *p = Path::new(p).with_extension("").into() } v }
+
 // ---- names
+pub fn with_slashes(name: &OsStr) -> Option<OsString> { match name_of(Path::new(name)) { Cow::Owned(b) => Some(word(&b).to_owned()), _ => None } }
 pub fn name_of(p: &Path) -> Cow<'_, [u8]> { let b = p.as_os_str().as_encoded_bytes(); if memchr::memchr(b'\\', b).is_none() { b.into() } else { b.iter().map(|&c| if c == b'\\' { b'/' } else { c }).collect::<Vec<u8>>().into() } }
 /// Security is decided here: whatever would be more than the name of a file in the folder of that name is refused.
 pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> {
@@ -61,12 +76,12 @@ fn fold(name: &[u8], to: &mut Vec<u8>) {
 }
 pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> {
     let apart = open(dest, 0, false).and_then(|f| info::<FILE_CASE_SENSITIVE_INFO>(&f, FileCaseSensitiveInfo)).is_ok_and(|x| x.Flags & 1 != 0); // a folder can be set to tell `File` and `file` apart
-    let mut v = vec![]; let mut key = vec![]; let mut there: HashMap<u128, (&'a [u8], bool)> = HashMap::new(); // by the sum of the folded name: who has it, and whether it is a folder
+    let mut v = vec![]; let mut key = vec![]; let mut there: HashMap<u128, (&'a [u8], usize, bool)> = HashMap::new(); // by the sum of the folded name: who has it, in how much of its name, and whether that is a folder
     'names: for (i, name, dir) in names {
         if let Err(why) = path_of(name) { v.push((i, why)); continue } if apart { key.clear(); key.extend_from_slice(name) } else { fold(name, &mut key) }
         let ends: Vec<(usize, usize)> = memchr::memchr_iter(b'/', name).zip(memchr::memchr_iter(b'/', &key)).chain([(name.len(), key.len())]).collect(); let sum = |k: usize| xxhash_rust::xxh3::xxh3_128(&key[..k]);
-        for &(n, k) in &ends { let folder = dir || n < name.len(); if let Some(&(first, is)) = there.get(&sum(k)) { if !(folder && is) { v.push((i, format!("on this disk {} is the same name as {}, which comes first in the archive", String::from_utf8_lossy(&name[..n]), String::from_utf8_lossy(first)))); continue 'names } } }
-        for &(n, k) in &ends { there.entry(sum(k)).or_insert((&name[..n], dir || n < name.len())); }
+        for &(n, k) in &ends { let folder = dir || n < name.len(); if let Some(&(first, end, is)) = there.get(&sum(k)) { if !(folder && is) { let show = |b: &[u8]| String::from_utf8_lossy(b).into_owned(); v.push((i, if first[..end] == name[..n] { format!("{} comes first in the archive, so {} cannot be {} here", show(first), show(&name[..n]), if is { "anything but a folder" } else { "a folder" }) } else { format!("on this disk {} is the same name as {}, which comes first in the archive", show(&name[..n]), show(&first[..end])) })); continue 'names } } }
+        for &(n, k) in &ends { there.entry(sum(k)).or_insert((name, n, dir || n < name.len())); }
     } v
 }
 // SAFETY: the callers give what `as_encoded_bytes` gave, cut beside ASCII, or with ASCII added
@@ -122,7 +137,7 @@ pub fn scratch(dir: &Path) -> io::Result<File> {
     let mut n = 0; loop { let t = dir.join(format!(".glass-stdin-{}-{n}", std::process::id())); match OpenOptions::new().read(true).write(true).create_new(true).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).attributes(FILE_ATTRIBUTE_TEMPORARY).open(&t) { Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1, r => return r } }
 }
 /// Virus scanners and the search of Windows open new files for a moment, and nothing in a folder may be open when it is renamed: so what is refused for that reason is tried again for two seconds.
-fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+fn patiently<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut wait = 5; loop { match f() { Err(e) if matches!(code(&e), ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) && wait < 1000 => { std::thread::sleep(Duration::from_millis(wait)); wait *= 2 } r => return r } }
 }
 pub fn place(from: &Path, to: &Path) -> io::Result<()> { stays(from)?; let (a, b) = (wide(from)?, wide(to)?); patiently(|| done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) }).map_err(|e| if code(&e) == ERROR_ACCESS_DENIED && fs::symlink_metadata(to).is_ok() { ErrorKind::AlreadyExists.into() } else { e })) }
@@ -263,11 +278,28 @@ fn access(f: &File) -> io::Result<Option<Vec<u64>>> {
     if abilities(f) & ACCESS_LISTS == 0 { return Ok(None) } let mut n = 0; unsafe { GetKernelObjectSecurity(h(f), DACL_SECURITY_INFORMATION, null_mut(), 0, &mut n) }; let mut b = vec![0u64; (n as usize).div_ceil(8).max(1)];
     done(unsafe { GetKernelObjectSecurity(h(f), DACL_SECURITY_INFORMATION, b.as_mut_ptr().cast(), n, &mut n) })?; Ok(Some(b))
 }
-/// Does it hold more than what comes from the folder?
+/// An entry of an access list: whether somebody may or may not, what comes along, what for, and who.
+type Entry = (u8, u8, u32, Vec<u8>);
+unsafe fn entries(acl: *const ACL) -> Vec<Entry> {
+    let mut v = vec![]; for i in 0..(*acl).AceCount as u32 {
+        let mut a = null_mut::<c_void>(); if GetAce(acl, i, &mut a) == 0 { continue } let head = *a.cast::<ACE_HEADER>(); let b = std::slice::from_raw_parts(a.cast::<u8>(), head.AceSize as usize);
+        let mut what = u32::from_le_bytes(b[4..8].try_into().unwrap()); for (all, each) in [(GENERIC_ALL, FILE_ALL_ACCESS), (GENERIC_READ, FILE_GENERIC_READ), (GENERIC_WRITE, FILE_GENERIC_WRITE), (GENERIC_EXECUTE, FILE_GENERIC_EXECUTE)] { if what & all != 0 { what = what & !all | each } }
+        let mut who = b[8..].to_vec(); if who.len() == 20 && who[..12] == [1, 3, 0, 0, 0, 0, 0, 5, 5, 0, 0, 0] { who.truncate(12) } // whoever is logged on: another number each time
+        v.push((head.AceType, head.AceFlags, what, who));
+    } v
+}
+/// What a new file gets in a folder that hands nothing down, such as the whole of some disks.
+fn usual() -> &'static [Entry] {
+    static USUAL: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new(); USUAL.get_or_init(|| unsafe {
+        let mut t = null_mut(); if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 { return vec![] } let t = File::from_raw_handle(t as _); let mut n = 0; GetTokenInformation(h(&t), TokenDefaultDacl, null_mut(), 0, &mut n); let mut b = vec![0u64; (n as usize).div_ceil(8).max(1)];
+        if GetTokenInformation(h(&t), TokenDefaultDacl, b.as_mut_ptr().cast(), n, &mut n) == 0 { return vec![] } let acl = (*b.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl; if acl.is_null() { vec![] } else { entries(acl) }
+    })
+}
+/// Does it hold more than what a new file in this folder would get?
 fn of_its_own(list: &[u64]) -> bool { unsafe {
     let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if GetSecurityDescriptorControl(d, &mut control, &mut x) != 0 && control & SE_DACL_PROTECTED != 0 { return true }
     let (mut acl, mut is, mut x) = (null_mut::<ACL>(), 0, 0); if GetSecurityDescriptorDacl(d, &mut is, &mut acl, &mut x) == 0 || is == 0 || acl.is_null() { return true }
-    (0..(*acl).AceCount as u32).any(|i| { let mut a = null_mut::<c_void>(); GetAce(acl, i, &mut a) == 0 || (*a.cast::<ACE_HEADER>()).AceFlags as u32 & INHERITED_ACE == 0 })
+    entries(acl).iter().any(|e| e.1 as u32 & INHERITED_ACE == 0 && !usual().contains(e))
 } }
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {
     let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
@@ -291,7 +323,11 @@ pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> {
 }
 /// The mark is a stream beside the content.
 fn stream(p: &Path) -> PathBuf { let mut s = p.as_os_str().to_owned(); s.push(":glass.compact"); s.into() }
-pub fn mark(f: &File, value: &[u8]) { if let Ok(p) = path(f) { let _ = fs::write(stream(&p), value); } }
+/// Writing it leaves the times of the file alone.
+pub fn mark(f: &File, value: &[u8]) {
+    let Ok(p) = path(f) else { return }; let Ok(s) = OpenOptions::new().write(true).create(true).truncate(true).open(stream(&p)) else { return }; let was = f.metadata().and_then(|m| m.modified());
+    let _ = tell(&s, FileBasicInfo, &FILE_BASIC_INFO { LastWriteTime: -1, ChangeTime: -1, LastAccessTime: -1, ..unsafe { zeroed() } }); let _ = std::io::Write::write_all(&mut &s, value); drop(s); if let Ok(t) = was { let _ = f.set_modified(t); }
+}
 pub fn marked(f: &File) -> Option<Vec<u8>> { fs::read(stream(&path(f).ok()?)).ok().filter(|v| !v.is_empty()) }
 
 // ---- locks
