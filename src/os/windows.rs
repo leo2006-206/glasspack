@@ -1,98 +1,338 @@
-//! Windows only: NOT WRITTEN YET. What each function promises stands in `mod.rs`; the text of each `todo!` is only a hint.
-#![allow(unused_variables, unused_imports)] // only while this is a skeleton
+//! Windows only. What each function promises stands in `mod.rs`.
 use super::{Id, Lock, Stamp};
-use std::{borrow::Cow, ffi::OsStr, fs::{self, File, Metadata}, io, mem::ManuallyDrop, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{FileExt, MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, process::ExitCode};
+use std::{borrow::Cow, collections::HashMap, ffi::{c_void, OsStr, OsString}, fs::{self, DirEntry, File, Metadata, OpenOptions}, io::{self, ErrorKind}, mem::{size_of, zeroed, ManuallyDrop}, path::{Component, Path, PathBuf, Prefix}, process::ExitCode, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration,
+    os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{FileExt, MetadataExt, OpenOptionsExt}, io::{AsRawHandle, FromRawHandle}}};
+use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::GetCurrentProcess, IO::OVERLAPPED}};
 
-// names
-pub fn name_of(p: &Path) -> Cow<'_, [u8]> { todo!("as_encoded_bytes, with / for \\; borrowed if there is no \\") }
-pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> { todo!("the place where security is decided. Refuse: \\ and : anywhere, <>\"|?* and bytes below 32, a part that ends with a dot or a space, CON PRN AUX NUL COM1 LPT1 CONIN$ and COM with a raised 1, alone or before a dot, and what is neither UTF-8 nor half a surrogate pair as `name_of` writes it") }
-pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { todo!("what `path_of` refuses, and names that are one file: upper and lower case as the disk has them. A folder can be set to tell them apart, but a new one is not") }
-pub fn word(b: &[u8]) -> &OsStr { todo!("OsStr::from_encoded_bytes_unchecked is right for what the promise allows; look at all callers") }
-pub fn short(name: &OsStr) -> &OsStr { todo!("cut between two characters; 255 UTF-16 units are the most") }
-pub fn quote(s: &str) -> String { todo!("PowerShell: '...' with '' for each '. For cmd.exe \"...\"; choose one form that both take, if there is one") }
-
-// new files
-pub fn new_file(p: &Path) -> io::Result<File> { todo!("create_new, read and write; sharing as std does it, so that it can be renamed and deleted while it is open") }
-pub fn new_dir(p: &Path) -> io::Result<()> { fs::create_dir(p) }
-pub fn nameless(dir: &Path) -> io::Result<File> { Err(io::ErrorKind::Unsupported.into()) }
-pub fn can_give_name() -> bool { false }
-pub fn give_name(f: &File, to: &Path) -> io::Result<()> { unreachable!("no nameless files") }
-pub fn scratch(dir: &Path) -> io::Result<File> { todo!("FILE_FLAG_DELETE_ON_CLOSE and FILE_ATTRIBUTE_TEMPORARY") }
-pub fn place(from: &Path, to: &Path) -> io::Result<()> { todo!("MoveFileExW without MOVEFILE_REPLACE_EXISTING and without MOVEFILE_COPY_ALLOWED; ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS are AlreadyExists") }
-pub fn replace(from: &Path, to: &Path) -> io::Result<()> { todo!("fs::rename does this with POSIX semantics where the disk has them; else somebody who has `to` open stops it: a clear error") }
-pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { todo!("`named` is always true, and `f` is still open, and so is the old archive, with our lock on it") }
-pub fn unfinished(p: Option<&Path>) { todo!("remember it, and let SetConsoleCtrlHandler delete it") }
-pub fn sync_dir(dir: &Path) {}
-
-// files that are there
-pub fn open_itself(p: &Path) -> io::Result<File> { todo!("FILE_FLAG_OPEN_REPARSE_POINT, and an error if it is a link or a junction; not every reparse point is one (OneDrive)") }
-pub fn open_to_write(p: &Path) -> io::Result<File> { todo!("the same, to write") }
-pub fn open_dir(p: &Path) -> io::Result<File> { todo!("FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES, all sharing") }
-/// TODO: like std::os::unix::fs::FileExt: `seek_read` and `seek_write` in a loop, with every number of bytes; `read_exact_at` ends with UnexpectedEof, and Interrupted is tried again.
-pub trait At { fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize>; fn read_exact_at(&self, b: &mut [u8], at: u64) -> io::Result<()>; fn write_all_at(&self, b: &[u8], at: u64) -> io::Result<()>; }
-impl At for File {
-    fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize> { todo!("seek_read; at the end of the file 0, not an error") }
-    fn read_exact_at(&self, b: &mut [u8], at: u64) -> io::Result<()> { todo!() }
-    fn write_all_at(&self, b: &[u8], at: u64) -> io::Result<()> { todo!() }
+fn h(f: &File) -> HANDLE { f.as_raw_handle() as HANDLE }
+fn done(r: i32) -> io::Result<()> { if r != 0 { Ok(()) } else { Err(io::Error::last_os_error()) } }
+fn code(e: &io::Error) -> u32 { e.raw_os_error().unwrap_or(0) as u32 }
+/// What the system tells of an open file, as the structure that belongs to `class`.
+fn info<T>(f: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> { unsafe { let mut t: T = zeroed(); done(GetFileInformationByHandleEx(h(f), class, (&mut t as *mut T).cast(), size_of::<T>() as u32))?; Ok(t) } }
+fn tell<T>(f: &File, class: FILE_INFO_BY_HANDLE_CLASS, t: &T) -> io::Result<()> { done(unsafe { SetFileInformationByHandle(h(f), class, (t as *const T).cast(), size_of::<T>() as u32) }) }
+/// Opens what is there with these rights, a folder too, and lets others do what they like meanwhile. `itself`: a link and not what it leads to.
+fn open(p: &Path, access: u32, itself: bool) -> io::Result<File> { OpenOptions::new().access_mode(access).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | if itself { FILE_FLAG_OPEN_REPARSE_POINT } else { 0 }).open(p) }
+/// A path for the system itself: complete, and in the form that may be longer than 260 characters.
+fn wide(p: &Path) -> io::Result<Vec<u16>> {
+    let a = std::path::absolute(p)?; let s: Vec<u16> = a.as_os_str().encode_wide().collect(); if s.contains(&0) { return Err(ErrorKind::InvalidInput.into()) } let long = |start: &str, s: &[u16]| start.encode_utf16().chain(s.iter().copied()).chain([0]).collect();
+    Ok(match a.components().next() { Some(Component::Prefix(x)) => match x.kind() { Prefix::Disk(_) => long(r"\\?\", &s), Prefix::UNC(..) => long(r"\\?\UNC\", &s[2..]), _ => long("", &s) }, _ => long("", &s) })
 }
-pub fn bad_spot(e: &io::Error) -> bool { todo!("ERROR_CRC, ERROR_IO_DEVICE, ERROR_SECTOR_NOT_FOUND") }
-pub fn forget_cached(f: &File) {}
-pub fn id(f: &File) -> io::Result<Id> { todo!("GetFileInformationByHandle: serial number of the volume, index of the file; ReFS has 128 bits") }
-pub fn id_at(p: &Path) -> io::Result<Id> { todo!("open with no access rights at all and FILE_FLAG_BACKUP_SEMANTICS, so that also a file that is held open or a folder works") }
-pub fn id_of(m: &Metadata, p: impl FnOnce() -> PathBuf) -> io::Result<Id> { todo!("the same with FILE_FLAG_OPEN_REPARSE_POINT") }
-pub fn is(m: &Metadata, p: impl FnOnce() -> PathBuf, id: Id) -> bool { todo!("asked for every file of a folder: opening each costs more than packing it. The caller could give more than the Id, such as the time of creation: that would be a change of shared code") }
-pub fn disk_of(m: &Metadata, p: &Path) -> io::Result<u64> { todo!("the first half of id_of") }
-pub fn stamp(f: &File, m: &Metadata) -> io::Result<Stamp> { todo!("ctime: ChangeTime of GetFileInformationByHandleEx FileBasicInfo") }
-pub fn stamp_at(p: &Path, m: &Metadata) -> io::Result<Stamp> { todo!() }
-pub fn mtime(m: &Metadata) -> (i64, u32) { todo!("last_write_time: steps of 100 ns since 1601") }
-pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { todo!("before 1601 the disk cannot; what then happens is to be said, not hidden") }
-pub fn mode(m: &Metadata) -> u32 { todo!("0o644, 0o755 for a folder; & !0o222 if a file is read-only (for a folder that sign means something else)") }
-pub fn set_mode(f: &File, mode: u32) -> io::Result<()> { todo!("read-only for a file if there is no 0o200") }
-pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { todo!() }
-pub fn usual_mode() -> u32 { 0o755 }
-pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { todo!("\\ becomes / in a relative target; what of C:\\ and \\\\?\\?") }
-pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> { todo!("symlink_file or symlink_dir, by what the target is, if it is there by now; ERROR_PRIVILEGE_NOT_HELD: Ok(Some(why)). A target may lead out of the folder, as on Linux; nothing is ever written through it") }
+/// The path of an open file.
+fn path(f: &File) -> io::Result<PathBuf> {
+    let mut b = vec![0u16; 1 << 15]; let n = unsafe { GetFinalPathNameByHandleW(h(f), b.as_mut_ptr(), b.len() as u32, 0) } as usize; if n == 0 { return Err(io::Error::last_os_error()) } if n >= b.len() { return Err(ErrorKind::InvalidFilename.into()) } Ok(OsString::from_wide(&b[..n]).into())
+}
+/// What the file system of this file can do (`FILE_SUPPORTS_...`).
+fn abilities(f: &File) -> u32 { let mut n = 0; if unsafe { GetVolumeInformationByHandleW(h(f), null_mut(), 0, null_mut(), null_mut(), &mut n, null_mut(), 0) } != 0 { n } else { 0 } }
+/// Can rename and delete files that are open, at once.
+const POSIX: u32 = 0x400;
+const ACCESS_LISTS: u32 = 8;
 
+// ---- names
+pub fn name_of(p: &Path) -> Cow<'_, [u8]> { let b = p.as_os_str().as_encoded_bytes(); if memchr::memchr(b'\\', b).is_none() { b.into() } else { b.iter().map(|&c| if c == b'\\' { b'/' } else { c }).collect::<Vec<u8>>().into() } }
+/// Security is decided here: whatever would be more than the name of a file in the folder of that name is refused.
+pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> {
+    let units; let path: Cow<OsStr> = match std::str::from_utf8(name) { Ok(s) => OsStr::new(s).into(), Err(_) => { units = halves(name).ok_or("it is not text (UTF-8), and Windows has only names that are")?; OsString::from_wide(&units).into() } };
+    if name.len() > 30_000 { return Err("it is longer than a path can be on Windows".into()) }
+    for part in name.split(|&c| c == b'/') { if let Some(why) = bad(part) { return Err(why) } }
+    Ok(match path { _ if memchr::memchr(b'/', name).is_some() => Cow::Owned(PathBuf::from_iter(Path::new(&path).components())), Cow::Borrowed(p) => Cow::Borrowed(Path::new(p)), Cow::Owned(p) => Cow::Owned(p.into()) })
+}
+/// Why no file of Windows can have this name, or why it would be taken for something else.
+fn bad(part: &[u8]) -> Option<String> {
+    if matches!(part, b"" | b"." | b"..") { return Some("it leads to another folder".into()) }
+    if let Some(&c) = part.iter().find(|&&c| c < 32 || b"\\:<>\"|?*".contains(&c)) { return Some(if c < 32 { "Windows allows no control characters in a name".into() } else { format!("Windows allows no {} in a name", c as char) }) }
+    if part.ends_with(b".") || part.ends_with(b" ") { return Some("Windows drops a dot or a space at the end of a name".into()) }
+    let first = part.split(|&c| c == b'.').next().unwrap_or(b"").trim_ascii_end().to_ascii_uppercase();
+    let device = matches!(&first[..], b"CON" | b"PRN" | b"AUX" | b"NUL" | b"CONIN$" | b"CONOUT$") || (first.starts_with(b"COM") || first.starts_with(b"LPT")) && matches!(&first[3..], [b'1'..=b'9'] | b"\xc2\xb9" | b"\xc2\xb2" | b"\xc2\xb3");
+    if device { return Some(format!("{} is a device on Windows", String::from_utf8_lossy(&first))) }
+    (part.len() > 255 && String::from_utf8_lossy(part).encode_utf16().count() > 255).then(|| "it is longer than the 255 characters that Windows allows".into())
+}
+/// Text with halves of surrogate pairs, as `as_encoded_bytes` writes them. None: something else, or two halves that belong together, which it would have written as one character.
+fn halves(b: &[u8]) -> Option<Vec<u16>> {
+    let mut v: Vec<u16> = vec![]; let mut rest = b; while !rest.is_empty() {
+        let x = rest.utf8_chunks().next()?; v.extend(x.valid().encode_utf16()); rest = &rest[x.valid().len()..]; if rest.is_empty() { break }
+        let [0xed, a @ 0xa0..=0xbf, c @ 0x80..=0xbf, ..] = rest else { return None }; let u = 0xd000 | (*a as u16 & 0x3f) << 6 | *c as u16 & 0x3f; if u >= 0xdc00 && v.last().is_some_and(|l| (0xd800..0xdc00).contains(l)) { return None } v.push(u); rest = &rest[3..];
+    } Some(v)
+}
+#[link(name = "ntdll")] extern "system" { fn RtlUpcaseUnicodeChar(c: u16) -> u16; }
+/// A name in which letters that NTFS takes for the same are the same. By the table of the system: small and capital letters, one by one.
+fn fold(name: &[u8], to: &mut Vec<u8>) {
+    to.clear(); if name.is_ascii() { to.extend(name.iter().map(u8::to_ascii_uppercase)); return }
+    for x in name.utf8_chunks() { for c in x.valid().chars() { let u = u16::try_from(c as u32).ok().and_then(|c| char::from_u32(unsafe { RtlUpcaseUnicodeChar(c) } as u32)).unwrap_or(c); to.extend_from_slice(u.encode_utf8(&mut [0; 4]).as_bytes()) } to.extend_from_slice(x.invalid()) }
+}
+pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> {
+    let apart = open(dest, 0, false).and_then(|f| info::<FILE_CASE_SENSITIVE_INFO>(&f, FileCaseSensitiveInfo)).is_ok_and(|x| x.Flags & 1 != 0); // a folder can be set to tell `File` and `file` apart
+    let mut v = vec![]; let mut key = vec![]; let mut there: HashMap<u128, (&'a [u8], bool)> = HashMap::new(); // by the sum of the folded name: who has it, and whether it is a folder
+    'names: for (i, name, dir) in names {
+        if let Err(why) = path_of(name) { v.push((i, why)); continue } if apart { key.clear(); key.extend_from_slice(name) } else { fold(name, &mut key) }
+        let ends: Vec<(usize, usize)> = memchr::memchr_iter(b'/', name).zip(memchr::memchr_iter(b'/', &key)).chain([(name.len(), key.len())]).collect(); let sum = |k: usize| xxhash_rust::xxh3::xxh3_128(&key[..k]);
+        for &(n, k) in &ends { let folder = dir || n < name.len(); if let Some(&(first, is)) = there.get(&sum(k)) { if !(folder && is) { v.push((i, format!("on this disk {} is the same name as {}, which comes first in the archive", String::from_utf8_lossy(&name[..n]), String::from_utf8_lossy(first)))); continue 'names } } }
+        for &(n, k) in &ends { there.entry(sum(k)).or_insert((&name[..n], dir || n < name.len())); }
+    } v
+}
+// SAFETY: the callers give what `as_encoded_bytes` gave, cut beside ASCII, or with ASCII added
+pub fn word(b: &[u8]) -> &OsStr { unsafe { OsStr::from_encoded_bytes_unchecked(b) } }
+/// 200 bytes are never more than 200 units.
+pub fn short(name: &OsStr) -> &OsStr { let b = name.as_encoded_bytes(); let mut n = b.len().min(200); while n < b.len() && b[n] & 0xc0 == 0x80 { n -= 1 } word(&b[..n]) }
+/// `"..."` is one word for cmd.exe, for PowerShell and for the shell of Git; only what is no plain name needs the form of PowerShell.
+pub fn quote(s: &str) -> String {
+    if !s.is_empty() && !s.starts_with('-') && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+:=".contains(&c)) { return s.into() }
+    if s.contains(['"', '$', '`']) { format!("'{}'", s.replace('\'', "''")) } else { format!("\"{s}{}\"", if s.ends_with('\\') { "\\" } else { "" }) }
+}
+pub fn between(c: u8) -> bool { c == b'/' || c == b'\\' }
+/// `*`: any letters, `?`: one. The folders are read one after the other; no name has these signs, and `\\?\` in front of a path is none.
+pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> {
+    let odd = |c: &OsStr| c.as_encoded_bytes().iter().any(|c| matches!(c, b'*' | b'?')); if !p.components().any(|c| matches!(c, Component::Normal(c) if odd(c))) { return Some(vec![p.into()]) }
+    let mut v = vec![PathBuf::new()];
+    for c in p.components() { match c {
+        Component::Normal(c) if odd(c) => {
+            let like: Vec<u16> = folded(c); v = v.iter().flat_map(|d| { let mut names: Vec<OsString> = fs::read_dir(if d.as_os_str().is_empty() { Path::new(".") } else { d }).into_iter().flatten().flatten().map(|e| e.file_name()).filter(|n| fits(&like, &folded(n))).collect(); names.sort(); names.into_iter().map(|n| d.join(n)).collect::<Vec<_>>() }).collect();
+        }
+        c => { for d in &mut v { d.push(c) } }
+    } } v.retain(|p| fs::symlink_metadata(p).is_ok()); (!v.is_empty()).then_some(v)
+}
+fn folded(n: &OsStr) -> Vec<u16> { n.encode_wide().map(|c| unsafe { RtlUpcaseUnicodeChar(c) }).collect() }
+fn fits(like: &[u16], n: &[u16]) -> bool {
+    let (mut i, mut k, mut star) = (0, 0, None);
+    while k < n.len() { if i < like.len() && like[i] == b'*' as u16 { star = Some((i, k)); i += 1 } else if i < like.len() && (like[i] == b'?' as u16 || like[i] == n[k]) { i += 1; k += 1 } else if let Some((s, at)) = star { i = s + 1; k = at + 1; star = Some((s, at + 1)) } else { return false } }
+    like[i..].iter().all(|&c| c == b'*' as u16)
+}
+/// These work in cmd.exe and in PowerShell, but for the second one.
+pub fn to_make_dir(p: &str) -> String { format!("mkdir {p}") }
+pub fn to_touch(p: &str) -> String { format!("powershell (Get-Item {}).LastWriteTime=Get-Date", if p.starts_with('"') { format!("'{}'", p.trim_matches('"').replace('\'', "''")) } else { p.into() }) }
+pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("move {from} {to}   and then: {then}") }
+
+// ---- new files
+pub fn new_file(p: &Path) -> io::Result<File> { OpenOptions::new().read(true).write(true).create_new(true).open(p) }
+pub fn new_dir(p: &Path) -> io::Result<()> { fs::create_dir(p) }
+pub fn nameless(_: &Path) -> io::Result<File> { Err(ErrorKind::Unsupported.into()) }
+pub fn can_give_name() -> bool { false }
+pub fn give_name(_: &File, _: &Path) -> io::Result<()> { Err(ErrorKind::Unsupported.into()) }
+pub fn scratch(dir: &Path) -> io::Result<File> {
+    let mut n = 0; loop { let t = dir.join(format!(".glass-stdin-{}-{n}", std::process::id())); match OpenOptions::new().read(true).write(true).create_new(true).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).attributes(FILE_ATTRIBUTE_TEMPORARY).open(&t) { Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1, r => return r } }
+}
+/// Virus scanners and the search of Windows open new files for a moment, and nothing in a folder may be open when it is renamed: so what is refused for that reason is tried again for two seconds.
+fn patiently(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let mut wait = 5; loop { match f() { Err(e) if matches!(code(&e), ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) && wait < 1000 => { std::thread::sleep(Duration::from_millis(wait)); wait *= 2 } r => return r } }
+}
+pub fn place(from: &Path, to: &Path) -> io::Result<()> { stays(from)?; let (a, b) = (wide(from)?, wide(to)?); patiently(|| done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) }).map_err(|e| if code(&e) == ERROR_ACCESS_DENIED && fs::symlink_metadata(to).is_ok() { ErrorKind::AlreadyExists.into() } else { e })) }
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    stays(from)?; let (a, b) = (wide(from)?, wide(to)?); let name = size_of::<u16>() * (b.len() - 1);
+    // a FILE_RENAME_INFO with room for the name; readers of the old file keep it, and it may be read-only
+    let mut x = vec![0u64; (size_of::<FILE_RENAME_INFO>() + name).div_ceil(8) + 1]; let p = x.as_mut_ptr().cast::<FILE_RENAME_INFO>(); unsafe { (*p).Anonymous.Flags = 1 | 2 | 0x40 /* replace, POSIX semantics, also what is read-only */; (*p).FileNameLength = name as u32; std::ptr::copy_nonoverlapping(b.as_ptr(), (&raw mut (*p).FileName).cast::<u16>(), b.len()) }
+    patiently(|| { let f = open(from, DELETE | SYNCHRONIZE, true)?; match done(unsafe { SetFileInformationByHandle(h(&f), FileRenameInfoEx, p.cast(), (x.len() * 8) as u32) }) {
+        Err(e) if matches!(code(&e), ERROR_INVALID_PARAMETER | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_CALL_NOT_IMPLEMENTED) => { drop(f); done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }) } r => r } })
+}
+pub fn take_place(_: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { replace(t, dest)?; let _ = fs::remove_file(stream(dest)); Ok(()) }
+/// The file that is not complete, and a handle of it that deletes it when it is closed: the system closes it, however the program ends. None: this disk cannot take that back; then only Ctrl-C deletes it.
+static UNFINISHED: Mutex<Option<(PathBuf, Option<File>)>> = Mutex::new(None);
+pub fn unfinished(p: Option<&Path>) {
+    static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| { unsafe { SetConsoleCtrlHandler(Some(ended), 1) }; });
+    let new = p.and_then(|p| { let p = std::path::absolute(p).ok()?; let able = open(&p, 0, true).is_ok_and(|f| abilities(&f) & POSIX != 0);
+        let f = if able { OpenOptions::new().access_mode(DELETE).custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).open(&p).ok() } else { None }; Some((p, f)) });
+    *UNFINISHED.lock().unwrap() = new;
+}
+unsafe extern "system" fn ended(_: u32) -> i32 { if let Ok(mut u) = UNFINISHED.try_lock() { if let Some((p, None)) = u.take() { let _ = fs::remove_file(p); } } 0 }
+/// Before it gets its last name: it is not deleted any more. If that cannot be done nothing is renamed, so that nothing takes the place of an archive and then goes away.
+fn stays(p: &Path) -> io::Result<()> {
+    let mut u = UNFINISHED.lock().unwrap(); if !u.as_ref().is_some_and(|u| std::path::absolute(p).is_ok_and(|p| p == u.0)) { return Ok(()) }
+    if let Some((_, Some(f))) = &*u { tell(f, FileDispositionInfoEx, &FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DO_NOT_DELETE | FILE_DISPOSITION_FLAG_ON_CLOSE })?; } *u = None; drop(u); fs::symlink_metadata(p).map(|_| ())
+}
+pub fn sync_dir(dir: &Path) { if let Ok(d) = open(dir, GENERIC_WRITE, false) { let _ = d.sync_all(); } }
+
+// ---- files that are there
+
+/// Is it a link, a junction, or something else that leads to another place? Files that are only in the cloud, or packed by the system, are none, though they are made the same way. Gives the kind.
+fn leads(f: &File) -> Option<u32> { let t: FILE_ATTRIBUTE_TAG_INFO = info(f, FileAttributeTagInfo).ok()?; (t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && t.ReparseTag & 0x2000_0000 != 0).then_some(t.ReparseTag) }
+const JUNCTION: u32 = 0xa000_0003;
+fn itself(p: &Path, o: &mut OpenOptions) -> io::Result<File> {
+    let f = o.clone().custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p)?; if leads(&f).is_some() { return Err(io::Error::other("it is a link")) }
+    if !info::<FILE_ATTRIBUTE_TAG_INFO>(&f, FileAttributeTagInfo).is_ok_and(|t| t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0) { return Ok(f) }
+    let g = o.open(p)?; if id(&f)? == id(&g)? { Ok(g) } else { Err(io::Error::other("it is a link")) } // read as every program does, so that its content is fetched
+}
+pub fn open_itself(p: &Path) -> io::Result<File> { itself(p, OpenOptions::new().read(true)) }
+pub fn open_to_write(p: &Path) -> io::Result<File> { itself(p, OpenOptions::new().write(true)) }
+pub fn open_dir(p: &Path) -> io::Result<File> { open(p, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, false) }
+/// As `std::os::unix::fs::FileExt`. Every call has its own place, so threads do not disturb each other; but where the file stands for `Read` and `Write` is moved.
+pub trait At { fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize>; fn read_exact_at(&self, b: &mut [u8], at: u64) -> io::Result<()>; fn write_all_at(&self, b: &[u8], at: u64) -> io::Result<()>; }
+/// The number of bytes for one call has 32 bits.
+const MOST: usize = 1 << 30;
+impl At for File {
+    fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize> { let n = b.len().min(MOST); self.seek_read(&mut b[..n], at) }
+    fn read_exact_at(&self, mut b: &mut [u8], mut at: u64) -> io::Result<()> { while !b.is_empty() { match self.read_at(b, at) { Ok(0) => return Err(ErrorKind::UnexpectedEof.into()), Ok(n) => { b = &mut b[n..]; at += n as u64 } Err(e) if e.kind() == ErrorKind::Interrupted => {} Err(e) => return Err(e) } } Ok(()) }
+    fn write_all_at(&self, mut b: &[u8], mut at: u64) -> io::Result<()> { while !b.is_empty() { match self.seek_write(&b[..b.len().min(MOST)], at) { Ok(0) => return Err(ErrorKind::WriteZero.into()), Ok(n) => { b = &b[n..]; at += n as u64 } Err(e) if e.kind() == ErrorKind::Interrupted => {} Err(e) => return Err(e) } } Ok(()) }
+}
+pub fn bad_spot(e: &io::Error) -> bool { matches!(code(e), ERROR_CRC | ERROR_IO_DEVICE | ERROR_SECTOR_NOT_FOUND | ERROR_READ_FAULT | ERROR_SEEK) }
+/// The system forgets what it holds of a file when somebody opens it to read past that.
+pub fn forget_cached(f: &File) { let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g != INVALID_HANDLE_VALUE { unsafe { CloseHandle(g) }; } }
+
+/// When each file was made of which `id`, `id_at` or `id_of` was asked: see `is`.
+static MADE: Mutex<Option<HashMap<Id, u64>>> = Mutex::new(None);
+fn known(f: &File) -> io::Result<Id> { let id = id_only(f)?; if let Ok(m) = info::<FILE_BASIC_INFO>(f, FileBasicInfo) { let mut k = MADE.lock().unwrap(); let k = k.get_or_insert_default(); if k.len() > 1000 { k.clear() } k.insert(id, m.CreationTime as u64); } Ok(id) }
+fn id_only(f: &File) -> io::Result<Id> {
+    // the number has 128 bits; on NTFS the upper half is empty
+    if let Ok(x) = info::<FILE_ID_INFO>(f, FileIdInfo) { let b = x.FileId.Identifier; let n = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap()); return Ok((x.VolumeSerialNumber, if n(&b[8..]) == 0 { n(&b[..8]) } else { xxhash_rust::xxh3::xxh3_64(&b) })) }
+    unsafe { let mut x: BY_HANDLE_FILE_INFORMATION = zeroed(); done(GetFileInformationByHandle(h(f), &mut x))?; Ok((x.dwVolumeSerialNumber as u64, (x.nFileIndexHigh as u64) << 32 | x.nFileIndexLow as u64)) }
+}
+pub fn id(f: &File) -> io::Result<Id> { known(f) }
+pub fn id_at(p: &Path) -> io::Result<Id> { known(&open(p, 0, false)?) }
+pub fn id_of(_: &Metadata, p: impl FnOnce() -> PathBuf) -> io::Result<Id> { known(&open(&p(), 0, true)?) }
+/// Opened is only what was made at the same moment: that stands in the folder, and is the same under every name of a file.
+pub fn is(m: &Metadata, p: impl FnOnce() -> PathBuf, id: Id) -> bool { if MADE.lock().unwrap().as_ref().and_then(|k| k.get(&id)).is_some_and(|&t| t != m.creation_time()) { return false } open(&p(), 0, true).and_then(|f| id_only(&f)).is_ok_and(|x| x == id) }
+pub fn disk_of(_: &Metadata, p: &Path) -> io::Result<u64> { Ok(id_only(&open(p, 0, true)?)?.0) }
+/// What stands in the folder may be old: a file with two names, or one that is being written to, is told right only by itself. Without that `add` could take a log that has grown for unchanged.
+pub fn metadata(e: &DirEntry) -> io::Result<Metadata> { let m = e.metadata()?; if m.is_file() { fs::symlink_metadata(e.path()) } else { Ok(m) } }
+pub fn regular(f: &File) -> io::Result<Option<Metadata>> { match unsafe { SetLastError(0); GetFileType(h(f)) } { FILE_TYPE_DISK => f.metadata().map(Some), 0 => { let e = io::Error::last_os_error(); if code(&e) == 0 { Ok(None) } else { Err(e) } } _ => Ok(None) } }
+
+/// Seconds from 1601, where Windows begins to count, to 1970, and steps in a second.
+const BEGIN: i64 = 11_644_473_600; const STEPS: i64 = 10_000_000;
+fn since(t: i64) -> (i64, u32) { (t.div_euclid(STEPS) - BEGIN, t.rem_euclid(STEPS) as u32 * 100) }
+/// The nearest time that Windows can hold. 0 would mean: leave it as it is.
+fn steps((s, nanos): (i64, u32)) -> i64 { ((s as i128 + BEGIN as i128) * STEPS as i128 + (nanos.min(999_999_999) / 100) as i128).clamp(1, i64::MAX as i128) as i64 }
+pub fn stamp(f: &File, _: &Metadata) -> io::Result<Stamp> {
+    let (b, s): (FILE_BASIC_INFO, FILE_STANDARD_INFO) = (info(f, FileBasicInfo)?, info(f, FileStandardInfo)?); let t = |t| { let (s, n) = since(t); (s, n as i64) };
+    Ok(Stamp { id: id_only(f)?, size: s.EndOfFile as u64, mtime: t(b.LastWriteTime), ctime: t(b.ChangeTime), links: s.NumberOfLinks as u64 })
+}
+pub fn stamp_at(p: &Path, m: &Metadata) -> io::Result<Stamp> { stamp(&open(p, 0, true)?, m) }
+pub fn mtime(m: &Metadata) -> (i64, u32) { since(m.last_write_time() as i64) }
+pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> {
+    let set = |t: i64| { let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }; done(unsafe { SetFileTime(h(f), null(), null(), &t) }) }; let t = steps(t);
+    match set(t) { Err(e) if code(&e) == ERROR_INVALID_PARAMETER => { let _ = set(t.clamp(steps((315_619_200, 0)), steps((4_354_732_800, 0)))); Ok(()) } r => r } // FAT holds 1980 to 2107
+}
+pub fn same_time(a: (i64, u32), b: (i64, u32)) -> bool { a == b || steps(a) == steps(b) }
+fn read_only(attributes: u32) -> bool { attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_READONLY }
+pub fn mode(m: &Metadata) -> u32 { if m.is_dir() { 0o755 } else if read_only(m.file_attributes()) { 0o444 } else { 0o644 } }
+/// All that is left of permissions here is whether the owner may write to a file.
+pub fn same_mode(a: u32, b: u32, dir: bool) -> bool { dir || (a ^ b) & 0o200 == 0 }
+pub fn set_mode(f: &File, mode: u32) -> io::Result<()> {
+    let mut b: FILE_BASIC_INFO = info(f, FileBasicInfo)?; let a = b.FileAttributes; if a & FILE_ATTRIBUTE_DIRECTORY != 0 || read_only(a) == (mode & 0o200 == 0) { return Ok(()) }
+    b = FILE_BASIC_INFO { FileAttributes: match a ^ FILE_ATTRIBUTE_READONLY { 0 => FILE_ATTRIBUTE_NORMAL, a => a }, ..unsafe { zeroed() } }; tell(f, FileBasicInfo, &b) // times that are 0 stay as they are
+}
+pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { if fs::metadata(p)?.is_dir() { return Ok(()) } set_mode(&open(p, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, false)?, mode) }
+pub fn usual_mode() -> u32 { 0o755 }
+
+/// `C:/x` for `C:\x`, also where Windows writes `\\?\C:\x`; a share stays recognizable as `//server/share`.
+pub fn read_link(p: &Path) -> io::Result<Vec<u8>> {
+    let t = fs::read_link(p)?; let b = name_of(&t); if let Some(r) = b.strip_prefix(b"//?/UNC/") { return Ok([b"//", r].concat()) } let r = b.strip_prefix(b"//?/").unwrap_or(&b);
+    if r.starts_with(b"Volume{") { return Err(io::Error::other("another disk is mounted here")) } Ok(r.to_vec())
+}
+/// Why this target is not written down; None: it is fine.
+fn far(t: &[u8]) -> Option<String> {
+    if t.starts_with(b"//") || t.starts_with(b"\\\\") { return Some("the link leads to another computer, to which Windows would send your login".into()) }
+    let rest = match t { [c, b':', b'/', r @ ..] if c.is_ascii_alphabetic() => r, _ => t }; if rest.is_empty() && t.len() > 1 { return None } if t.is_empty() { return Some("the link leads nowhere".into()) }
+    rest.split(|&c| c == b'/').filter(|p| !matches!(*p, b"" | b"." | b"..")).find_map(bad).map(|why| format!("the link leads to {}: {why}", String::from_utf8_lossy(t)))
+}
+/// A link to a folder is another thing than one to a file: what it leads to decides, where it is made or where it will be; if there is nothing, it is one to a file.
+pub fn make_link(target: &[u8], at: &Path, to_be: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
+    if let Some(why) = far(target) { return Ok(Some(why)) } let name: Vec<u16> = match std::str::from_utf8(target) { Ok(s) => s.encode_utf16().collect(), Err(_) => match halves(target) { Some(v) => v, None => return Ok(Some("the link leads to a name that is not text (UTF-8)".into())) } };
+    let t = PathBuf::from(OsString::from_wide(&name.iter().map(|&c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect::<Vec<_>>())); let dir = |p: &Path| p.parent().is_some_and(|p| fs::metadata(p.join(&t)).is_ok_and(|m| m.is_dir()));
+    let r = if target.ends_with(b"/") || dir(at) || dir(to_be) { std::os::windows::fs::symlink_dir(&t, at) } else { std::os::windows::fs::symlink_file(&t, at) };
+    match r { Ok(()) => {} Err(e) => return match code(&e) { ERROR_PRIVILEGE_NOT_HELD => Ok(Some("Windows does not let you make links; the developer mode in its settings allows it, or run glass as an administrator".into())), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED => Ok(Some("this disk has no links".into())), _ => Err(e) } }
+    if let Ok(f) = open(at, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, true) { let _ = set_time(&f, time); } Ok(None)
+}
+
+// ---- whom a file belongs to, and what else it has
+
+/// Nothing is made of owners here: a new file belongs to whom Windows says, and the metadata do not tell. Folders and files that look like ours but are somebody else's hold only what that one put there.
 pub type Owner = ();
 pub type OwnerNames = ();
-pub fn mine(m: &Metadata) -> bool { todo!("it guards against folders that another user made to look like ours; without an answer, say no and see what then happens in partial.rs") }
-pub fn same_owner(a: &Metadata, b: &Metadata) -> bool { todo!() }
-pub fn born(dir: &Path) -> Option<Owner> { None }
-pub fn foreign(m: &Metadata, back: Option<Owner>, names: &mut OwnerNames) -> Option<String> { None }
-pub fn special(p: &Path, m: &Metadata) -> Option<String> { todo!("alternate streams (FindFirstStreamW) other than Zone.Identifier; hidden, system, encrypted; an access list that is not inherited") }
-pub fn limit(f: &File, from: &[Metadata]) {}
-pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> { todo!("the access list if it is not inherited; hidden and the like; other names (hard links)") }
-pub fn mark(f: &File, value: &[u8]) { todo!("an alternate stream of the file, opened through its handle") }
-pub fn marked(f: &File) -> Option<Vec<u8>> { todo!() }
+pub fn mine(_: &Metadata) -> bool { true }
+pub fn same_owner(_: &Metadata, _: &Metadata) -> bool { true }
+pub fn born(_: &Path) -> Option<Owner> { None }
+pub fn foreign(_: &Metadata, _: Option<Owner>, _: &mut OwnerNames) -> Option<String> { None }
+/// The names of the streams that a file or folder has beside its content.
+fn streams(p: &Path) -> io::Result<Vec<String>> {
+    let p = wide(p)?; let mut v = vec![]; unsafe {
+        let mut d: WIN32_FIND_STREAM_DATA = zeroed(); let f = FindFirstStreamW(p.as_ptr(), FindStreamInfoStandard, (&raw mut d).cast(), 0);
+        if f == INVALID_HANDLE_VALUE { let e = io::Error::last_os_error(); return if matches!(code(&e), ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION | ERROR_CALL_NOT_IMPLEMENTED) { Ok(v) } else { Err(e) } } // none, or a disk that has no such thing
+        loop { let n = d.cStreamName.iter().position(|&c| c == 0).unwrap_or(d.cStreamName.len()); let n = String::from_utf16_lossy(&d.cStreamName[..n]); if n != "::$DATA" { v.push(n) } if FindNextStreamW(f, (&raw mut d).cast()) == 0 { break } } FindClose(f);
+    } Ok(v)
+}
+/// The access list of an open file, as the system writes it down. None: this disk has none.
+fn access(f: &File) -> io::Result<Option<Vec<u64>>> {
+    if abilities(f) & ACCESS_LISTS == 0 { return Ok(None) } let mut n = 0; unsafe { GetKernelObjectSecurity(h(f), DACL_SECURITY_INFORMATION, null_mut(), 0, &mut n) }; let mut b = vec![0u64; (n as usize).div_ceil(8).max(1)];
+    done(unsafe { GetKernelObjectSecurity(h(f), DACL_SECURITY_INFORMATION, b.as_mut_ptr().cast(), n, &mut n) })?; Ok(Some(b))
+}
+/// Does it hold more than what comes from the folder?
+fn of_its_own(list: &[u64]) -> bool { unsafe {
+    let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if GetSecurityDescriptorControl(d, &mut control, &mut x) != 0 && control & SE_DACL_PROTECTED != 0 { return true }
+    let (mut acl, mut is, mut x) = (null_mut::<ACL>(), 0, 0); if GetSecurityDescriptorDacl(d, &mut is, &mut acl, &mut x) == 0 || is == 0 || acl.is_null() { return true }
+    (0..(*acl).AceCount as u32).any(|i| { let mut a = null_mut::<c_void>(); GetAce(acl, i, &mut a) == 0 || (*a.cast::<ACE_HEADER>()).AceFlags as u32 & INHERITED_ACE == 0 })
+} }
+pub fn special(p: &Path, m: &Metadata) -> Option<String> {
+    let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
+    match streams(p) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has more than its content ({}), which the archive cannot keep", v.iter().map(|s| s.trim_start_matches(':').trim_end_matches(":$DATA")).collect::<Vec<_>>().join(", "))), Err(e) => return Some(format!("its streams cannot be read: {e}")) }
+    match open(p, READ_CONTROL, true).and_then(|f| access(&f)) { Ok(Some(l)) if of_its_own(&l) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(_) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
+}
+pub fn special_link(p: &Path) -> Option<String> { (open(p, 0, true).ok().and_then(|f| leads(&f)) == Some(JUNCTION)).then(|| "it is a junction, and unpack would make a link of it".into()) }
+pub fn limit(_: &File, _: &[Metadata]) {}
+pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> {
+    let mut said = vec![];
+    if let (Some(mut was), Some(now)) = (access(old)?, access(f)?) { if was != now {
+        // exactly this list, not one that the folder adds to. The second and third byte say of what kind it is: a list that was inherited stays one
+        unsafe { let c = was.as_mut_ptr().cast::<u16>().add(1); if *c & SE_DACL_AUTO_INHERITED != 0 { *c |= SE_DACL_AUTO_INHERIT_REQ } }
+        let g = open(&path(f)?, WRITE_DAC | READ_CONTROL, true)?; done(unsafe { SetKernelObjectSecurity(h(&g), DACL_SECURITY_INFORMATION, was.as_ptr() as PSECURITY_DESCRIPTOR) })?;
+    } }
+    let (a, mut b): (FILE_BASIC_INFO, FILE_BASIC_INFO) = (info(old, FileBasicInfo)?, info(f, FileBasicInfo)?); let keep = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; let n = b.FileAttributes & !keep | a.FileAttributes & keep;
+    if n != b.FileAttributes { b = FILE_BASIC_INFO { FileAttributes: match n & !FILE_ATTRIBUTE_NORMAL { 0 => FILE_ATTRIBUTE_NORMAL, n => n }, ..unsafe { zeroed() } }; tell(f, FileBasicInfo, &b)? }
+    if a.FileAttributes & FILE_ATTRIBUTE_ENCRYPTED != 0 && n & FILE_ATTRIBUTE_ENCRYPTED == 0 { said.push("the archive was encrypted by Windows, and is not any more".into()) }
+    if path(old).and_then(|p| streams(&p)).is_ok_and(|v| !v.is_empty()) { said.push("the archive had streams beside its content that could not be kept".into()) }
+    if info::<FILE_STANDARD_INFO>(old, FileStandardInfo)?.NumberOfLinks > 1 { said.push("the archive has other names (hard links); under those it stays as it was".into()) } Ok(said)
+}
+/// The mark is a stream beside the content.
+fn stream(p: &Path) -> PathBuf { let mut s = p.as_os_str().to_owned(); s.push(":glass.compact"); s.into() }
+pub fn mark(f: &File, value: &[u8]) { if let Ok(p) = path(f) { let _ = fs::write(stream(&p), value); } }
+pub fn marked(f: &File) -> Option<Vec<u8>> { fs::read(stream(&path(f).ok()?)).ok().filter(|v| !v.is_empty()) }
 
-// locks
-pub fn lock(f: &File, how: Lock) -> io::Result<()> { todo!("LockFileEx with LOCKFILE_FAIL_IMMEDIATELY on one byte far behind the end; ERROR_LOCK_VIOLATION is WouldBlock") }
-pub fn unlock(f: &File) { todo!("UnlockFileEx") }
-pub fn hold_dir(p: &Path) -> io::Result<File> { todo!("a folder cannot be locked: open it without sharing; ERROR_SHARING_VIOLATION is WouldBlock") }
-pub fn hold_new_dir(p: &Path) -> io::Result<File> { todo!("it must be possible to rename it while this is open, and to open files in it") }
+// ---- locks
 
-// standard input and output
+/// A lock keeps everybody from the bytes it covers. This one covers a byte where no archive reaches.
+fn far_behind() -> OVERLAPPED { let mut o: OVERLAPPED = unsafe { zeroed() }; o.Anonymous.Anonymous.OffsetHigh = 1 << 30; o }
+pub fn lock(f: &File, how: Lock) -> io::Result<()> {
+    done(unsafe { LockFileEx(h(f), LOCKFILE_FAIL_IMMEDIATELY | match how { Lock::Shared => 0, Lock::Alone => LOCKFILE_EXCLUSIVE_LOCK }, 0, 1, 0, &mut far_behind()) }).map_err(|e| if matches!(code(&e), ERROR_LOCK_VIOLATION | ERROR_IO_PENDING) { ErrorKind::WouldBlock.into() } else { e })
+}
+pub fn unlock(f: &File) { unsafe { UnlockFileEx(h(f), 0, 1, 0, &mut far_behind()) }; }
+/// A folder cannot be locked. Who holds it has it open to make files in it, and lets nobody else open it for that; all else is allowed, also to make files in it by their paths, and to rename it.
+pub fn hold_dir(p: &Path) -> io::Result<File> {
+    let f = OpenOptions::new().access_mode(FILE_ADD_FILE | FILE_READ_ATTRIBUTES | SYNCHRONIZE).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(p).map_err(|e| if code(&e) == ERROR_SHARING_VIOLATION { ErrorKind::WouldBlock.into() } else { e })?;
+    if leads(&f).is_some() || !f.metadata()?.is_dir() { return Err(ErrorKind::NotADirectory.into()) } Ok(f)
+}
+pub fn hold_new_dir(p: &Path) -> io::Result<File> { hold_dir(p) }
+
+// ---- standard input and output
+
 /// Rust leaves a closed input alone here: `stdin_closed` can ask at any time.
 #[macro_export] macro_rules! at_start { () => {} }
-pub fn stdin_closed() -> Option<io::Error> { todo!("GetStdHandle is null or INVALID_HANDLE_VALUE") }
-pub fn stdin() -> ManuallyDrop<File> { todo!("the handle itself; the end of a pipe is ERROR_BROKEN_PIPE") }
-pub fn stdin_file() -> Option<Metadata> { todo!("GetFileType is FILE_TYPE_DISK") }
-pub fn stdout_file() -> Option<PathBuf> { todo!("GetFinalPathNameByHandleW") }
-pub fn stdout_is_pipe() -> bool { todo!("GetFileType is FILE_TYPE_PIPE") }
-pub fn columns(fd: i32) -> Option<usize> { todo!("GetConsoleScreenBufferInfo") }
-pub fn colours() -> bool { todo!("ENABLE_VIRTUAL_TERMINAL_PROCESSING could be set; there is no TERM") }
+fn standard(fd: i32) -> HANDLE { unsafe { GetStdHandle(match fd { 0 => STD_INPUT_HANDLE, 1 => STD_OUTPUT_HANDLE, _ => STD_ERROR_HANDLE }) } }
+fn standard_file(fd: i32) -> Option<ManuallyDrop<File>> { let h = standard(fd); (!h.is_null() && h != INVALID_HANDLE_VALUE).then(|| ManuallyDrop::new(unsafe { File::from_raw_handle(h as _) })) }
+pub fn stdin_closed() -> Option<io::Error> { standard_file(0).is_none().then(|| io::Error::from_raw_os_error(ERROR_INVALID_HANDLE as i32)) }
+pub fn stdin() -> ManuallyDrop<File> { ManuallyDrop::new(unsafe { File::from_raw_handle(standard(0) as _) }) }
+pub fn stdin_file() -> Option<Metadata> { { let f = standard_file(0)?; regular(&f).ok()? } }
+pub fn stdout_file() -> Option<PathBuf> { let f = standard_file(1)?; regular(&f).ok()??; path(&f).ok() }
+pub fn stdout_is_pipe() -> bool { unsafe { GetFileType(standard(1)) == FILE_TYPE_PIPE } }
+pub fn columns(fd: i32) -> Option<usize> { unsafe { let mut b: CONSOLE_SCREEN_BUFFER_INFO = zeroed(); if GetConsoleScreenBufferInfo(standard(fd), &mut b) == 0 { return None } usize::try_from(b.srWindow.Right as i32 - b.srWindow.Left as i32 + 1).ok().filter(|&n| n > 0) } }
+/// A console that does not know the signs, as the old one can be set to.
+static OLD: AtomicBool = AtomicBool::new(false);
+pub fn colours() -> bool { !OLD.load(Relaxed) && std::env::var_os("TERM").is_none_or(|t| t != "dumb") }
 pub fn pipe_errors_here() {}
+/// Exits as programs elsewhere do that a pipe without a reader ends.
+pub fn nobody_reads() { std::process::exit(141) }
+/// Rust writes to a console as text, and refuses all of it if there is something else: that is shown as U+FFFD. A character may come in two parts: the first one waits here for the second.
+pub fn for_terminal(b: &[u8]) -> Cow<'_, [u8]> {
+    static PART: Mutex<Vec<u8>> = Mutex::new(vec![]); let mut part = PART.lock().unwrap(); if part.is_empty() && std::str::from_utf8(b).is_ok() { return b.into() }
+    let all = [&part[..], b].concat(); part.clear(); let mut o = Vec::with_capacity(all.len() + 8); let mut rest = &all[..];
+    loop { match std::str::from_utf8(rest) { Ok(_) => { o.extend_from_slice(rest); break } Err(e) => { o.extend_from_slice(&rest[..e.valid_up_to()]); rest = &rest[e.valid_up_to()..]; match e.error_len() { None => { part.extend_from_slice(rest); break } Some(n) => { o.extend_from_slice("\u{fffd}".as_bytes()); rest = &rest[n..] } } } } } o.into()
+}
 
-// the program
-pub fn run(f: fn() -> ExitCode) -> ExitCode { todo!("in a thread with a stack of 8 MB") }
-pub fn begin() { todo!("nothing for pipes: writing gives an error, ERROR_NO_DATA or ERROR_BROKEN_PIPE, which must end the program quietly, in one place. Console to UTF-8, and back at the end?") }
-pub fn give_back_from(bytes: usize) {}
-pub fn memory() -> Option<usize> { todo!("GlobalMemoryStatusEx") }
-pub fn peak() -> String { todo!("K32GetProcessMemoryInfo PeakWorkingSetSize") }
-pub fn config_dir() -> Option<PathBuf> { todo!("XDG_CONFIG_HOME, else %APPDATA%; what the help says about ~/.config is then wrong") }
+// ---- the program
+pub fn run(f: fn() -> ExitCode) -> ExitCode { match std::thread::Builder::new().stack_size(8 << 20).spawn(f) { Ok(t) => t.join().unwrap_or(ExitCode::from(101)), Err(_) => f() } }
+pub fn begin() { for fd in [1, 2] { let mut m = 0; unsafe { if GetConsoleMode(standard(fd), &mut m) != 0 && m & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0 && SetConsoleMode(standard(fd), m | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT) == 0 { OLD.store(true, Relaxed) } } } }
+pub fn give_back_from(_: usize) {} // Windows gives back what is freed in pieces of half a megabyte and more
+pub fn memory() -> Option<usize> { unsafe { let mut m: MEMORYSTATUSEX = zeroed(); m.dwLength = size_of::<MEMORYSTATUSEX>() as u32; (GlobalMemoryStatusEx(&mut m) != 0).then_some(m.ullTotalPhys as usize) } }
+pub fn peak() -> String { unsafe { let mut m: PROCESS_MEMORY_COUNTERS = zeroed(); if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) == 0 { return String::new() } format!("{} kB", m.PeakWorkingSetSize >> 10) } }
+pub fn config_dir() -> Option<PathBuf> { let dir = |n: &str| std::env::var_os(n).map(PathBuf::from).filter(|p| p.is_absolute()); dir("XDG_CONFIG_HOME").or_else(|| dir("APPDATA")) }
 
-// memory
-pub unsafe fn map(n: usize, align: usize) -> *mut u8 { todo!("VirtualAlloc MEM_RESERVE | MEM_COMMIT: committed memory counts against the page file, touched or not") }
-pub unsafe fn unmap(p: *mut u8, n: usize) { todo!("VirtualFree with size 0 and MEM_RELEASE") }
-pub unsafe fn large_pages(p: *mut u8, n: usize) {}
-pub unsafe fn small_pages(p: *mut u8, n: usize) {}
+// ---- memory
+pub unsafe fn map(n: usize, _: usize) -> *mut u8 { VirtualAlloc(null(), n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).cast() }
+pub unsafe fn unmap(p: *mut u8, _: usize) { VirtualFree(p.cast(), 0, MEM_RELEASE); }
+pub unsafe fn large_pages(_: *mut u8, _: usize) {}
+pub unsafe fn small_pages(_: *mut u8, _: usize) {}
