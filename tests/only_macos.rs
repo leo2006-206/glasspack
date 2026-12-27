@@ -199,7 +199,7 @@ fn names_on(kind: &str, t: &Dir) {
         for (n, c) in names.iter().zip(&text_of) {
             let said = e.contains(&format!("not unpacked: {}: ", n.replace('\n', "\\n"))) || e.contains(&format!("not unpacked: {n}: ")); let is = fs::read_to_string(t.at(o).join(n)).ok(); if said { left += 1; assert_ne!(is.as_ref(), Some(c), "{kind} {n:?}") } else { assert_eq!(is.as_ref(), Some(c), "{kind} {n:?}: {e}") }
         }
-        assert_eq!(r.status.code(), Some((left > 0) as i32), "{kind} {e}"); assert_eq!(sys::files(&t.at(o)).iter().filter(|f| !f.contains("._")).count(), names.len() - left + there as usize, "{kind} {e}"); eprintln!("{kind}: {left} left out: {e}"); assert_eq!(t.get(&format!("{o}/good")), format!("{}\n", names.len() - 1));
+        assert_eq!(r.status.code(), Some((left > 0) as i32), "{kind} {e}"); let files: Vec<String> = sys::files(&t.at(o)).into_iter().filter(|f| !f.contains("._")).collect(); assert_eq!(files.len(), names.len() - left + there as usize, "{kind} {files:?} {e}"); eprintln!("{kind}: {left} left out: {e}"); assert_eq!(t.get(&format!("{o}/good")), format!("{}\n", names.len() - 1));
     } assert!(!t.names("disk").iter().any(|n| n.starts_with(".glass")), "{:?}", t.names("disk")); drop(d);
 }
 #[test] fn n3_names_on_exfat() { names_on("ExFAT", &Dir::new("names-exfat")) }
@@ -214,3 +214,16 @@ fn an_archive_in_its_own_folder(kind: &str, t: &Dir) {
 }
 #[test] fn n7_own_archive_on_exfat() { an_archive_in_its_own_folder("ExFAT", &Dir::new("own-exfat")) }
 #[test] fn n7_own_archive_on_fat() { an_archive_in_its_own_folder("MS-DOS FAT32", &Dir::new("own-fat")) }
+/// 1. and 7. ExFAT keeps `é` as one letter if it came so, as from Windows, and lists it as two; to delete it by the listed name fails there, and on FAT to rename it. Nothing may be left of what glasspack makes, `--delete-originals` deletes, and an archive with such a name is replaced and not doubled.
+fn accents_on(kind: &str, t: &Dir) {
+    let d = Disk::new(t, kind, "40m"); let own = |at: &str| -> Vec<String> { t.names(at).into_iter().filter(|n| !n.starts_with("._") && n != ".fseventsd" && n != ".Trashes" && n != ".Spotlight-V100").collect() }; let (one, two) = ("\u{e9}", "e\u{301}");
+    for (n, c) in [("\u{e9}t\u{e9}", "1\n"), ("\u{c4}/\u{e9}", "2\n"), ("\u{c4}/\u{ac00}/\u{f1}", "3\n"), ("plain", "4\n")] { t.put(&format!("disk/d/{n}"), c) }
+    // the archive: replaced, added to and compacted under either form of its name
+    for (n, a) in [(0, format!("disk/a{one}.glass")), (1, format!("disk/a{two}.glass")), (2, format!("disk/a{one}.glass"))] { let mut c = vec!["pack", "disk/d", "-o", &a]; if n > 0 { c.push("--force") } t.ok(&c); t.ok(&["verify", &a, "disk/d"]); t.put("more", "5\n"); t.ok(&["add", &a, "more"]); t.ok(&["rm", &a, "more"]); t.ok(&["compact", &a]); t.ok(&["verify", &a, "disk/d"]); assert_eq!(own("disk").iter().filter(|n| *n != "d").count(), 1, "{kind} {n} {:?}", own("disk")) }
+    // the originals
+    let r = t.run(&["pack", "disk/d", "-o", "disk/x.glass", "--delete-originals"]); let e = text(&r.stderr); eprintln!("{kind}: {:?} {e}", r.status.code()); assert!(!e.contains("No such file"), "{kind} {e}"); assert_eq!(r.status.code(), Some(0), "{kind} {e}"); assert!(!t.at("disk/d").exists(), "{kind} {:?}", own("disk/d")); t.ok(&["unpack", "disk/x.glass", "-o", "disk/d"]); t.ok(&["verify", "disk/x.glass", "disk/d"]);
+    // a disk that gets full
+    t.put("full/\u{c4}/\u{e9}", "1\n"); t.put("full/\u{e9}", "1\n"); t.put("full/\u{e9}z", vec![b'z'; 60_000_000]); t.ok(&["pack", "full"]); let was = own("disk"); for o in ["disk/new", "disk/there"] { if o == "disk/there" { t.put("disk/there/mine", "mine\n") } let r = t.run(&["unpack", "full.glass", "-o", o]); let e = text(&r.stderr); assert!(!r.status.success(), "{kind}"); eprintln!("{kind}: {e}"); if o == "disk/there" { assert_eq!(own(o), ["mine"], "{kind} {e}"); fs::remove_dir_all(t.at(o)).unwrap() } assert_eq!(own("disk"), was, "{kind} {e}") } drop(d);
+}
+#[test] fn n7_accents_on_exfat() { accents_on("ExFAT", &Dir::new("accents-exfat")) }
+#[test] fn n7_accents_on_fat() { accents_on("MS-DOS FAT32", &Dir::new("accents-fat")) }
