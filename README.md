@@ -114,7 +114,25 @@ The default against zstd at the same level (9). *Single sources* shows how much 
 
 **Logs and tables gain most.** Source code and plain text gain nothing by default; use `--small` for them, or stay with zstd.
 
-<sub>Measured on 2026-12-27 on a laptop with an Intel i9-13900HX under Linux, with files in the memory cache. The first speed columns use all cores; zip has only one. Median of 7 runs; 3 for the slow programs, and 1 for them on a single core. Large files were cut to their first 10 MB. Many of these files also served to develop glasspack, so your own may gain less. Where they come from: [docs/SOURCES.md](docs/SOURCES.md).</sub>
+### Search and query
+
+Time in milliseconds, so lower is better. The tool is [ripgrep](https://github.com/BurntSushi/ripgrep) for the searches and [DuckDB](https://duckdb.org/) for the tables. Decompression is included.
+
+| Task | **glass**, in the archive | `glass cat` \| tool | `zstd -dc` \| tool | Tool on plain files |
+|---|---|---|---|---|
+| Logs, 92 MB: count 28,311 lines | **17** | 50 | 42 | 10 |
+| Logs, 92 MB: find 13 lines | **17** | 51 | 41 | 9 |
+| Logs, 92 MB: a regular expression | **37** | 65 | 50 | 19 |
+| JSON Lines, 26 MB: rows with two conditions | **19** | 227 | 227 | 210 |
+| JSON Lines, 26 MB: count by a field | **17** | 222 | 223 | 208 |
+| CSV with 130 columns, 9 MB: rows with two conditions | **44** | 219 | 212 | 202 |
+| CSV, 98 MB: average for each day | **105** | 290 | 284 | 112 |
+| CSV, 98 MB: rows with a condition | **94** | 313 | 306 | 111 |
+| *Disk space for these logs* | *2.2 MB* | *2.2 MB* | *5.4 MB* | *92 MB* |
+
+**Searching the archive is faster than decompressing it for another tool, but ripgrep on plain files is about twice as fast.** glass also beats DuckDB here, mostly because these files are small: DuckDB needs time to start and to find out the columns. Told how to read the JSON, it counts in 73 ms instead of 208. For joins, SQL and much larger tables, use DuckDB. On a single core glass loses more: the regular expression takes 100 ms, and `zstd -dc | rg` 61.
+
+<sub>Measured on 2026-12-27 on a laptop with an Intel i9-13900HX under Linux, with files in the memory cache. The first speed columns use all cores; zip has only one. Median of 7 runs; 3 for the slow programs, and 1 for them on a single core. Large files were cut to their first 10 MB. Search and query: ripgrep 15.0, DuckDB 2.0.1, zstd -9, median of 9 runs; the 98 MB table is a public one of 10 MB, ten times with changed values. Many of these files also served to develop glasspack, so your own may gain less. Where they come from: [docs/SOURCES.md](docs/SOURCES.md).</sub>
 
 ## Good to know
 
