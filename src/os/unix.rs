@@ -15,6 +15,7 @@ pub(super) fn c(p: &Path) -> io::Result<CString> { Ok(CString::new(p.as_os_str()
 pub fn quote(s: &str) -> String { if s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+,:@%=".contains(&c)) && !s.is_empty() && !s.starts_with('-') { s.into() } else { format!("'{}'", s.replace('\'', "'\\''")) } }
 #[inline] pub fn between(c: u8) -> bool { c == b'/' }
 pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { Some(vec![p.into()]) }
+pub fn typed_here(help: &str) -> Cow<'_, str> { help.into() }
 pub fn to_make_dir(p: &str) -> String { format!("mkdir -p {p}") }
 pub fn to_touch(p: &str) -> String { format!("touch {p}") }
 pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("mv {from} {to} && {then}") }

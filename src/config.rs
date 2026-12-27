@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, OnceLock}};
 pub struct Config { pub threads: Option<usize>, pub memory: Option<usize>, pub backend: Option<String>, /** Names that this version does not know: a later one may. */ pub unknown: Vec<String>, commands: BTreeMap<String, Arc<Cmd>> }
 
 pub fn path() -> Option<PathBuf> {
-    Some(crate::os::config_dir()?.join("glasspack/config.toml"))
+    Some(crate::os::config_dir()?.join("glasspack").join("config.toml"))
 }
 fn shown() -> String { path().map_or("~/.config/glasspack/config.toml".into(), |p| p.display().to_string()) }
 

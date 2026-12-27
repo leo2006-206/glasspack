@@ -37,6 +37,8 @@ pub fn quote(s: &str) -> String { sys::quote(s) }
 /// The files that a path with `*` or `?` stands for, sorted, where the shell leaves that to the program and no file can have such a name: else, and if it has none, the path itself.
 /// None: no file fits.
 pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { sys::stands_for(p) }
+/// Help or advice with commands written for the shells of Unix, as they are typed here. Unix: as it is.
+pub fn typed_here(help: &str) -> Cow<'_, str> { sys::typed_here(help) }
 /// Commands for the usual shells of the system, in messages: makes a folder and those around it; gives a file the present time; renames something, and then does another thing.
 pub fn to_make_dir(p: &str) -> String { sys::to_make_dir(p) }
 pub fn to_touch(p: &str) -> String { sys::to_touch(p) }

@@ -96,6 +96,17 @@ fn fits(like: &[u16], n: &[u16]) -> bool {
     while k < n.len() { if i < like.len() && like[i] == b'*' as u16 { star = Some((i, k)); i += 1 } else if i < like.len() && (like[i] == b'?' as u16 || like[i] == n[k]) { i += 1; k += 1 } else if let Some((s, at)) = star { i = s + 1; k = at + 1; star = Some((s, at + 1)) } else { return false } }
     like[i..].iter().all(|&c| c == b'*' as u16)
 }
+/// cmd.exe knows no '...': `'*.csv'` becomes `"*.csv"`, and quotes inside it `'...'`. A text in a condition, such as `host = 'om2'`, stays as it is.
+pub fn typed_here(help: &str) -> Cow<'_, str> {
+    let (mut o, mut rest, mut before) = (String::new(), help, ' ');
+    while let Some(c) = rest.chars().next() {
+        let open = matches!(c, '\'' | '"') && matches!(before, ' ' | '=' | '(' | '\n'); let end = if open { rest[1..].find(c).filter(|&n| n > 0 && !rest[1..=n].contains('\n')) } else { None };
+        let Some(n) = end else { o.push(c); before = c; rest = &rest[c.len_utf8()..]; continue }; let inner = &rest[1..=n]; let after = o.trim_end();
+        let word = c == '\'' && inner.contains([' ', '*', '?', '{', '|', '<', '>', '(', '[']) && !after.ends_with(['~', ',']) && (!after.ends_with('=') || o.ends_with('='));
+        if word { o.push('"'); if inner.contains('{') { o += &inner.replace('"', "\\\"") } else { o += &inner.replace('"', "'") } o.push('"') } else { o += &rest[..n + 2] } before = c; rest = &rest[n + 2..];
+    }
+    let o = o.replace("put the whole condition in '...', and texts inside it in \"...\"", "put the whole condition in \"...\", and texts inside it in '...'"); if o == help { help.into() } else { o.into() }
+}
 /// These work in cmd.exe and in PowerShell, but for the second one.
 pub fn to_make_dir(p: &str) -> String { format!("mkdir {p}") }
 pub fn to_touch(p: &str) -> String { format!("powershell (Get-Item {}).LastWriteTime=Get-Date", if p.starts_with('"') { format!("'{}'", p.trim_matches('"').replace('\'', "''")) } else { p.into() }) }
@@ -336,3 +347,17 @@ pub unsafe fn map(n: usize, _: usize) -> *mut u8 { VirtualAlloc(null(), n, MEM_R
 pub unsafe fn unmap(p: *mut u8, _: usize) { VirtualFree(p.cast(), 0, MEM_RELEASE); }
 pub unsafe fn large_pages(_: *mut u8, _: usize) {}
 pub unsafe fn small_pages(_: *mut u8, _: usize) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn help_for_cmd() {
+        for (a, b) in [("glass rm A '*.csv'  x", "glass rm A \"*.csv\"  x"), ("--where 'path ~ \"^/api\"' -c", "--where \"path ~ '^/api'\" -c"), ("--where \"host = 'om2' and ms > 1\"", ""), ("--parse 'took {ms} ms' --where 'ms > 5'", "--parse \"took {ms} ms\" --where \"ms > 5\""), ("(host = 'om2' or path ~ '^/a b')", ""), ("like 'a%' and that's it, isn't it", ""), ("'[{t}] \"{r}\"'", "\"[{t}] \\\"{r}\\\"\""), ("'", ""), ("''", ""), ("a '*\n*'", "")] { assert_eq!(typed_here(a), if b.is_empty() { a } else { b }) }
+    }
+    #[test] fn words() {
+        for (a, b) in [("a/b.log", "a/b.log"), (r"C:\x\a.log", r#""C:\x\a.log""#), (r"C:\x y\", r#""C:\x y\\""#), ("-x", "\"-x\""), ("a,b", "\"a,b\""), ("it's", "\"it's\""), ("$a's", "'$a''s'"), ("", "\"\"")] { assert_eq!(quote(a), b) }
+        let like = |a: &str, b: &str| fits(&folded(a.as_ref()), &folded(b.as_ref())); for (a, b, is) in [("*.log", "A.LOG", true), ("*.log", "a.logs", false), ("a*b*c", "aXbYbc", true), ("?", "", false), ("*", "", true), ("*\u{e4}", "x\u{c4}", true), ("a?c", "abc", true)] { assert_eq!(like(a, b), is, "{a} {b}") }
+    }
+    /// Text comes in pieces that may end inside a character; what is no text is shown, not refused.
+    #[test] fn pieces_for_a_console() { let all: Vec<u8> = "\u{e9}\u{4f60}\u{1f600}x".bytes().collect(); let mut o = vec![]; for c in &all { o.extend_from_slice(&for_terminal(&[*c])) } assert_eq!(o, all); assert_eq!(&*for_terminal(b"a\xffb\xe4\xf6."), "a\u{fffd}b\u{fffd}\u{fffd}.".as_bytes()) }
+}

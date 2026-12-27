@@ -744,10 +744,10 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Cmd::Info { archive, memory } => { let a = listing(&archive, memory.get()?)?; info(&archive, &a, json)?; if let Some(u) = a.index.unknown() { notes(&[u]) } Ok(0) }
         Cmd::Help { command, all } => {
-            if let Some(t) = command.as_deref().and_then(|n| if n == "examples" { examples("") } else { section(if n == "agent" { "agents" } else { n }).filter(|_| n.starts_with("agent")).map(|t| t.into()) }) { let t: String = t; screen::page(&t, &t, 1)?; return Ok(0) }
+            if let Some(t) = command.as_deref().and_then(|n| if n == "examples" { examples("") } else { section(if n == "agent" { "agents" } else { n }).filter(|_| n.starts_with("agent")).map(|t| t.into()) }) { let t: String = t; page(&t, &t, 1)?; return Ok(0) }
             let mut c = if all { <Cli as clap::CommandFactory>::command() } else { commands() }; c.build();
-            if let Some(n) = command { let s = c.find_subcommand_mut(&n).ok_or_else(|| Error::new("help", format!("there is no command {n}")).fix("see: glass help"))?; let t = s.render_long_help(); screen::page(&t.to_string(), &t.ansi().to_string(), 1)?; return Ok(0) }
-            let h = c.render_help(); let (mut t, mut m) = (h.to_string(), h.ansi().to_string()); if all { for s in c.get_subcommands_mut().filter(|s| s.get_name() != "help") { let h = s.render_help(); t += &format!("\n--- {h}"); m += &format!("\n--- {}", h.ansi()) } } screen::page(&t, &m, 1)?; Ok(0)
+            if let Some(n) = command { let s = c.find_subcommand_mut(&n).ok_or_else(|| Error::new("help", format!("there is no command {n}")).fix("see: glass help"))?; let t = s.render_long_help(); page(&t.to_string(), &t.ansi().to_string(), 1)?; return Ok(0) }
+            let h = c.render_help(); let (mut t, mut m) = (h.to_string(), h.ansi().to_string()); if all { for s in c.get_subcommands_mut().filter(|s| s.get_name() != "help") { let h = s.render_help(); t += &format!("\n--- {h}"); m += &format!("\n--- {}", h.ansi()) } } page(&t, &m, 1)?; Ok(0)
         }
         Cmd::Verify { archive, folder, limits } => {
             let l = limits.get()?; let a = Archive::open(&archive, l.memory).map_err(|e| match &folder { Some(f) if archive.is_dir() && f.is_file() => e.fix(format!("the archive comes first: glass verify {} {}", shell(f), shell(&archive))), _ => e })?; if a.busy { notes(&[a.note().unwrap()]) }
@@ -997,11 +997,14 @@ fn suggest(a: &Archive, typed: &str, archive: &Path) -> (String, Option<Run>) {
 }
 
 fn failed(e: &Error, json: bool) -> ExitCode {
+    let advice = e.fix.as_deref().map(|f| if e.code == "where" { f.into() } else { os::typed_here(f) }); // there quotes are those inside of a condition
     let run = e.run.as_ref().and_then(command);
-    if json { let mut b = vec![]; let mut j = Obj::new(&mut b); j.str("error", e.code.as_bytes()).str("message", e.msg.as_bytes()); if let Some(f) = &e.fix { j.str("fix", f.as_bytes()); } if let Some(r) = &run { j.str("run", r.as_bytes()); } j.line(); let _ = std::io::stderr().write_all(&b); } 
-    else { screen::error(e.code, &e.msg, e.fix.as_deref(), run.as_deref().filter(|r| !e.fix.as_ref().is_some_and(|f| f.contains(r)))) }
+    if json { let mut b = vec![]; let mut j = Obj::new(&mut b); j.str("error", e.code.as_bytes()).str("message", e.msg.as_bytes()); if let Some(f) = &advice { j.str("fix", f.as_bytes()); } if let Some(r) = &run { j.str("run", r.as_bytes()); } j.line(); let _ = std::io::stderr().write_all(&b); } 
+    else { screen::error(e.code, &e.msg, advice.as_deref(), run.as_deref().filter(|r| !e.fix.as_ref().is_some_and(|f| f.contains(r)))) }
     ExitCode::from(2)
 }
+/// Help, with its commands as they are typed on this system.
+fn page(s: &str, styled: &str, fd: i32) -> std::io::Result<()> { screen::page(&os::typed_here(s), &os::typed_here(styled), fd) }
 /// All examples, a part for each command; `tests/first_group.rs` runs every one.
 const EXAMPLES: &str = include_str!("examples.txt");
 fn section(name: &str) -> Option<&'static str> { EXAMPLES.split("== ").find_map(|s| s.split_once('\n').filter(|x| x.0 == name).map(|x| x.1)) }
@@ -1169,9 +1172,9 @@ fn all() -> ExitCode {
 fn answer() -> ExitCode {
     os::begin();
     let t = typed(); let end = t.iter().position(|a| a == "--").unwrap_or(t.len()); let name = || t[..end].iter().find(|a| !a.as_encoded_bytes().starts_with(b"-") && *a != "help").map_or("".into(), |a| a.to_string_lossy());
-    if t[..end].iter().any(|a| a == "--examples") || t.len() == 1 && t[0] == "examples" { if let Some(x) = examples(&name().replace("examples", "")) { return match screen::page(&x, &x, 1) { Ok(()) => ExitCode::SUCCESS, Err(e) => failed(&e.into(), false) } } }
+    if t[..end].iter().any(|a| a == "--examples") || t.len() == 1 && t[0] == "examples" { if let Some(x) = examples(&name().replace("examples", "")) { return match page(&x, &x, 1) { Ok(()) => ExitCode::SUCCESS, Err(e) => failed(&e.into(), false) } } }
     let mut c = commands(); let m = c.try_get_matches_from_mut(short(std::env::args_os().collect()));
-    let cli = match m.and_then(|m| { let x = <Cli as clap::FromArgMatches>::from_arg_matches(&m)?; Ok((x, idle(&c, &m))) }) { Ok((c, Ok(()))) => c, Ok((c, Err(e))) => return failed(&e, c.json), Err(e) => { if !e.use_stderr() || e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { let fd = if e.use_stderr() { 2 } else { 1 }; if !screen::on(fd) { e.exit() } let t = e.render(); let _ = screen::page(&t.to_string(), &t.ansi().to_string(), fd); return ExitCode::from(e.exit_code() as u8) }
+    let cli = match m.and_then(|m| { let x = <Cli as clap::FromArgMatches>::from_arg_matches(&m)?; Ok((x, idle(&c, &m))) }) { Ok((c, Ok(()))) => c, Ok((c, Err(e))) => return failed(&e, c.json), Err(e) => { if !e.use_stderr() || e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { let fd = if e.use_stderr() { 2 } else { 1 }; let t = e.render(); if !screen::on(fd) && matches!(os::typed_here(&t.to_string()), std::borrow::Cow::Borrowed(_)) { e.exit() } let _ = page(&t.to_string(), &t.ansi().to_string(), fd); return ExitCode::from(e.exit_code() as u8) }
         return failed(&usage(&e), std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a == "--json")) } }; let json = cli.json;
     let places = places(&cli.cmd); let r = run(cli).map_err(|e| match &places { Some((c, a, p)) => advise(e, c, a, p), None => e }); if std::env::var_os("GLASS_STATS").is_some() { eprintln!("peak {}", os::peak()) }
     match r {
