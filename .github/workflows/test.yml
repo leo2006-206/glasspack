@@ -44,8 +44,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]   # Apple silicon; Intel
-        part: [long, rest]
+        include:
+          - {os: macos-15, part: all}   # Apple silicon: quick, but there are few machines
+          - {os: macos-15-intel, part: long}
+          - {os: macos-15-intel, part: rest}
     env:
       LONG: review levels crew change   # about half of the time; everything else is in the other job
     runs-on: ${{ matrix.os }}
@@ -53,10 +55,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # The shell is bash 3.2
+      - if: matrix.part == 'all'
+        run: cargo test --locked --no-fail-fast
       - if: matrix.part == 'long'
         run: cargo test --locked --no-fail-fast $(printf -- '--test %s ' $LONG)
       - if: matrix.part == 'rest'
-        run: cargo test --locked --no-fail-fast --lib --bins $(for f in tests/*.rs; do n=$(basename $f .rs); case " $LONG " in *" $n "*) ;; *) echo --test $n;; esac; done)
+        run: cargo test --locked --no-fail-fast --lib --bins $(ls tests/*.rs | sed 's|.*/||; s|[.]rs$||' | grep -vxE "${LONG// /|}" | sed 's/^/--test /')
   macos-package:
     if: ${{ !startsWith(github.ref_name, 'port-windows') }}
     strategy:
