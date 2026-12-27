@@ -144,13 +144,16 @@ fn patiently<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 }
 pub fn place(from: &Path, to: &Path) -> io::Result<()> { stays(from)?; let (a, b) = (wide(from)?, wide(to)?); patiently(|| done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) }).map_err(|e| if code(&e) == ERROR_ACCESS_DENIED && fs::symlink_metadata(to).is_ok() { ErrorKind::AlreadyExists.into() } else { e })) }
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    drop(patiently(|| open(from, DELETE | SYNCHRONIZE, true))?); // before the system is told not to delete it any more
     stays(from)?; let (a, b) = (wide(from)?, wide(to)?); let name = size_of::<u16>() * (b.len() - 1);
-    // a FILE_RENAME_INFO with room for the name; readers of the old file keep it, and it may be read-only
-    let mut x = vec![0u64; (size_of::<FILE_RENAME_INFO>() + name).div_ceil(8) + 1]; let p = x.as_mut_ptr().cast::<FILE_RENAME_INFO>(); unsafe { (*p).Anonymous.Flags = 1 | 2 | 0x40 /* replace, POSIX semantics, also what is read-only */; (*p).FileNameLength = name as u32; std::ptr::copy_nonoverlapping(b.as_ptr(), (&raw mut (*p).FileName).cast::<u16>(), b.len()) }
-    patiently(|| { let f = open(from, DELETE | SYNCHRONIZE, true)?; match done(unsafe { SetFileInformationByHandle(h(&f), FileRenameInfoEx, p.cast(), (x.len() * 8) as u32) }) {
+    // a FILE_RENAME_INFO with room for the name; readers of the old file keep it, and it may be read-only, which Windows 10 can only since 2018 (1809)
+    let mut x = vec![0u64; (size_of::<FILE_RENAME_INFO>() + name).div_ceil(8) + 1]; let p = x.as_mut_ptr().cast::<FILE_RENAME_INFO>(); unsafe { (*p).FileNameLength = name as u32; std::ptr::copy_nonoverlapping(b.as_ptr(), (&raw mut (*p).FileName).cast::<u16>(), b.len()) }
+    patiently(|| { let f = open(from, DELETE | SYNCHRONIZE, true)?; let go = |flags: u32| done(unsafe { (*p).Anonymous.Flags = 1 | 2 | flags /* replace, POSIX semantics */; SetFileInformationByHandle(h(&f), FileRenameInfoEx, p.cast(), (x.len() * 8) as u32) });
+        match go(0x40).or_else(|e| if code(&e) == ERROR_INVALID_PARAMETER { go(0) } else { Err(e) }) {
         Err(e) if matches!(code(&e), ERROR_INVALID_PARAMETER | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_CALL_NOT_IMPLEMENTED) => { drop(f); done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }) } r => r } })
 }
-pub fn take_place(_: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { replace(t, dest)?; let _ = fs::remove_file(stream(dest)); Ok(()) }
+/// Only now it gets read-only, if the old one was: before that it could not be marked, nor lose its mark.
+pub fn take_place(f: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { let was = fs::symlink_metadata(dest).map(|m| mode(&m)); replace(t, dest)?; let _ = fs::remove_file(stream(dest)); if let Ok(m) = was { let _ = set_mode(f, m); } Ok(()) }
 /// The file that is not complete, and a handle of it that deletes it when it is closed: the system closes it, however the program ends. None: this disk cannot take that back; then only Ctrl-C deletes it.
 static UNFINISHED: Mutex<Option<(PathBuf, Option<File>)>> = Mutex::new(None);
 pub fn unfinished(p: Option<&Path>) {
@@ -162,7 +165,8 @@ pub fn unfinished(p: Option<&Path>) {
 unsafe extern "system" fn ended(_: u32) -> i32 { if let Ok(mut u) = UNFINISHED.try_lock() { if let Some((p, None)) = u.take() { let _ = fs::remove_file(p); } } 0 }
 /// Before it gets its last name: it is not deleted any more. If that cannot be done nothing is renamed, so that nothing takes the place of an archive and then goes away.
 fn stays(p: &Path) -> io::Result<()> {
-    let mut u = UNFINISHED.lock().unwrap(); if !u.as_ref().is_some_and(|u| std::path::absolute(p).is_ok_and(|p| p == u.0)) { return Ok(()) }
+    let mut u = UNFINISHED.lock().unwrap(); let Some((q, held)) = &*u else { return Ok(()) };
+    if std::path::absolute(p).is_ok_and(|p| p != *q) { let same = match held { Some(f) => id_only(f)? == id_only(&open(p, 0, true)?)?, None => false }; if !same { return Ok(()) } }
     if let Some((_, Some(f))) = &*u { tell(f, FileDispositionInfoEx, &FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DO_NOT_DELETE | FILE_DISPOSITION_FLAG_ON_CLOSE })?; } *u = None; drop(u); fs::symlink_metadata(p).map(|_| ())
 }
 pub fn sync_dir(dir: &Path) { if let Ok(d) = open(dir, GENERIC_WRITE, false) { let _ = d.sync_all(); } }
@@ -305,7 +309,7 @@ fn usual(p: &Path, dir: bool) -> io::Result<Vec<Entry>> {
     unsafe {
         let mut t = null_mut(); done(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t))?; let t = File::from_raw_handle(t as _); let map = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: FILE_ALL_ACCESS };
         let mut new: PSECURITY_DESCRIPTOR = null_mut(); done(CreatePrivateObjectSecurityEx(from.as_ptr() as _, null_mut(), &mut new, null(), dir as i32, SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK, h(&t), &map))?;
-        let v = list_of(new).map(|l| entries(l)); DestroyPrivateObjectSecurity(&new); Ok(v.unwrap_or_default())
+        let v = list_of(new).map(|l| entries(l)); DestroyPrivateObjectSecurity(&raw mut new); Ok(v.unwrap_or_default())
     }
 }
 /// The entries of a list. None: there is no list, and everybody may do everything.
@@ -330,7 +334,7 @@ pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> {
         unsafe { let c = was.as_mut_ptr().cast::<u16>().add(1); if *c & SE_DACL_AUTO_INHERITED != 0 { *c |= SE_DACL_AUTO_INHERIT_REQ } }
         let g = open(&path(f)?, WRITE_DAC | READ_CONTROL, true)?; done(unsafe { SetKernelObjectSecurity(h(&g), DACL_SECURITY_INFORMATION, was.as_ptr() as PSECURITY_DESCRIPTOR) })?;
     } }
-    let (a, mut b): (FILE_BASIC_INFO, FILE_BASIC_INFO) = (info(old, FileBasicInfo)?, info(f, FileBasicInfo)?); let keep = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; let n = b.FileAttributes & !keep | a.FileAttributes & keep;
+    let (a, mut b): (FILE_BASIC_INFO, FILE_BASIC_INFO) = (info(old, FileBasicInfo)?, info(f, FileBasicInfo)?); let keep = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; let n = b.FileAttributes & !keep | a.FileAttributes & keep;
     if n != b.FileAttributes { b = FILE_BASIC_INFO { FileAttributes: match n & !FILE_ATTRIBUTE_NORMAL { 0 => FILE_ATTRIBUTE_NORMAL, n => n }, ..unsafe { zeroed() } }; tell(f, FileBasicInfo, &b)? }
     if a.FileAttributes & FILE_ATTRIBUTE_ENCRYPTED != 0 && n & FILE_ATTRIBUTE_ENCRYPTED == 0 { said.push("the archive was encrypted by Windows, and is not any more".into()) }
     if path(old).and_then(|p| streams(&p)).is_ok_and(|v| !v.is_empty()) { said.push("the archive had streams beside its content that could not be kept".into()) }
@@ -340,7 +344,7 @@ pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> {
 fn stream(p: &Path) -> PathBuf { let mut s = p.as_os_str().to_owned(); s.push(":glass.compact"); s.into() }
 /// Writing it leaves the times of the file alone.
 pub fn mark(f: &File, value: &[u8]) {
-    let Ok(p) = path(f) else { return }; let Ok(s) = OpenOptions::new().write(true).create(true).truncate(true).open(stream(&p)) else { return }; let was = f.metadata().and_then(|m| m.modified());
+    let Ok(p) = path(f) else { return }; let was = f.metadata().and_then(|m| m.modified()); let Ok(s) = OpenOptions::new().write(true).create(true).truncate(true).open(stream(&p)) else { return };
     let _ = tell(&s, FileBasicInfo, &FILE_BASIC_INFO { LastWriteTime: -1, ChangeTime: -1, LastAccessTime: -1, ..unsafe { zeroed() } }); let _ = std::io::Write::write_all(&mut &s, value); drop(s); if let Ok(t) = was { let _ = f.set_modified(t); }
 }
 pub fn marked(f: &File) -> Option<Vec<u8>> { fs::read(stream(&path(f).ok()?)).ok().filter(|v| !v.is_empty()) }
@@ -367,7 +371,7 @@ pub fn hold_new_dir(p: &Path) -> io::Result<File> { hold_dir(p) }
 fn standard(fd: i32) -> HANDLE { unsafe { GetStdHandle(match fd { 0 => STD_INPUT_HANDLE, 1 => STD_OUTPUT_HANDLE, _ => STD_ERROR_HANDLE }) } }
 fn standard_file(fd: i32) -> Option<ManuallyDrop<File>> { let h = standard(fd); (!h.is_null() && h != INVALID_HANDLE_VALUE).then(|| ManuallyDrop::new(unsafe { File::from_raw_handle(h as _) })) }
 pub fn stdin_closed() -> Option<io::Error> { standard_file(0).is_none().then(|| io::Error::from_raw_os_error(ERROR_INVALID_HANDLE as i32)) }
-pub fn stdin() -> ManuallyDrop<File> { ManuallyDrop::new(unsafe { File::from_raw_handle(standard(0) as _) }) }
+pub fn stdin() -> ManuallyDrop<File> { standard_file(0).unwrap_or_else(|| ManuallyDrop::new(unsafe { File::from_raw_handle(INVALID_HANDLE_VALUE as _) })) }
 pub fn stdin_file() -> Option<Metadata> { { let f = standard_file(0)?; regular(&f).ok()? } }
 pub fn stdout_file() -> Option<PathBuf> { let f = standard_file(1)?; regular(&f).ok()??; path(&f).ok() }
 pub fn stdout_is_pipe() -> bool { unsafe { GetFileType(standard(1)) == FILE_TYPE_PIPE } }

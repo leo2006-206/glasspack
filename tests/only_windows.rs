@@ -162,6 +162,9 @@ impl Dir { fn names_raw(&self, d: &str) -> Vec<OsString> { fs::read_dir(self.at(
     t.put("s/plain", "x\n"); t.put("s/more", "x\n"); fs::write(t.at("s/more:note"), "mine").unwrap(); let e = t.says(&["pack", "s", "--delete-originals"], 1); assert!(e.contains("kept more: it has "), "{e}"); assert_eq!((t.get("s/more"), t.get("s/more:note")), ("x\n".into(), "mine".into())); assert!(!t.at("s/plain").exists());
     // `compact` leaves an archive as hidden, or as private, as it was
     t.put("c/a", "a\n"); t.put("c/b", "b\n"); t.ok(&["pack", "c"]); t.ok(&["rm", "c.glass", "a"]); sign("+h", "c.glass"); assert!(t.shell("icacls c.glass /inheritance:r /grant:r *S-1-5-32-544:F %USERNAME%:F").status.success()); let list = || text(&t.shell("icacls c.glass").stdout); let before = list(); t.ok(&["compact", "c.glass"]); assert_eq!(list(), before); assert!(fs::metadata(t.at("c.glass")).unwrap().file_attributes() & 2 != 0); assert_eq!(t.ok(&["cat", "c.glass", "b"]), "b\n");
+    // one that is read-only stays so, and nothing of the work stays beside its content
+    t.put("w/a", "a\n"); t.put("w/b", "b\n"); t.ok(&["pack", "w"]); t.ok(&["rm", "w.glass", "a"]); sign("+r", "w.glass"); let o = t.run(&["compact", "w.glass"]); assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr)); assert!(ro("w.glass")); assert_eq!(streams(&t.at("w.glass")), 1); assert_eq!(t.ok(&["ls", "w.glass"]), "b\n");
+    sign("+r", "e.glass"); t.ok(&["pack", "w", "-o", "e.glass", "--force"]); assert_eq!(t.ok(&["ls", "e.glass"]), "a\nb\n");
 }
 /// 10. What other systems hear of permissions, and what is made of theirs.
 #[test] fn n10_permissions() {
@@ -259,6 +262,27 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let folders = vec!["f"; 300].join("/"); t.put(&format!("deep/{folders}/x"), "x\n"); t.ok(&["pack", "deep"]); t.ok(&["unpack", "deep.glass", "-o", "o"]); assert_eq!(t.get(&format!("o/{folders}/x")), "x\n"); assert_eq!(t.run(&["pack", "deep", "-o", "e.glass", "--delete-originals"]).status.code(), Some(0));
 }
 /// Not in the list of cases: here every reading or writing at a place also moves the place where a file stands for `Read` and `Write`. `add` reads the end of the archive between two writings: were they not at places too, blocks would stand where nobody looks for them.
+/// Disks that are no NTFS: sticks and cards (FAT32, exFAT) have no permissions, links or streams and coarse times; ReFS has other numbers for files. `GLASS_DISKS` names folders on such disks, separated by `;`: the CI makes them.
+#[test] fn n19_other_disks() {
+    let all = std::env::var("GLASS_DISKS").unwrap_or_default(); if all.is_empty() { println!("no other disks here"); return }
+    for top in all.split(';') {
+        let d = PathBuf::from(top).join("glass-test"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d); let odd = "\u{e9}/\u{65e5}\u{672c}.csv"; let big = noise(1, 300_000);
+        let fill = || { t.put("d/a.log", &big); t.put("d/sub/b.csv", "id,ms\n1,2\n"); t.put(&format!("d/{odd}"), "x\n"); t.put("d/empty", ""); fs::create_dir_all(t.at("d/none")).unwrap(); }; let same = |to: &str| { assert_eq!(sys::files(&t.at(to)), ["a.log", "empty", "sub/b.csv", odd], "{top}"); assert_eq!(t.get(&format!("{to}/a.log")), big, "{top}"); assert!(t.at(to).join("none").is_dir(), "{top}"); };
+        fill(); t.ok(&["pack", "d"]); t.ok(&["verify", "d.glass", "d"]); t.ok(&["unpack", "d.glass", "-o", "new"]); same("new"); t.ok(&["verify", "d.glass", "new"]);
+        fs::create_dir(t.at("there")).unwrap(); t.ok(&["unpack", "d.glass", "-o", "there"]); same("there"); let e = t.says(&["unpack", "d.glass", "-o", "there"], 2); assert!(e.contains("exists"), "{top}: {e}"); assert_eq!(t.names("."), ["d", "d.glass", "new", "there"], "{top}");
+        // nothing changed, one file changed, some removed, made small again, replaced, put together
+        assert!(t.ok(&["add", "d.glass", "d/."]).contains("added 0 files"), "{top}"); t.put("d/sub/b.csv", "id,ms\n1,3\n4,5\n"); assert!(t.ok(&["add", "d.glass", "d/."]).contains("added 1 file"), "{top}"); t.ok(&["rm", "d.glass", "empty"]); t.ok(&["compact", "d.glass"]); assert_eq!(t.ok(&["cat", "d.glass", "sub/b.csv"]), "id,ms\n1,3\n4,5\n");
+        t.ok(&["pack", "d", "--force"]); t.ok(&["pack", "new", "-o", "n.glass"]); t.ok(&["merge", "d.glass", "n.glass", "-o", "m.glass"]); t.ok(&["verify", "m.glass"]); t.ok(&["unpack", "d.glass", "a.log", "-o", "one"]); assert_eq!(t.get("one/a.log"), big);
+        // a file of its own, and the standard input, which waits on the disk
+        t.put("s.log", "one\n"); t.ok(&["pack", "s.log"]); clean(&t.at("s.log")); t.ok(&["unpack", "s.log.glass"]); assert_eq!(t.get("s.log"), "one\n"); let mut c = t.cmd(&["pack", "-", "--name", "in", "-o", "i.glass"]).stdin(File::open(t.at("d/a.log")).unwrap()).output().unwrap(); assert_eq!(c.status.code(), Some(0), "{top}: {}", text(&std::mem::take(&mut c.stderr))); assert_eq!(t.ok(&["cat", "i.glass", "in"]), big);
+        // the originals go, and come back
+        let o = t.run(&["pack", "d", "-o", "del.glass", "--delete-originals"]); assert_eq!(o.status.code(), Some(0), "{top}: {}", text(&o.stderr)); assert!(!t.at("d").exists(), "{top}"); t.ok(&["unpack", "del.glass", "-o", "d"]); assert_eq!(sys::files(&t.at("d")), ["a.log", "empty", "sub/b.csv", odd], "{top}");
+        assert!(!t.names(".").iter().any(|n| n.contains("partial") || n.starts_with(".glass")), "{top}: {:?}", t.names("."));
+        // while somebody reads the archive: replaced, or left alone with a message, but never half
+        let mut f = File::open(t.at("d.glass")).unwrap(); let was = fs::read(t.at("d.glass")).unwrap(); let o = t.run(&["pack", "new", "-o", "d.glass", "--force"]); let mut b = vec![]; f.read_to_end(&mut b).unwrap(); assert!(b == was || o.status.code() != Some(0), "{top}"); drop(f); t.ok(&["verify", "d.glass"]); println!("{top}: {:?} {}", o.status.code(), text(&o.stderr));
+    }
+}
+
 #[test] fn n18_reading_moves_the_place() {
     let t = Dir::new("place"); t.put("d/0.log", noise(100, 6 << 20)); t.ok(&["pack", "d"]);
     for i in 1..5 { t.put(&format!("d/{i}.log"), noise(i, 6 << 20)); t.ok(&["add", "d.glass", "d/.", "--force", "-j", ["1", "4"][i as usize % 2]]); t.ok(&["verify", "d.glass", "d"]); }

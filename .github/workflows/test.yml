@@ -76,6 +76,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Disks that are no NTFS
+        shell: pwsh
+        run: |
+          $n = 0
+          foreach ($fs in 'fat32', 'exfat', 'refs') {
+            $letter = 'RST'[$n++]; $size = if ($fs -eq 'refs') { 3000 } else { 600 }
+            "create vdisk file=$env:RUNNER_TEMP\$fs.vhdx maximum=$size type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', "format fs=$fs quick", "assign letter=$letter" | Set-Content "$env:RUNNER_TEMP\$fs.txt"
+            diskpart /s "$env:RUNNER_TEMP\$fs.txt"; if ($LASTEXITCODE) { exit 1 }
+          }
+          Get-Volume -DriveLetter R, S, T
+          "GLASS_DISKS=R:\;S:\;T:\" >> $env:GITHUB_ENV
       - run: cargo test --locked --no-fail-fast
   windows-package:
     if: ${{ !startsWith(github.ref_name, 'port-macos') }}
