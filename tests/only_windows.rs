@@ -162,9 +162,9 @@ impl Dir { fn names_raw(&self, d: &str) -> Vec<OsString> { fs::read_dir(self.at(
     t.put("s/plain", "x\n"); t.put("s/more", "x\n"); fs::write(t.at("s/more:note"), "mine").unwrap(); let e = t.says(&["pack", "s", "--delete-originals"], 1); assert!(e.contains("kept more: it has "), "{e}"); assert_eq!((t.get("s/more"), t.get("s/more:note")), ("x\n".into(), "mine".into())); assert!(!t.at("s/plain").exists());
     // `compact` leaves an archive as hidden, or as private, as it was
     t.put("c/a", "a\n"); t.put("c/b", "b\n"); t.ok(&["pack", "c"]); t.ok(&["rm", "c.glass", "a"]); sign("+h", "c.glass"); assert!(t.shell("icacls c.glass /inheritance:r /grant:r *S-1-5-32-544:F %USERNAME%:F").status.success()); let list = || text(&t.shell("icacls c.glass").stdout); let before = list(); t.ok(&["compact", "c.glass"]); assert_eq!(list(), before); assert!(fs::metadata(t.at("c.glass")).unwrap().file_attributes() & 2 != 0); assert_eq!(t.ok(&["cat", "c.glass", "b"]), "b\n");
-    // one that is read-only stays so, and nothing of the work stays beside its content
-    t.put("w/a", "a\n"); t.put("w/b", "b\n"); t.ok(&["pack", "w"]); t.ok(&["rm", "w.glass", "a"]); sign("+r", "w.glass"); let o = t.run(&["compact", "w.glass"]); assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr)); assert!(ro("w.glass")); assert_eq!(streams(&t.at("w.glass")), 1); assert_eq!(t.ok(&["ls", "w.glass"]), "b\n");
-    sign("+r", "e.glass"); t.ok(&["pack", "w", "-o", "e.glass", "--force"]); assert_eq!(t.ok(&["ls", "e.glass"]), "a\nb\n");
+    // nothing of the work stays beside its content. One that is read-only is not changed, but replaced if asked for, as on the other systems
+    assert_eq!(streams(&t.at("c.glass")), 1);
+    t.put("w/a", "a\n"); t.put("w/b", "b\n"); t.ok(&["pack", "w"]); t.ok(&["rm", "w.glass", "a"]); sign("+r", "w.glass"); let was = fs::read(t.at("w.glass")).unwrap(); for a in [&["compact", "w.glass"][..], &["rm", "w.glass", "b"], &["add", "w.glass", "s/more"]] { t.says(a, 2); assert!(fs::read(t.at("w.glass")).unwrap() == was && ro("w.glass")) } t.ok(&["pack", "w", "--force"]); assert_eq!(t.ok(&["ls", "w.glass"]), "a\nb\n");
 }
 /// 10. What other systems hear of permissions, and what is made of theirs.
 #[test] fn n10_permissions() {
@@ -271,7 +271,7 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
         fill(); t.ok(&["pack", "d"]); t.ok(&["verify", "d.glass", "d"]); t.ok(&["unpack", "d.glass", "-o", "new"]); same("new"); t.ok(&["verify", "d.glass", "new"]);
         fs::create_dir(t.at("there")).unwrap(); t.ok(&["unpack", "d.glass", "-o", "there"]); same("there"); let e = t.says(&["unpack", "d.glass", "-o", "there"], 2); assert!(e.contains("exists"), "{top}: {e}"); assert_eq!(t.names("."), ["d", "d.glass", "new", "there"], "{top}");
         // nothing changed, one file changed, some removed, made small again, replaced, put together
-        assert!(t.ok(&["add", "d.glass", "d/."]).contains("added 0 files"), "{top}"); t.put("d/sub/b.csv", "id,ms\n1,3\n4,5\n"); assert!(t.ok(&["add", "d.glass", "d/."]).contains("added 1 file"), "{top}"); t.ok(&["rm", "d.glass", "empty"]); t.ok(&["compact", "d.glass"]); assert_eq!(t.ok(&["cat", "d.glass", "sub/b.csv"]), "id,ms\n1,3\n4,5\n");
+        assert!(t.ok(&["add", "d.glass", "d/."]).contains("added 0 files"), "{top}"); t.put("d/sub/b.csv", "id,ms\n1,3\n4,5\n"); assert!(t.ok(&["add", "d.glass", "d/.", "--force"]).contains("added 1 file"), "{top}"); t.ok(&["rm", "d.glass", "empty"]); t.ok(&["compact", "d.glass"]); assert_eq!(t.ok(&["cat", "d.glass", "sub/b.csv"]), "id,ms\n1,3\n4,5\n");
         t.ok(&["pack", "d", "--force"]); t.ok(&["pack", "new", "-o", "n.glass"]); t.ok(&["merge", "d.glass", "n.glass", "-o", "m.glass"]); t.ok(&["verify", "m.glass"]); t.ok(&["unpack", "d.glass", "a.log", "-o", "one"]); assert_eq!(t.get("one/a.log"), big);
         // a file of its own, and the standard input, which waits on the disk
         t.put("s.log", "one\n"); t.ok(&["pack", "s.log"]); clean(&t.at("s.log")); t.ok(&["unpack", "s.log.glass"]); assert_eq!(t.get("s.log"), "one\n"); let mut c = t.cmd(&["pack", "-", "--name", "in", "-o", "i.glass"]).stdin(File::open(t.at("d/a.log")).unwrap()).output().unwrap(); assert_eq!(c.status.code(), Some(0), "{top}: {}", text(&std::mem::take(&mut c.stderr))); assert_eq!(t.ok(&["cat", "i.glass", "in"]), big);
@@ -280,6 +280,10 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
         assert!(!t.names(".").iter().any(|n| n.contains("partial") || n.starts_with(".glass")), "{top}: {:?}", t.names("."));
         // while somebody reads the archive: replaced, or left alone with a message, but never half
         let mut f = File::open(t.at("d.glass")).unwrap(); let was = fs::read(t.at("d.glass")).unwrap(); let o = t.run(&["pack", "new", "-o", "d.glass", "--force"]); let mut b = vec![]; f.read_to_end(&mut b).unwrap(); assert!(b == was || o.status.code() != Some(0), "{top}"); drop(f); t.ok(&["verify", "d.glass"]); println!("{top}: {:?} {}", o.status.code(), text(&o.stderr));
+        // a full disk: an error, and everything is as it was
+        t.put("more.log", noise(2, 12_000_000)); t.ok(&["pack", "more.log"]); let f = File::create(t.at("filler")).unwrap(); let (mut n, mut step) = (0u64, 1u64 << 32); while step > 200_000 { if f.set_len(n + step).is_ok() { n += step } else { step /= 2 } } let (was, there) = (fs::read(t.at("d.glass")).unwrap(), t.names("."));
+        for a in [&["pack", "more.log", "-o", "x.glass"][..], &["add", "d.glass", "more.log"], &["pack", "more.log", "-o", "d.glass", "--force"], &["unpack", "more.log.glass", "-o", "x"]] { let e = t.says(a, 2); assert!(e.contains("not enough space"), "{top} {a:?}: {e}"); assert_eq!(t.names("."), there, "{top} {a:?}"); assert!(fs::read(t.at("d.glass")).unwrap() == was, "{top} {a:?}"); }
+        drop(f); fs::remove_file(t.at("filler")).unwrap(); t.ok(&["add", "d.glass", "more.log"]); t.ok(&["verify", "d.glass"]);
     }
 }
 

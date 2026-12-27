@@ -152,8 +152,7 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
         match go(0x40).or_else(|e| if code(&e) == ERROR_INVALID_PARAMETER { go(0) } else { Err(e) }) {
         Err(e) if matches!(code(&e), ERROR_INVALID_PARAMETER | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_CALL_NOT_IMPLEMENTED) => { drop(f); done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }) } r => r } })
 }
-/// Only now it gets read-only, if the old one was: before that it could not be marked, nor lose its mark.
-pub fn take_place(f: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { let was = fs::symlink_metadata(dest).map(|m| mode(&m)); replace(t, dest)?; let _ = fs::remove_file(stream(dest)); if let Ok(m) = was { let _ = set_mode(f, m); } Ok(()) }
+pub fn take_place(_: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { replace(t, dest)?; let _ = fs::remove_file(stream(dest)); Ok(()) }
 /// The file that is not complete, and a handle of it that deletes it when it is closed: the system closes it, however the program ends. None: this disk cannot take that back; then only Ctrl-C deletes it.
 static UNFINISHED: Mutex<Option<(PathBuf, Option<File>)>> = Mutex::new(None);
 pub fn unfinished(p: Option<&Path>) {
@@ -334,7 +333,7 @@ pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> {
         unsafe { let c = was.as_mut_ptr().cast::<u16>().add(1); if *c & SE_DACL_AUTO_INHERITED != 0 { *c |= SE_DACL_AUTO_INHERIT_REQ } }
         let g = open(&path(f)?, WRITE_DAC | READ_CONTROL, true)?; done(unsafe { SetKernelObjectSecurity(h(&g), DACL_SECURITY_INFORMATION, was.as_ptr() as PSECURITY_DESCRIPTOR) })?;
     } }
-    let (a, mut b): (FILE_BASIC_INFO, FILE_BASIC_INFO) = (info(old, FileBasicInfo)?, info(f, FileBasicInfo)?); let keep = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; let n = b.FileAttributes & !keep | a.FileAttributes & keep;
+    let (a, mut b): (FILE_BASIC_INFO, FILE_BASIC_INFO) = (info(old, FileBasicInfo)?, info(f, FileBasicInfo)?); let keep = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; let n = b.FileAttributes & !keep | a.FileAttributes & keep;
     if n != b.FileAttributes { b = FILE_BASIC_INFO { FileAttributes: match n & !FILE_ATTRIBUTE_NORMAL { 0 => FILE_ATTRIBUTE_NORMAL, n => n }, ..unsafe { zeroed() } }; tell(f, FileBasicInfo, &b)? }
     if a.FileAttributes & FILE_ATTRIBUTE_ENCRYPTED != 0 && n & FILE_ATTRIBUTE_ENCRYPTED == 0 { said.push("the archive was encrypted by Windows, and is not any more".into()) }
     if path(old).and_then(|p| streams(&p)).is_ok_and(|v| !v.is_empty()) { said.push("the archive had streams beside its content that could not be kept".into()) }
