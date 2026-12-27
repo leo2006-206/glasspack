@@ -9,32 +9,26 @@ Chosen by the user on 2026-12-27 (refined cube frog, violet).
 | `icon.svg` | the icon, 48 px and larger |
 | `icon-32.svg` | the icon with thicker lines, for about 24 to 40 px |
 | `icon-16.svg` | drawn pixel by pixel, only for 16 px |
-| `name-light.svg` | icon and name, for light pages |
-| `name-dark.svg` | icon and name, for dark pages |
+| `name.svg` | icon and name, for light and dark pages |
 | `png/icon-16.png` to `png/icon-512.png` | 16, 32, 64, 256 and 512 px, clear background |
 
 ## Colours
 
 | Part | Colour |
 |---|---|
-| Skin | `#7C4DFF` |
+| Skin, edge of "glass" | `#7C4DFF` |
 | Glass | `#C9BBFF`, mixed with white |
-| Packed cube | `#FFC02E` |
-| Border, mouth, "pack" on light | `#1E1147` |
-| "pack" on dark | `#F4F2FF` |
-| Thin edge around "pack" | white on light, `#1E1147` on dark |
+| Inside of "glass" | `#E1DAFF` |
+| Packed cube, "pack" | `#FFC02E` |
+| Border, mouth, edge of "pack" | `#1E1147` |
 
 The lighter and darker sides of each block are mixed from these colours.
 
-The edge cannot be seen on the right background. On the wrong one it keeps "pack" readable.
-
-On GitHub, show the right name for light and dark pages:
+"glass" looks like the clear belly and "pack" like the cube packed inside.
+One file for every background: the edges keep both words readable on white and on dark pages.
 
 ```html
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/logo/name-dark.svg">
-  <img src="design/logo/name-light.svg" alt="glasspack" width="440">
-</picture>
+<img src="design/logo/name.svg" alt="glasspack" width="440">
 ```
 
 ## Sources and licence
