@@ -9,29 +9,25 @@ Chosen by the user on 2026-12-27 (refined cube frog, violet).
 | `icon.svg` | the icon, 48 px and larger |
 | `icon-32.svg` | the icon with thicker lines, for about 24 to 40 px |
 | `icon-16.svg` | drawn pixel by pixel, only for 16 px |
-| `name-light.svg` | icon and name, for light pages |
-| `name-dark.svg` | icon and name, for dark pages |
+| `name.svg` | icon and name, for light and dark pages |
 | `png/icon-16.png` to `png/icon-512.png` | 16, 32, 64, 256 and 512 px, clear background |
 
 ## Colours
 
 | Part | Colour |
 |---|---|
-| Skin | `#7C4DFF` |
+| Skin, "pack", edge of "glass" | `#7C4DFF` |
 | Glass | `#C9BBFF`, mixed with white |
 | Packed cube | `#FFC02E` |
-| Border, mouth, "pack" on light | `#1E1147` |
-| "pack" on dark | `#F4F2FF` |
+| Inside of "glass" | `#E1DAFF` |
+| Border, mouth | `#1E1147` |
 
 The lighter and darker sides of each block are mixed from these colours.
 
-On GitHub, show the right name for light and dark pages:
+One file for every background: "pack" is violet, so it can be read on white and on dark pages.
 
 ```html
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/logo/name-dark.svg">
-  <img src="design/logo/name-light.svg" alt="glasspack" width="440">
-</picture>
+<img src="design/logo/name.svg" alt="glasspack" width="440">
 ```
 
 ## Sources and licence
