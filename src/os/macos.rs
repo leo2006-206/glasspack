@@ -8,7 +8,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 /// A folder in which the disk is asked what it takes for one name. It goes at the end.
 struct Trial { dir: PathBuf, last: Cell<u64> }
-impl Drop for Trial { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
+impl Drop for Trial { fn drop(&mut self) { let _ = remove_dir_all(&self.dir); } }
 impl Trial {
     /// On the disk of `near`; with the temporary files of the system, if they are on the same one, for these are cleared up after a kill too.
     fn new(near: &Path) -> io::Result<Trial> {
@@ -82,6 +82,19 @@ pub fn place(from: &Path, to: &Path) -> io::Result<()> {
     let (a, b) = (c(from)?, c(to)?); if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 { return Ok(()) }
     let e = io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) { return Err(e) }
     super::place_by_hand(from, to) // FAT, and disks in the network
+}
+/// ExFAT here: `é` stored as one letter, as Windows does, is listed as `e` with an accent after it. That name opens the file and renames it, but to delete it by that name fails with "no such file". So it first gets a name without such letters.
+fn gone(p: &Path, delete: fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    static N: AtomicU32 = AtomicU32::new(0); let e = match delete(p) { Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(p).is_ok() => e, r => return r };
+    let t = p.with_file_name(format!(".glass-deleting-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))); if place(p, &t).is_err() { return Err(e) } delete(&t).inspect_err(|_| { let _ = place(&t, p); })
+}
+pub fn remove_file(p: &Path) -> io::Result<()> { gone(p, |p| fs::remove_file(p)) }
+pub fn remove_dir(p: &Path) -> io::Result<()> { gone(p, |p| fs::remove_dir(p)) }
+pub fn remove_dir_all(p: &Path) -> io::Result<()> {
+    fn by_hand(d: &Path) -> io::Result<()> {
+        for e in fs::read_dir(d)?.collect::<Vec<_>>() { let e = e?; match if e.file_type()?.is_dir() { by_hand(&e.path()) } else { remove_file(&e.path()) } { Err(e) if e.kind() != ErrorKind::NotFound => return Err(e), _ => {} } } remove_dir(d)
+    }
+    match fs::remove_dir_all(p) { Err(e) if matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound) && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => by_hand(p), r => r }
 }
 /// A folder that may not be written to cannot be renamed here, not even beside itself: `..` in it would change, says the system.
 pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> {

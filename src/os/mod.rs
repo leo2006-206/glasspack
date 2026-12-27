@@ -59,6 +59,9 @@ pub fn place_by_hand(from: &Path, to: &Path) -> io::Result<()> {
 }
 /// Renames a file over the one that has the name, or to a free name, in one step: whoever opens `to` gets the old file or the new one, both whole. Who reads the old one meanwhile is not disturbed, or this fails.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> { sys::replace(from, to) }
+/// As those of std, for names that were read from a folder: macOS cannot delete each of them by the name that it gives itself.
+#[cfg(not(target_os = "macos"))] pub use std::fs::{remove_dir, remove_dir_all, remove_file};
+#[cfg(target_os = "macos")] pub use sys::{remove_dir, remove_dir_all, remove_file};
 /// Gives the folder of the user another name, for `--delete-originals`. `Some`: the system does not allow that, though nothing is wrong; why, in words after "kept NAME and all that is in it: ".
 #[cfg(not(target_os = "macos"))] pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> { fs::rename(from, to).map(|_| None) }
 #[cfg(target_os = "macos")] pub use sys::move_away;

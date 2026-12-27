@@ -102,10 +102,10 @@ impl Partial {
 impl Drop for Partial { fn drop(&mut self) { if !self.keep && remove(&self.files()).is_ok() { let _ = fs::remove_file(self.dir.join(MARK)); let _ = fs::remove_dir(&self.dir); } } }
 /// Like `remove_dir_all`, also when folders inside were already made read-only, and when there is nothing.
 fn remove(d: &Path) -> std::io::Result<()> {
-    match fs::remove_dir_all(d) { Ok(()) => return Ok(()), Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(d).is_err() => return Ok(()), Err(_) => {} }
+    match os::remove_dir_all(d) { Ok(()) => return Ok(()), Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(d).is_err() => return Ok(()), Err(_) => {} }
     let mut todo = vec![d.to_path_buf()];
     while let Some(d) = todo.pop() { if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) { continue } let _ = os::set_mode_at(&d, 0o700); for e in fs::read_dir(&d).into_iter().flatten().flatten() { if e.file_type().is_ok_and(|t| t.is_dir()) { todo.push(e.path()) } } }
-    fs::remove_dir_all(d)
+    os::remove_dir_all(d)
 }
 /// The names at the top of an archive that a working folder may have.
 pub fn like_ours<'a>(paths: impl Iterator<Item = &'a [u8]>) -> std::collections::HashSet<&'a [u8]> { paths.map(|p| &p[..memchr::memchr(b'/', p).unwrap_or(p.len())]).filter(|p| p.starts_with(PARTIAL.as_bytes())).collect() }
