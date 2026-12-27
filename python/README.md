@@ -2,7 +2,7 @@
 
 Small archives of text-like files (logs, CSV, JSON, text) that can be read, searched and queried without unpacking them.
 
-[Benchmarks and more](https://github.com/leo2006-206/glasspack) · [Help and recipes](https://github.com/leo2006-206/glasspack/blob/main/HELP.md)
+[Benchmarks and more](https://github.com/leo2006-206/glasspack) · [Examples](https://github.com/leo2006-206/glasspack/tree/main/examples) · [Help](https://github.com/leo2006-206/glasspack/blob/main/HELP.md)
 
     pip install glasspack
 

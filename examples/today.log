@@ -1,0 +1,40 @@
+2026-12-02 08:00:20 INFO web1 request /api/orders took 295 ms
+2026-12-02 08:00:56 INFO web2 request /api/users took 29 ms
+2026-12-02 08:01:47 INFO web3 request /api/users took 47 ms
+2026-12-02 08:02:29 INFO web3 request /img/logo.png took 239 ms
+2026-12-02 08:03:59 INFO web2 request / took 20 ms
+2026-12-02 08:04:05 ERROR web1 cannot reach the payment service
+2026-12-02 08:05:37 ERROR web3 disk full on /var
+2026-12-02 08:06:21 INFO web3 request /img/logo.png took 34 ms
+2026-12-02 08:07:06 INFO web2 request /img/logo.png took 244 ms
+2026-12-02 08:08:37 WARN web1 request / took 2287 ms
+2026-12-02 08:10:04 INFO web1 request /img/logo.png took 248 ms
+2026-12-02 08:10:58 INFO web2 request /search took 174 ms
+2026-12-02 08:11:40 ERROR web2 cannot reach the payment service
+2026-12-02 08:13:01 INFO web2 request / took 81 ms
+2026-12-02 08:14:22 INFO web2 request /api/users took 196 ms
+2026-12-02 08:15:16 INFO web3 request /api/users took 235 ms
+2026-12-02 08:15:57 ERROR web3 disk full on /var
+2026-12-02 08:16:36 INFO web2 request / took 151 ms
+2026-12-02 08:16:59 WARN web3 request /search took 2847 ms
+2026-12-02 08:17:48 WARN web3 request /search took 2785 ms
+2026-12-02 08:18:41 INFO web1 request /api/users took 162 ms
+2026-12-02 08:20:03 INFO web1 request /img/logo.png took 109 ms
+2026-12-02 08:20:40 INFO web3 request /img/logo.png took 239 ms
+2026-12-02 08:21:54 INFO web1 request /api/orders took 36 ms
+2026-12-02 08:22:28 INFO web2 request /api/orders took 271 ms
+2026-12-02 08:23:14 INFO web2 request /api/users took 100 ms
+2026-12-02 08:23:46 WARN web1 request /api/orders took 2286 ms
+2026-12-02 08:25:04 INFO web3 request /search took 80 ms
+2026-12-02 08:25:40 INFO web1 request /img/logo.png took 195 ms
+2026-12-02 08:25:58 INFO web2 request / took 83 ms
+2026-12-02 08:26:43 ERROR web3 disk full on /var
+2026-12-02 08:27:54 ERROR web3 database timeout after 3000 ms
+2026-12-02 08:28:25 INFO web3 request /search took 113 ms
+2026-12-02 08:29:03 INFO web2 request /img/logo.png took 71 ms
+2026-12-02 08:29:40 INFO web1 request /api/users took 197 ms
+2026-12-02 08:29:55 ERROR web1 cannot reach the payment service
+2026-12-02 08:30:47 INFO web3 request / took 207 ms
+2026-12-02 08:31:07 INFO web3 request /api/orders took 167 ms
+2026-12-02 08:32:24 INFO web1 request /search took 205 ms
+2026-12-02 08:32:52 INFO web2 request /api/orders took 124 ms

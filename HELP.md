@@ -1,65 +1,18 @@
 # Help
 
+When something goes wrong. **To see how things are done, look at the [examples](https://github.com/leo2006-206/glasspack/tree/main/examples)**, in the shell and in Python.
+
 First aid: when a command fails, read the line that begins with `fix:`. If there is a line `run:`, it is your command with the mistake corrected.
 
 | | |
 |---|---|
 | `glass help` | all commands |
 | `glass help grep` | one command with its options |
-| `glass grep --examples` | examples to copy |
+| `glass --examples` | an example of every command |
+| `glass grep --examples` | more examples of one command |
 | `glass help agents` | one page for AI agents |
 
-**On this page:** [recipes](#recipes) · [install problems](#install-problems) · [packing](#packing) · [searching](#searching) · [querying tables](#querying-tables) · [damaged archives](#damaged-archives) · [report a problem](#report-a-problem)
-
-## Recipes
-
-**Put old logs away, and delete them only after a check**
-```bash
-glass pack logs --delete-originals
-```
-Every original is compared with the archive before it is deleted.
-
-**Add new files every day**
-```bash
-glass add logs.glass logs/.
-```
-Files that are already in the archive are skipped. For files that have changed since, add `--force`. After many adds, `glass compact logs.glass` makes the archive smaller.
-
-**Find an error in old logs**
-```bash
-glass grep -c ERROR logs.glass
-glass grep ERROR logs.glass app.log -C 3 -m 5
-```
-The first line counts for each file. The second shows five places in one file, with three lines around each.
-
-**Search the transcripts of AI agents**
-```bash
-glass schema chats.glass
-glass query chats.glass '*.jsonl' --where "role = 'user'" --select _file,_line,text -m 20
-```
-`schema` shows which columns there are. Tell your agent to read `glass help agents` first.
-
-**Load only some rows into pandas**
-```python
-import glasspack
-a = glasspack.open("runs.glass")
-df = a.query("*.csv", where="loss < 0.1", select="step, loss").pandas()
-```
-
-**Ask questions about plain log lines**
-```bash
-glass query logs.glass app.log --parse 'took {ms} ms on {host}' --count-by host --avg ms
-```
-
-**One archive for the week**
-```bash
-glass merge mon.glass tue.glass -o week.glass
-```
-
-**The smallest archive, for things you rarely open**
-```bash
-glass pack logs --small
-```
+**On this page:** [install problems](#install-problems) · [packing](#packing) · [searching](#searching) · [querying tables](#querying-tables) · [damaged archives](#damaged-archives) · [report a problem](#report-a-problem)
 
 ## Install problems
 

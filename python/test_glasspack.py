@@ -2,7 +2,7 @@
 what needs pandas or pyarrow is skipped without them. The tests of the wheel need uv, on the PATH or in $UV; $GLASS_WHEEL names a wheel to test, else one is made around $GLASS.
 With $GLASS_BUILD=1 it is also built from the source, as `pip install FOLDER` does, which takes a minute.
 Everything happens in a new folder in $GLASS_TMP, or in the usual place for temporary files."""
-import ast, atexit, collections, contextlib, csv, decimal, gc, glob, inspect, io, json, os, pickle, random, re, shutil, signal, stat, statistics, subprocess, sys, tempfile, textwrap, threading, time, typing, unittest, warnings, zipfile
+import ast, atexit, collections, contextlib, csv, decimal, fcntl, gc, glob, inspect, io, json, os, pickle, pty, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, termios, textwrap, threading, time, typing, unittest, warnings, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.dont_write_bytecode = True
 import glasspack, backend
 if not os.environ.get("GLASS"): sys.exit("name the program: GLASS=.../glass python3 " + sys.argv[0])
@@ -525,6 +525,51 @@ class Wheel(Case):
         best = os.path.dirname(HERE); was = sorted(tree(best)); v = f"{self.d}/v"; self.uv("venv", "-q", v); self.uv("pip", "install", "-q", "--offline", "--no-index", "--python", v, best); self.assertEqual(sorted(tree(best)), was, "something was left in the folder"); self.assertIn(f"{v}/bin/glass", self.run_in(f"{v}/bin/python", self.WORK))
     def test_the_file_alone(self):
         os.makedirs(f"{self.d}/m"); shutil.copy(f"{HERE}/glasspack.py", f"{self.d}/m"); env = {"PYTHONPATH": f"{self.d}/m"}; self.assertIn("older glasspack", self.run_in(sys.executable, self.WORK, env)); self.assertIn("was not found", self.run_in(sys.executable, self.WORK, env, path=self.d)); self.assertIn(EXE, self.run_in(sys.executable, self.WORK, {**env, "GLASS": EXE})); os.makedirs(f"{self.d}/b"); shutil.copy(EXE, f"{self.d}/b/glass"); self.assertIn(f"{self.d}/b/glass", self.run_in(sys.executable, self.WORK, env, path=f"{self.d}/b"))
+
+
+class Examples(unittest.TestCase):
+    """Runs examples/README.md from the top, the shell and Python each in a folder of its own, and compares what it prints with the page. GLASS_WRITE=1 writes it into the page instead."""
+    PAGE = os.path.join(os.path.dirname(HERE), "examples", "README.md")
+    def shell(self, d, code):
+        """As in a terminal 100 columns wide, where tables are aligned."""
+        a, b = pty.openpty(); fcntl.ioctl(b, termios.TIOCSWINSZ, struct.pack("4H", 50, 100, 0, 0)); env = {**os.environ, "PATH": os.path.join(d, "bin") + ":" + os.environ["PATH"], "NO_COLOR": "1", "TERM": "xterm", "HOME": d}
+        p = subprocess.Popen(["bash", "-c" if "broken" in code else "-ec", code], cwd=os.path.join(d, "try"), env=env, stdin=subprocess.DEVNULL, stdout=b, stderr=b); os.close(b); out = b""
+        while True:
+            try: x = os.read(a, 1 << 16)
+            except OSError: break  # the end, as Linux tells it
+            if not x: break
+            out += x
+        os.close(a); p.wait(); return p.returncode, out.decode().replace("\r\n", "\n")
+    def test_page(self):
+        page = get(self.PAGE).decode(); parts = re.split(r"(?ms)^(```\w+\n.*?^```\n)", page); done = {"bash": 0, "python": 0}; dirs = {}; names = {}; here = os.getcwd()
+        for l in done:
+            dirs[l] = tempfile.mkdtemp(dir=TMP); shutil.copytree(os.path.dirname(self.PAGE), os.path.join(dirs[l], "try")); os.mkdir(os.path.join(dirs[l], "bin")); os.symlink(EXE, os.path.join(dirs[l], "bin", "glass"))
+            for r, v, f in os.walk(os.path.join(dirs[l], "try"), topdown=False):  # times and permissions are part of the size
+                for n in f: os.chmod(os.path.join(r, n), 0o644); os.utime(os.path.join(r, n), (1796083200, 1796083200))
+                os.chmod(r, 0o755); os.utime(r, (1796083200, 1796083200))
+        for i, block in enumerate(parts):
+            l, _, code = block[3:].partition("\n"); code = code[:-4]
+            if i % 2 == 0 or l not in done: continue
+            if ".pandas()" in code:
+                try: import pandas  # noqa: F401
+                except ImportError: continue
+            done[l] += 1; shown = i + 2 < len(parts) and not parts[i + 1].strip() and parts[i + 2].startswith("```text\n")
+            if l == "bash": status, out = self.shell(dirs[l], code)
+            else:
+                status = 0
+                with contextlib.redirect_stdout(io.StringIO()) as f, warnings.catch_warnings():
+                    warnings.simplefilter("ignore", glasspack.Note)
+                    try: os.chdir(os.path.join(dirs[l], "try")); exec(compile(code, "examples/README.md", "exec"), names)
+                    finally: os.chdir(here)
+                out = f.getvalue()
+            out = re.sub(r" in \d+\.\d+ s\b", " in 0.01 s", out).strip("\n")
+            with self.subTest(code):
+                if "broken" not in code: self.assertEqual(status, 0, out)
+                self.assertEqual(bool(out), shown, out)
+                if os.environ.get("GLASS_WRITE") and shown: parts[i + 2] = f"```text\n{out}\n```\n"
+                elif shown: self.assertEqual(out, parts[i + 2][8:-5])
+        if os.environ.get("GLASS_WRITE"): put(self.PAGE, "".join(parts))
+        self.assertGreater(min(done.values()), 9); names.clear(); gc.collect()
 
 
 if __name__ == "__main__": unittest.main()

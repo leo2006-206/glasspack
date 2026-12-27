@@ -62,7 +62,7 @@ cargo install glasspack
 | `glass unpack logs.glass` | get everything back, byte for byte |
 | `glass verify logs.glass` | check that everything is still good |
 
-`glass --examples` shows an example of each command. AI agents can read one page made for them: `glass help agents`. Every command has `--json`. **Stuck, or looking for a recipe? See [HELP.md](HELP.md).**
+`glass --examples` shows an example of each command. AI agents can read one page made for them: `glass help agents`. Every command has `--json`. **Common tasks, in the shell and in Python: [examples](examples/). Stuck? See [HELP.md](HELP.md).**
 
 In Python:
 

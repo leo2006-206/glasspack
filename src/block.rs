@@ -179,22 +179,6 @@ impl Worker {
         eprintln!("truth {} {} {} {} {} {ratio:.3}", x.class.name(), x.data.len(), self.tmp.len(), shaped, match guess { Choice::Plain => 0, Choice::Split(_) => 1, Choice::Both(..) => 2, Choice::Cut(_) => 3 }); Ok(())
     }
 
-    /// Speed of each phase of packing `x`, in MB/s of input. For `examples/parts.rs`.
-    pub fn phases(&mut self, x: Input) -> Vec<(&'static str, f64)> {
-        let mut v = vec![]; let Some(step) = t::step_for(x.class, self.backend.context()) else { return v };
-        let mut time = |name, f: &mut dyn FnMut()| { let mut best = f64::MAX; for _ in 0..5 { let s = std::time::Instant::now(); f(); best = best.min(s.elapsed().as_secs_f64()) } v.push((name, x.data.len() as f64 / 1e6 / best)) };
-        time("choose", &mut || { let _ = self.choose(x, step); });
-        time("raw-zstd", &mut || { self.tmp.clear(); let _ = self.codec.compress(x.data, &mut self.tmp); });
-        let mut ok = false; time("encode", &mut || ok = step.encode(x, &mut self.s, &mut self.streams));
-        if ok {
-            let mut head = vec![]; time("streams-zstd", &mut || { head.clear(); let _ = Self::compress_streams(&mut *self.codec, &self.streams, &mut self.tmp, &mut head); });
-            let mut all = vec![]; for s in self.streams.iter() { all.extend_from_slice(s) }
-            let mut at = 0; let s: Vec<&[u8]> = self.streams.iter().map(|s| { at += s.len(); &all[at - s.len()..at] }).collect();
-            let mut out = vec![]; time("decode", &mut || { out.clear(); let _ = step.decode(&s, x.data.len(), &mut self.s, &mut out); });
-        }
-        v
-    }
-
     /// Packs a block into `out`. The result has been unpacked and compared.
     pub fn pack(&mut self, x: Input, out: &mut Vec<u8>) -> Result<()> { self.pack_with(x, out, &Alone) }
     /// The same, and the same bytes, with the help of other threads.
