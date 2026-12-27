@@ -53,7 +53,7 @@ fn refuses(t: &Dir, bad: &str) {
 }
 fn outside(t: &Dir, before: &[u8], bad: &str) { let now = sys::listing(&t.0); let drop_time = |b: &[u8]| text(b).split('\0').map(|l| l.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(); assert_eq!(drop_time(&now), drop_time(before), "{bad:?}: something was written outside"); for p in [r"C:\glass-hostile", r"C:\Windows\glass-hostile", r"C:\Users\Public\glass-hostile"] { assert!(!Path::new(p).exists(), "{bad:?} wrote {p}") } }
 /// How many streams a file has: 1 is its content.
-fn streams(p: &Path) -> usize { let o = Command::new("powershell").args(["-NoProfile", "-Command", &format!("@(Get-Item -LiteralPath '{}' -Stream *).Count", p.display())]).output().unwrap(); text(&o.stdout).trim().parse().unwrap() }
+fn streams(p: &Path) -> usize { let o = Command::new("powershell").args(["-NoProfile", "-Command", &format!("@(Get-Item -Force -LiteralPath '{}' -Stream *).Count", p.display())]).output().unwrap(); text(&o.stdout).trim().parse().unwrap() }
 /// 1. Security: whatever a name looks like, nothing is written outside the folder.
 #[test] fn n1_out_of_the_folder() {
     let t = Dir::new("outside"); for bad in [r"..\..\glass-hostile", r"a\..\..\glass-hostile", r"..\glass-hostile", r"C:\glass-hostile", "C:glass-hostile", "C:/glass-hostile", r"\\localhost\C$\glass-hostile", r"\\?\C:\glass-hostile", r"\\.\C:\glass-hostile", r"\??\C:\glass-hostile", r"\glass-hostile", r"z\glass-hostile", r"z/..\..\glass-hostile", r"z/..\glass-hostile", "z/.. /glass-hostile", "z/... /glass-hostile", ". ./glass-hostile", "z/C:/glass-hostile"] { refuses(&t, bad) }

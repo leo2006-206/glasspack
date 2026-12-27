@@ -148,9 +148,17 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     stays(from)?; let (a, b) = (wide(from)?, wide(to)?); let name = size_of::<u16>() * (b.len() - 1);
     // a FILE_RENAME_INFO with room for the name; readers of the old file keep it, and it may be read-only, which Windows 10 can only since 2018 (1809)
     let mut x = vec![0u64; (size_of::<FILE_RENAME_INFO>() + name).div_ceil(8) + 1]; let p = x.as_mut_ptr().cast::<FILE_RENAME_INFO>(); unsafe { (*p).FileNameLength = name as u32; std::ptr::copy_nonoverlapping(b.as_ptr(), (&raw mut (*p).FileName).cast::<u16>(), b.len()) }
-    patiently(|| { let f = open(from, DELETE | SYNCHRONIZE, true)?; let go = |flags: u32| done(unsafe { (*p).Anonymous.Flags = 1 | 2 | flags /* replace, POSIX semantics */; SetFileInformationByHandle(h(&f), FileRenameInfoEx, p.cast(), (x.len() * 8) as u32) });
+    let alone = LET_GO.lock().unwrap().take().filter(|x| x.0 == to);
+    patiently(|| { if let Some((_, was)) = &alone { if stamp_at(to, &fs::symlink_metadata(to)?)? != *was { return Err(io::Error::other("another program changed it just now, so it was left alone")) } }
+        let f = open(from, DELETE | SYNCHRONIZE, true)?; let go = |flags: u32| done(unsafe { (*p).Anonymous.Flags = 1 | 2 | flags /* replace, POSIX semantics */; SetFileInformationByHandle(h(&f), FileRenameInfoEx, p.cast(), (x.len() * 8) as u32) });
         match go(0x40).or_else(|e| if code(&e) == ERROR_INVALID_PARAMETER { go(0) } else { Err(e) }) {
         Err(e) if matches!(code(&e), ERROR_INVALID_PARAMETER | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_CALL_NOT_IMPLEMENTED) => { drop(f); done(unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }) } r => r } })
+        .map_err(|e| if alone.is_some() && matches!(code(&e), ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) { io::Error::other("another program has it open, and on this disk it cannot be replaced then") } else { e })
+}
+/// The archive that `let_go` closed, as it was then. FAT and exFAT replace nothing that is open, also not by the one who has it open.
+static LET_GO: Mutex<Option<(PathBuf, Stamp)>> = Mutex::new(None);
+pub fn let_go(held: &mut Option<File>, dest: &Path) -> io::Result<()> {
+    let Some(f) = held.as_ref().filter(|f| abilities(f) & POSIX == 0) else { return Ok(()) }; let s = stamp(f, &f.metadata()?)?; *LET_GO.lock().unwrap() = Some((dest.into(), s)); *held = None; Ok(())
 }
 pub fn take_place(_: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { replace(t, dest)?; let _ = fs::remove_file(stream(dest)); Ok(()) }
 /// The file that is not complete, and a handle of it that deletes it when it is closed: the system closes it, however the program ends. None: this disk cannot take that back; then only Ctrl-C deletes it.
