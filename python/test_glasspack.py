@@ -8,7 +8,7 @@ import glasspack, backend
 WINDOWS, MACOS, LINUX = (sys.platform == x for x in ("win32", "darwin", "linux"))
 if not WINDOWS: import fcntl, pty, resource, termios
 if not os.environ.get("GLASS"): sys.exit("name the program: GLASS=.../glass python3 " + sys.argv[0])
-EXE = os.environ["GLASS"] = os.path.abspath(os.environ["GLASS"]); TMP = tempfile.mkdtemp(prefix="glass-python-", dir=os.environ.get("GLASS_TMP")); atexit.register(shutil.rmtree, TMP, True)
+EXE = os.environ["GLASS"] = os.path.abspath(os.environ["GLASS"]); TMP = os.path.realpath(tempfile.mkdtemp(prefix="glass-python-", dir=os.environ.get("GLASS_TMP"))); POPEN = subprocess.Popen  # some tests put another in its place; atexit.register(shutil.rmtree, TMP, True)
 
 
 def put(p, b):
@@ -37,7 +37,7 @@ def processes():
             try: yield int(p.split("/")[2]), int(get(p).rsplit(b")", 1)[1].split()[1])
             except OSError: continue
     elif MACOS:
-        p = subprocess.Popen(["ps", "-axo", "pid=,ppid="], stdout=subprocess.PIPE)
+        p = POPEN(["ps", "-axo", "pid=,ppid="], stdout=subprocess.PIPE)
         for l in p.communicate()[0].splitlines():
             if int(l.split()[0]) != p.pid: yield tuple(map(int, l.split()))
     else:

@@ -22,7 +22,7 @@ fn noise(n: usize) -> Vec<u8> { let mut x = 88172645463325252u64; (0..n).map(|_|
 
 /// A folder that grows in rounds. After every add the archive must equal the folder, in every way of reading.
 fn grows(name: &str, backend: &str) {
-    let t = Dir::new(name); t.config("[commands]\n\"gzip -5\" = \"gzip -d\"\n"); let s = t.at("src");
+    let t = Dir::new(name); t.config("[commands]\n\"gzip -5\" = \"gzip -d\"\n\"gzip -n -5\" = \"gzip -d\"\n"); let s = t.at("src");
     put(&s.join("app.log"), log(0, 90_000)); put(&s.join("a/one.csv"), csv(1, 60_000)); put(&s.join("a/no-end"), "x 1\nx 2"); put(&s.join("bin"), noise(300_000)); symlink("app.log", s.join("now")).unwrap(); put(&s.join("empty"), "");
     ok(glass!(t, "pack", "src", "--backend", backend)); let first = fs::read(t.at("src.glass")).unwrap();
     for round in 1..5u64 {
@@ -51,7 +51,8 @@ fn grows(name: &str, backend: &str) {
 #[test] fn grows_xz() { grows("grows-xz", "xz:1") }
 #[test] fn grows_lz4() { grows("grows-lz4", "lz4") }
 #[test] fn grows_store() { grows("grows-store", "store") }
-#[test] fn grows_command() { grows("grows-command", "cmd:gzip -5") }
+/// macOS: the gzip there writes the time of day into what it packs from a pipe, so without -n no two archives are the same.
+#[test] fn grows_command() { grows("grows-command", if cfg!(target_os = "macos") { "cmd:gzip -n -5" } else { "cmd:gzip -5" }) }
 
 #[test] fn names_and_refusals() {
     let t = Dir::new("names"); put(&t.at("src/a.log"), log(0, 50)); put(&t.at("src/d/b.log"), log(5, 60)); ok(glass!(t, "pack", "src"));
@@ -117,7 +118,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     put(&s.join("a.log"), log(0, 5000).replace("INFO", "OOPS")); sys::time_of(t.at("again/a.log"), s.join("a.log"));
     put(&s.join("z.log"), "z\n"); err(glass!(t, "add", "src.glass", "src/.", "--delete-originals"), "changed"); assert!(s.join("a.log").exists() && s.join("z.log").exists());
     // a folder nobody may delete from: everything is still there
-    if sys::rights() { fs::remove_file(s.join("a.log")).unwrap(); put(&t.at("ro/f.log"), "f\n"); sys::chmod(t.at("ro"), 0o555).unwrap(); let o = glass!(t, "pack", "ro", "--delete-originals"); assert_eq!(o.status.code(), Some(1)); assert!(t.at("ro/f.log").exists()); sys::chmod(t.at("ro"), 0o755).unwrap() }
+    if sys::rights() { fs::remove_file(s.join("a.log")).unwrap(); put(&t.at("ro/f.log"), "f\n"); sys::chmod(t.at("ro"), 0o555).unwrap(); let o = glass!(t, "pack", "ro", "--delete-originals"); assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr)); assert!(t.at("ro/f.log").exists()); sys::chmod(t.at("ro"), 0o755).unwrap() }
 }
 
 #[test] fn commands_and_config() {

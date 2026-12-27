@@ -21,9 +21,9 @@ impl Dir {
     /// What the terminal gets, and the pipe, if one of the two goes there.
     fn term(&self, cols: u16, a: &[&str], out: To, err: To, set: &dyn Fn(&mut Command)) -> (String, String) {
         let (slave, mut master) = sys::terminal(cols); let to = |t: To| if t == Screen { slave.try_clone().unwrap().into() } else { Stdio::piped() };
-        let mut c = self.cmd(a); c.stdout(to(out)).stderr(to(err)); set(&mut c); let mut p = c.spawn().unwrap(); drop(c); drop(slave);
+        let mut c = self.cmd(a); c.stdout(to(out)).stderr(to(err)); set(&mut c); let mut p = c.spawn().unwrap(); drop(c);
         let (a, b) = (p.stdout.take(), p.stderr.take()); let other = std::thread::spawn(move || { let mut t = vec![]; if let Some(mut a) = a { a.read_to_end(&mut t).unwrap(); } if let Some(mut b) = b { b.read_to_end(&mut t).unwrap(); } t });
-        let mut t = vec![]; let mut b = [0; 65536]; while let Ok(n) = master.read(&mut b) { if n == 0 { break } t.extend_from_slice(&b[..n]) } p.wait().unwrap(); (text(&t).replace("\r\n", "\n"), text(&other.join().unwrap()))
+        let t = sys::shown(&mut master, slave, &mut p); p.wait().unwrap(); (text(&t).replace("\r\n", "\n"), text(&other.join().unwrap()))
     }
     fn see(&self, cols: u16, a: &[&str]) -> String { self.term(cols, a, Screen, Screen, &|_| {}).0 }
 }

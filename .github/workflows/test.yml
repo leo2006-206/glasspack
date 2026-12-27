@@ -45,12 +45,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]   # Apple silicon; Intel
+        part: [long, rest]
+    env:
+      LONG: review levels crew change   # about half of the time; everything else is in the other job
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --locked --no-fail-fast
+      - if: matrix.part == 'long'
+        run: cargo test --locked --no-fail-fast $(printf -- '--test %s ' $LONG)
+      - if: matrix.part == 'rest'
+        run: cargo test --locked --no-fail-fast --lib --bins $(for f in tests/*.rs; do n=$(basename $f .rs); case " $LONG " in *" $n "*) ;; *) echo --test $n;; esac; done)
   macos-package:
     if: ${{ !startsWith(github.ref_name, 'port-windows') }}
     strategy:
@@ -76,14 +82,14 @@ jobs:
       - name: Python
         run: GLASS=$PWD/target/release/glass GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
   macos-clean:
-    # Another machine, older where there is one, which gets only the finished files.
+    # Another machine, which gets only the finished files. No older system is offered any more; the oldest that the program says it runs on stands in the name of the wheel.
     needs: macos-package
     if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-windows') }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-14, from: macos-15, name: glass-macos-arm64}
+          - {os: macos-26, from: macos-15, name: glass-macos-arm64}
           - {os: macos-15-intel, from: macos-15-intel, name: glass-macos-x86_64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -93,7 +99,9 @@ jobs:
           name: wheel-${{ matrix.from }}
           path: dist
       - run: python3 -m venv new && new/bin/pip install --no-index dist/*.whl && new/bin/glass --version && new/bin/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
-      - run: tar -xzf dist/${{ matrix.name }}.tar.gz && ${{ matrix.name }}/glass pack ${{ matrix.name }} -o b.glass && ${{ matrix.name }}/glass verify b.glass ${{ matrix.name }} && otool -L ${{ matrix.name }}/glass && codesign -dv ${{ matrix.name }}/glass
+      - run: tar -xzf dist/${{ matrix.name }}.tar.gz && ${{ matrix.name }}/glass pack ${{ matrix.name }} -o b.glass && ${{ matrix.name }}/glass verify b.glass ${{ matrix.name }} && otool -L ${{ matrix.name }}/glass
+      - if: matrix.name == 'glass-macos-arm64'   # Apple silicon runs nothing that is not signed; the linker does that
+        run: codesign -v ${{ matrix.name }}/glass
   windows:
     if: ${{ !startsWith(github.ref_name, 'port-macos') }}
     strategy:

@@ -174,9 +174,9 @@ fn percent(l: &str, what: &str) -> u64 { let r = l.strip_prefix(what).unwrap_or_
 }
 /// Only Unix: a terminal of Unix, and things in a folder that are no files
 #[cfg(unix)] #[test] fn progress_as_a_bar() {
-    use std::io::Read; let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); sys::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note
-    let (slave, mut master) = sys::terminal(80); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).env("TERM", "xterm").stderr(slave).stdout(Stdio::null()).spawn().unwrap();
-    let mut s = vec![]; let _ = master.read_to_end(&mut s); assert_eq!(c.wait().unwrap().code(), Some(1)); let s = text(&s); // ends with an error when the other side is closed
+    let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); sys::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note
+    let (slave, mut master) = sys::terminal(80); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).env("TERM", "xterm").stderr(slave.try_clone().unwrap()).stdout(Stdio::null()).spawn().unwrap();
+    let s = sys::shown(&mut master, slave, &mut c); assert_eq!(c.wait().unwrap().code(), Some(1)); let s = text(&s); // ends with an error when the other side is closed
     let (bars, rest) = s.rsplit_once("\r\x1b[K").unwrap(); let v: Vec<&str> = bars.split('\r').filter(|x| !x.is_empty()).collect(); assert!(v.len() > 3, "{s:?}"); for x in &v { let x = x.strip_suffix("\x1b[K").unwrap(); assert!(x.starts_with('[') && x.len() < 80 && x.contains("] packed "), "{x:?}") }
     assert!(rest.starts_with("skipped sock") && !rest.contains('['), "{rest:?}"); // the notes come after it is gone
 }

@@ -143,7 +143,7 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 }
 /// 10. The limits hold, and the number that is told is not empty: pages of 16 KB, no /proc.
 #[test] fn n10_memory() {
-    let t = Dir::new("memory"); for i in 0..6 { t.put(&format!("d/{i}.log"), noise(i, 12 << 20)) } t.put("d/r.csv", (0..400_000).map(|i| format!("{i},{},{}\n", i * 7919 % 1003, i % 7)).collect::<String>()); let ram: f64 = t.tool("sysctl", &["-n", "hw.memsize"]).trim().parse::<f64>().unwrap() / 1048576.;
+    let t = Dir::new("memory"); for i in 0..6 { t.put(&format!("d/{i}.log"), noise(i, 12 << 20)) } t.put("d/r.csv", (0..400_000u64).map(|i| format!("{i},{},{}\n", i * 7919 % 1003, i % 7)).collect::<String>()); let ram: f64 = t.tool("sysctl", &["-n", "hw.memsize"]).trim().parse::<f64>().unwrap() / 1048576.;
     let peak = |a: &[&str]| { let o = t.cmd(a).env("GLASS_STATS", "1").output().unwrap(); let e = text(&o.stderr); assert!(o.status.success(), "{a:?} {e}"); e.lines().rev().find_map(|l| l.strip_prefix("peak ")).unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap() / 1024. };
     for (m, most) in [(&[][..], ram / 4.), (&["--memory", "300M"], 300.), (&["--memory", "300M", "-j", "64"], 300.), (&["--memory", "1G"], 1024.)] { for a in [&["pack", "d", "--force"][..], &["verify", "d.glass"], &["cat", "d.glass", "**"], &["grep", "abc", "d.glass"], &["pack", "d", "--force", "--small"]] {
         if a.contains(&"--small") && most < 600. { continue } let mb = peak(&[a, m].concat()); assert!(mb > 1. && mb < most, "{a:?} {m:?}: {mb} MB of {most}") } }
@@ -184,4 +184,9 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 #[test] fn n6_other_ways_to_end() {
     let t = Dir::new("signals"); let how = t.slowly(); let names = t.names(""); for s in [libc::SIGTERM, libc::SIGHUP] { let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, s) }; assert_eq!(c.wait().unwrap().signal(), Some(s)); assert_eq!(t.names(""), names) }
     let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
+}
+/// 3. APFS also refuses characters that its edition of Unicode does not have. Nothing else may be lost for that, and the reason is not "not UTF-8".
+#[test] fn n1_letters_that_the_disk_does_not_know() {
+    let t = Dir::new("unknown"); t.put("x.glass", made(&[(b"a", 0o644, T, File(b"1\n")), ("n\u{378}".as_bytes(), 0o644, T, File(b"2\n")), ("d\u{fdd0}/x".as_bytes(), 0o644, T, File(b"3\n")), (b"l", 0o777, T, Link(b"caf\xe9"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); let s = skipped(&e); assert!(s.len() == 2 && s.iter().all(|l| l.contains("does not know one of its letters")), "{e}"); assert_eq!(t.names("o"), ["a", "l"]);
+    assert_eq!(fs::read_link(t.at("o/l")).unwrap().as_os_str().as_bytes(), b"caf\xe9"); assert_eq!(t.ok(&["cat", "x.glass", "n\u{378}"]), "2\n"); t.ok(&["verify", "x.glass"]);
 }

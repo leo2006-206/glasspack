@@ -430,7 +430,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
     let t = Dir::new("terminal"); fs::create_dir(t.at("d")).unwrap(); sys::symlink("\x1b[31mred", t.at("d/l")).unwrap(); t.put("d/n\x1b[31m", ""); t.ok(&["pack", "d"]);
     for a in [&["ls", "-l", "d.glass"][..], &["ls", "d.glass"]] {
         let (s, mut m) = sys::terminal(0);
-        assert!(t.cmd(a).stdout(s).status().unwrap().success()); let mut b = [0; 4000]; let n = std::io::Read::read(&mut m, &mut b).unwrap(); let o = text(&b[..n]); assert!(o.contains("n?[31m") && !o.contains('\x1b') && (a.len() < 3 || o.contains("-> ?[31mred")), "{o:?}");
+        let mut p = t.cmd(a).stdout(s.try_clone().unwrap()).spawn().unwrap(); let o = text(&sys::shown(&mut m, s, &mut p)); assert!(p.wait().unwrap().success()); assert!(o.contains("n?[31m") && !o.contains('\x1b') && (a.len() < 3 || o.contains("-> ?[31mred")), "{o:?}");
     }
 }
 /// A table whose lines are so long that few fit in 64 KB is not seen as a table when the file is not called .csv.

@@ -141,6 +141,17 @@ pub fn bash(line: &str) -> Command { let mut c = Command::new(if cfg!(windows) {
     use std::os::fd::{AsRawFd, FromRawFd}; let (mut m, mut s) = (0, 0); let mut size = libc::winsize { ws_row: 24, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 }; assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
     let r = unsafe { (File::from_raw_fd(s), File::from_raw_fd(m)) }; for f in [&r.0, &r.1] { unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) }; } r
 }
+/// What a person sees on such a terminal until the program ends. `s`: the end that the program has too.
+#[cfg(all(unix, not(target_os = "macos")))] pub fn shown(m: &mut File, s: File, _: &mut Child) -> Vec<u8> { drop(s); let mut t = vec![]; let _ = io::Read::read_to_end(m, &mut t); t }
+/// macOS throws away what nobody has read when the last one closes the other end: so that is held open here until all is read. And if its buffer is full in the middle of a line end, it sends the CR twice.
+#[cfg(target_os = "macos")] pub fn shown(m: &mut File, s: File, p: &mut Child) -> Vec<u8> {
+    use std::os::fd::AsRawFd; let mut t = vec![]; let mut b = [0; 65536];
+    loop {
+        let ended = p.try_wait().unwrap().is_some(); let ready = unsafe { let mut r: libc::fd_set = std::mem::zeroed(); libc::FD_SET(m.as_raw_fd(), &mut r); let mut wait = libc::timeval { tv_sec: 0, tv_usec: 50_000 }; libc::select(m.as_raw_fd() + 1, &mut r, std::ptr::null_mut(), std::ptr::null_mut(), &mut wait) } > 0;
+        if ready { let n = io::Read::read(m, &mut b).unwrap(); t.extend_from_slice(&b[..n]) } else if ended { break }
+    }
+    drop(s); let mut o: Vec<u8> = vec![]; for (i, c) in t.iter().enumerate() { if !t[i..].starts_with(b"\r\r\n") { o.push(*c) } } o
+}
 /// The program cannot write a file longer than this: the nearest to a full disk that needs no disk.
 #[cfg(unix)] pub fn no_longer_than(c: &mut Command, n: u64) {
     use std::os::unix::process::CommandExt; unsafe { c.pre_exec(move || { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); let l = libc::rlimit { rlim_cur: n, rlim_max: n }; libc::setrlimit(libc::RLIMIT_FSIZE, &l); Ok(()) }) };
