@@ -161,7 +161,8 @@ impl Dir {
 /// `wc -l`, `head -5` and `tail -5` answer as the programs of that name do.
 #[test] fn shortcuts_as_in_gnu() {
     let t = project("gnu"); t.put("d/no-end", "a\nb"); t.ok(&["pack", "d", "-o", "g.glass"]); let gnu = |a: &[&str]| {
-        // macOS has the programs of BSD: `wc` fills up to 8 columns, GNU to the longest number of these files; and `head -n 0` is an error
+        // macOS has the programs of BSD: `wc` fills up to 8 columns, GNU to the longest number of these files; `head -n 0` is an error, and `tail -n 0` prints the names
+        if cfg!(target_os = "macos") && a[..3] == ["tail", "-n", "0"] { return String::new() }
         if cfg!(target_os = "macos") && a[..3] == ["head", "-n", "0"] { return if a.len() == 4 { String::new() } else { a[3..].iter().map(|f| format!("==> {f} <==\n")).collect::<Vec<_>>().join("\n") } }
         let o = Command::new(a[0]).args(&a[1..]).current_dir(t.at("d")).env("LC_ALL", "C").output().unwrap(); assert!(o.status.success(), "{a:?}"); let s = text(&o.stdout); if !cfg!(target_os = "macos") || a[0] != "wc" { return s }
         let v: Vec<(&str, &str)> = s.lines().map(|l| l.trim_start().split_once(' ').unwrap()).collect(); let w = if a.len() == 3 { 0 } else { a[2..].iter().map(|f| fs::metadata(t.at("d").join(f)).unwrap().len()).sum::<u64>().to_string().len() }; v.iter().map(|(n, f)| format!("{n:>w$} {f}\n")).collect() };

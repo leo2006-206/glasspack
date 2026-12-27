@@ -190,3 +190,18 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
     let t = Dir::new("unknown"); t.put("x.glass", made(&[(b"a", 0o644, T, File(b"1\n")), ("n\u{378}".as_bytes(), 0o644, T, File(b"2\n")), ("d\u{fdd0}/x".as_bytes(), 0o644, T, File(b"3\n")), (b"l", 0o777, T, Link(b"caf\xe9"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); let s = skipped(&e); assert!(s.len() == 2 && s.iter().all(|l| l.contains("does not know one of its letters")), "{e}"); assert_eq!(t.names("o"), ["a", "l"]);
     assert_eq!(fs::read_link(t.at("o/l")).unwrap().as_os_str().as_bytes(), b"caf\xe9"); assert_eq!(t.ok(&["cat", "x.glass", "n\u{378}"]), "2\n"); t.ok(&["verify", "x.glass"]);
 }
+/// 1 to 3 on disks with rules of their own: every name is either there with its content, or named with a reason; none is lost, and none is there under a name that does not open it.
+fn names_on(kind: &str, t: &Dir) {
+    let d = Disk::new(t, kind, "40m"); let names = ["a:b", "q?", "s*", "p|", "l<g>", "q\"q", "b\\s", "dot.", "space ", "CON", "con.txt", "line\nbreak", "e\u{301}", "\u{e9}", "File", "file", "\u{c4}/x", "\u{e4}/y", "\u{4e2d}\u{6587}", "\u{1f438}", "good"];
+    let text_of: Vec<String> = (0..names.len()).map(|i| format!("{i}\n")).collect(); let list: Vec<(&[u8], u32, (i64, u32), forge::What)> = names.iter().zip(&text_of).map(|(n, c)| (n.as_bytes(), 0o644, T, File(c.as_bytes()))).collect(); t.put("x.glass", made(&list));
+    for (o, there) in [("disk/new", false), ("disk/there", true)] {
+        if there { t.put("disk/there/mine", "mine\n") } let r = t.run(&["unpack", "x.glass", "-o", o]); let e = text(&r.stderr); let mut left = 0;
+        for (n, c) in names.iter().zip(&text_of) {
+            let said = e.contains(&format!("not unpacked: {}: ", n.replace('\n', "\\n"))) || e.contains(&format!("not unpacked: {n}: ")); let is = fs::read_to_string(t.at(o).join(n)).ok(); if said { left += 1; assert_ne!(is.as_ref(), Some(c), "{kind} {n:?}") } else { assert_eq!(is.as_ref(), Some(c), "{kind} {n:?}: {e}") }
+        }
+        assert_eq!(r.status.code(), Some((left > 0) as i32), "{kind} {e}"); assert_eq!(sys::files(&t.at(o)).iter().filter(|f| !f.contains("._")).count(), names.len() - left + there as usize, "{kind} {e}"); eprintln!("{kind}: {left} left out: {e}"); assert_eq!(t.get(&format!("{o}/good")), format!("{}\n", names.len() - 1));
+    } assert!(!t.names("disk").iter().any(|n| n.starts_with(".glass")), "{:?}", t.names("disk")); drop(d);
+}
+#[test] fn n3_names_on_exfat() { names_on("ExFAT", &Dir::new("names-exfat")) }
+#[test] fn n3_names_on_fat() { names_on("MS-DOS FAT32", &Dir::new("names-fat")) }
+#[test] fn n1_names_on_hfs() { names_on("HFS+", &Dir::new("names-hfs")) }

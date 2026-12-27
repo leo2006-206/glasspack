@@ -150,7 +150,7 @@ fn program(d: &mut Dice, n: usize) -> Vec<u8> { let mut v = b"\x7fELF\x02\x01\x0
 
 /// A backend that sleeps, so that a run takes some seconds: 40 files of 1 MB that are not alike.
 fn slowly(t: &Dir) -> [&'static str; 4] {
-    t.put("slow.sh", "sleep 0.07; exec gzip -1"); t.put("back.sh", "sleep 0.15; exec gzip -d"); t.put("home/glasspack/config.toml", "[commands]\n\"sh slow.sh\" = \"sh back.sh\"\n"); let mut d = Dice(3);
+    t.put("slow.sh", if cfg!(target_os = "macos") { "sleep 0.07; exec gzip -n -1" } else { "sleep 0.07; exec gzip -1" }); /* there gzip writes the time of day into it without -n */ t.put("back.sh", "sleep 0.15; exec gzip -d"); t.put("home/glasspack/config.toml", "[commands]\n\"sh slow.sh\" = \"sh back.sh\"\n"); let mut d = Dice(3);
     for i in 0..40 { t.put(&format!("d/f{i:02}.txt"), (0..30_000).map(|_| format!("{:x} {:x}\n", d.roll(1 << 62), d.roll(1 << 50))).collect::<String>()) } ["--backend", "cmd:sh slow.sh", "-j", "1"]
 }
 /// Is it `packed 40%, 2.1 of 5.2 MB, about 8 s left`? Gives the percent.
