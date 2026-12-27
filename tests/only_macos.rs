@@ -152,3 +152,36 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 #[test] fn locks_between_programs() {
     let t = Dir::new("locks"); t.put("d/a", "a\n"); t.put("b", "b\n"); t.ok(&["pack", "d"]); let f = fs::File::open(t.at("d.glass")).unwrap(); sys::lock(&f); assert!(t.says(&["add", "d.glass", "b"], 2).contains("error[busy]")); assert_eq!(t.ok(&["cat", "d.glass", "a"]), "a\n"); drop(f); t.ok(&["add", "d.glass", "b"]);
 }
+/// 1. Letters with rules of their own: whatever the disk takes for one, nothing is lost without a word. What it keeps apart comes back twice, else the second is named.
+#[test] fn n1_letters_with_rules_of_their_own() {
+    let t = Dir::new("letters"); for (i, (a, b)) in [("k", "\u{212a}"), ("s", "\u{17f}"), ("ss", "\u{df}"), ("fi", "\u{fb01}"), ("\u{3c3}", "\u{3c2}"), ("i", "\u{131}"), ("i", "\u{130}"), ("\u{8c48}", "\u{f900}"), (";", "\u{37e}"), ("a\u{200d}", "a"), ("\u{1e9e}", "\u{df}"), ("\u{390}", "\u{3b9}\u{308}\u{301}")].iter().enumerate() { for (a, b) in [(a, b), (b, a)] {
+        t.put("x.glass", made(&[(format!("{a}/in").as_bytes(), 0o644, T, File(b"1\n")), (b"z/x", 0o644, T, File(b"2\n")), (format!("z/{a}").as_bytes(), 0o644, T, File(b"first\n")), (format!("z/{b}").as_bytes(), 0o644, T, File(b"second\n"))])); let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); let s = skipped(&e);
+        assert_eq!(fs::read_to_string(t.at(&format!("o/z/{a}"))).unwrap(), "first\n", "{i}"); let n = sys::files(&t.at("o")).len(); assert!(s.is_empty() && n == 4 && o.status.code() == Some(0) || s.len() == 1 && s[0].starts_with(&format!("z/{b}: ")) && n == 3 && o.status.code() == Some(1), "{i} {a} {b}: {n} {e}"); eprintln!("{a:?} {b:?}: {}", if n == 4 { "two files" } else { "one" }); clean(&t.at("o"));
+    } }
+    // nothing of the trial stays
+    assert!(!t.names("").iter().any(|n| n.starts_with(".glass")), "{:?}", t.names(""));
+}
+/// 2. Folders that are one here, with entries of their own and folders in them; into a new folder, an empty one, and one that has something. Their permissions and times are those of the first.
+#[test] fn n2_folders_that_meet() {
+    let t = Dir::new("folders"); let far = (1_600_000_000, 0); t.put("x.glass", made(&[(b"Dir", 0o750, T, Folder), (b"Dir/a", 0o644, T, File(b"1\n")), (b"Dir/sub", 0o700, T, Folder), (b"Dir/sub/c", 0o644, T, File(b"2\n")), (b"dir", 0o500, far, Folder), (b"dir/b", 0o644, T, File(b"3\n")), (b"dir/sub", 0o500, far, Folder), (b"dir/sub/d", 0o644, T, File(b"4\n")), (b"dir/Sub/e", 0o644, T, File(b"5\n")), (b"dir/own/f", 0o644, T, File(b"6\n"))]));
+    for o in ["new", "empty", "there", "same"] {
+        match o { "empty" => fs::create_dir(t.at(o)).unwrap(), "there" => t.put("there/mine", "mine\n"), "same" => t.put("same/dIR/mine", "mine\n"), _ => {} }
+        let e = t.says(&["unpack", "x.glass", "-o", o], 0); assert!(skipped(&e).is_empty() && e.contains("Dir and dir"), "{o} {e}"); for (n, c) in [("Dir/a", "1\n"), ("Dir/b", "3\n"), ("Dir/sub/c", "2\n"), ("Dir/sub/d", "4\n"), ("Dir/sub/e", "5\n"), ("Dir/own/f", "6\n")] { assert_eq!(t.get(&format!("{o}/{n}")), c, "{o}") }
+        assert_eq!(t.names(o).len(), if o == "there" { 2 } else { 1 }); if o != "same" { use sys::Meta; let m = fs::metadata(t.at(&format!("{o}/Dir"))).unwrap(); assert_eq!((m.mode() & 0o777, m.mtime()), (0o750, T.0), "{o}") } assert!(!fs::read_dir(t.at(o)).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with('.')));
+    }
+    assert!(t.says(&["unpack", "x.glass", "-o", "there"], 2).contains("error[exists]")); assert_eq!(t.get("there/mine"), "mine\n"); t.says(&["unpack", "x.glass", "dir/b", "Dir/a", "-o", "two"], 0); assert_eq!(sys::files(&t.at("two")).len(), 2);
+}
+/// Times that no disk here can hold become the nearest that it can; those that it can hold come back. Never an error.
+#[test] fn times_far_away() {
+    use sys::Meta; let t = Dir::new("times"); let d = Disk::new(&t, "HFS+", "8m"); for (s, n) in [(0, 0), (-1, 999_999_999), (-2_000_000_000, 1), (4_000_000_000, 5), (-9_000_000_000, 0), (9_000_000_000, 0), (-20_000_000_000, 0), (253_402_300_799, 0), (i64::MIN, 0), (i64::MAX, 999_999_999)] {
+        t.put("x.glass", made(&[(b"d", 0o755, (s, n), Folder), (b"d/f", 0o644, (s, n), File(b"x\n")), (b"d/l", 0o777, (s, n), Link(b"f"))]));
+        for o in ["o", "disk/o"] { t.ok(&["unpack", "x.glass", "-o", o]); for f in ["d", "d/f", "d/l"] {
+            let m = fs::symlink_metadata(t.at(o).join(f)).unwrap(); eprintln!("{o}/{f}: {s}.{n:09} is {}.{:09}", m.mtime(), m.mtime_nsec()); let (from, to) = if o == "o" { (-9_223_372_036, 9_223_372_035) } else { (-2_082_844_800, 2_212_122_495) }; if (from..=to).contains(&s) { assert_eq!(m.mtime(), s, "{o}/{f}"); if o == "o" { assert_eq!(m.mtime_nsec(), n as i64) } } else { assert_eq!(m.mtime().signum(), s.signum(), "{o}/{f}: {s} is {}", m.mtime()) }
+        } clean(&t.at(o)) }
+    } drop(d);
+}
+/// 6. `kill` and a window that is closed are as Ctrl-C; what `nohup` protects goes on.
+#[test] fn n6_other_ways_to_end() {
+    let t = Dir::new("signals"); let how = t.slowly(); let names = t.names(""); for s in [libc::SIGTERM, libc::SIGHUP] { let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, s) }; assert_eq!(c.wait().unwrap().signal(), Some(s)); assert_eq!(t.names(""), names) }
+    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
+}
