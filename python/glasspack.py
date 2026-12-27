@@ -25,7 +25,7 @@ as a Python warning of the class `glasspack.Note`; to silence it: warnings.simpl
 """
 from __future__ import annotations
 
-import _thread, atexit, base64, csv, decimal, io, itertools, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, warnings
+import _thread, atexit, base64, csv, decimal, errno, io, itertools, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, warnings
 from typing import Any, BinaryIO, Callable, Generic, IO, Iterable, Iterator, NamedTuple, Sequence, TypeVar, Union
 
 __version__ = "source"  # the wheel has the number from Cargo.toml here
@@ -125,18 +125,54 @@ class Match(NamedTuple("Match", [("file", str), ("line", int), ("text", str)])):
 # --- The system --------------------------------------------------------------------------------------------------------------------------
 # What differs between operating systems, and nothing else here does.
 
-if sys.platform == "win32":  # NOT WRITTEN YET. What each function promises stands beside the one for the other systems.
+if sys.platform == "win32":  # What each function promises stands beside the one for the other systems.
     _PROGRAM = "glass.exe"
 
-    def _scratch() -> IO[bytes]: raise NotImplementedError("a file that is gone when it is closed; _looker must be able to open it again")
-    def _looker(f: IO[bytes]) -> tuple[Callable[[int], bytes], Callable[[], None]]: raise NotImplementedError("there is no os.pread: open the file a second time, by its name")
-    def _wait(f: IO[bytes]) -> None: raise NotImplementedError("select knows no pipes: PeekNamedPipe now and then, until there is something or it fails")
-    def _hold(path: bytes) -> IO[bytes] | None: raise NotImplementedError("LockFileEx, a shared lock on the byte that `lock` in src/os/windows.rs takes")
-    def _gone(e: OSError) -> bool: raise NotImplementedError("BrokenPipeError, but also OSError with errno EINVAL")
-    def _killed(code: int) -> tuple[str, str | None] | None: raise NotImplementedError("codes such as 0xC0000005 and 0xC000013A")
+    import ctypes, msvcrt
+    from ctypes import wintypes as _w
+    _system = ctypes.WinDLL("kernel32", use_last_error=True); _system.CreateFileW.restype = _system.GetStdHandle.restype = _w.HANDLE
+    _system.CreateFileW.argtypes = [_w.LPCWSTR, _w.DWORD, _w.DWORD, ctypes.c_void_p, _w.DWORD, _w.DWORD, _w.HANDLE]
+    _system.PeekNamedPipe.argtypes = [_w.HANDLE, ctypes.c_void_p, _w.DWORD, ctypes.c_void_p, ctypes.POINTER(_w.DWORD), ctypes.c_void_p]
+
+    class _Overlapped(ctypes.Structure): _fields_ = [("internal", ctypes.c_size_t), ("high", ctypes.c_size_t), ("offset", _w.DWORD), ("offset_high", _w.DWORD), ("event", _w.HANDLE)]
+    _system.LockFileEx.argtypes = [_w.HANDLE, _w.DWORD, _w.DWORD, _w.DWORD, _w.DWORD, ctypes.POINTER(_Overlapped)]
+
+    def _popen(args: list[Any], **k: Any) -> subprocess.Popen[bytes]:
+        try: args = [a if isinstance(a, str) else a.decode("utf-8", "surrogatepass") for a in args]
+        except UnicodeDecodeError: raise Error("name", "Windows passes only text to a program, and this name is none", "give a pattern, with ? for each odd byte") from None
+        alone = 0 if _system.GetConsoleCP() else subprocess.CREATE_NO_WINDOW  # a program with windows has no console: then none should open
+        return subprocess.Popen(args, creationflags=alone, **k)
+
+    def _scratch() -> IO[bytes]: return tempfile.TemporaryFile()
+
+    def _looker(f: IO[bytes]) -> tuple[Callable[[int], bytes], Callable[[], None]]:
+        # opened again: what is only a copy of `f` shares the place where the other process writes. O_TEMPORARY, or it cannot be opened while it is to be deleted
+        fd = os.open(f.name, os.O_RDONLY | os.O_BINARY | os.O_TEMPORARY | os.O_NOINHERIT)
+        def read(at: int) -> bytes: os.lseek(fd, at, os.SEEK_SET); return os.read(fd, 1 << 16)
+        return read, lambda: os.close(fd)
+
+    def _wait(f: IO[bytes]) -> None:
+        h = msvcrt.get_osfhandle(f.fileno()); n = _w.DWORD(); wait = 0.001
+        while _system.PeekNamedPipe(h, None, 0, None, ctypes.byref(n), None) and not n.value: time.sleep(wait); wait = min(wait * 1.5, 0.05)
+
+    def _hold(path: bytes) -> IO[bytes] | None:
+        h = _system.CreateFileW(os.fsdecode(path), 0x80000000, 7, None, 3, 0, None)  # to read; others may do what they like, also replace it
+        if h is None or h == _w.HANDLE(-1).value: return None
+        f = os.fdopen(msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY), "rb"); _system.LockFileEx(h, 1, 0, 1, 0, ctypes.byref(_Overlapped(offset_high=1 << 30))); return f
+
+    def _gone(e: OSError) -> bool: return isinstance(e, BrokenPipeError) or e.errno == errno.EINVAL
+
+    def _killed(code: int) -> tuple[str, str | None] | None:
+        code &= 0xffffffff
+        if code < 0xc0000000: return None
+        return {0xc000013a: ("Ctrl-C", None), 0xc0000017: ("Windows", "there was no memory left: give a smaller `memory`"), 0xc0000409: ("itself", "it may have been out of memory: give a smaller `memory`")}.get(code, (f"Windows, with the code 0x{code:X}", None))
 
 else:
     _PROGRAM = "glass"
+
+    def _popen(args: list[Any], **k: Any) -> subprocess.Popen[bytes]:
+        """Starts the program with these words; a name or path is given in bytes."""
+        return subprocess.Popen(args, **k)
 
     def _scratch() -> IO[bytes]:
         """An empty file for this process and those it starts, which nobody else sees and which is gone when it is closed."""
@@ -274,7 +310,7 @@ class _Run:
                 lock = _hold(owner._path)  # so nobody may remove it between the question and the answer
                 if one not in owner: raise Error("no-file", f"the archive has no file {_str(one)}", "one name is wanted here, not a pattern; .files() gives the names")
             with _Later():
-                try: self.p = subprocess.Popen([exe, *([] if self.raw else [b"--json"]), *self.args], stdin=subprocess.PIPE if self.feeds else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.err, bufsize=0)
+                try: self.p = _popen([exe, *([] if self.raw else [b"--json"]), *self.args], stdin=subprocess.PIPE if self.feeds else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.err, bufsize=0)
                 except OSError as e: raise Error("no-program", f"{exe} does not run: {e.strerror}", "install glasspack again, or set the environment variable GLASS to its program") from None
                 _live.add(self)
             if b"--progress=lines" in self.args: self.watch()

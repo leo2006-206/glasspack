@@ -36,7 +36,8 @@ def build(target):
     if not shutil.which("cargo"): raise SystemExit("glasspack is written in Rust, and there is no cargo here: install Rust (https://rustup.rs), or install a ready wheel")
     home = os.path.expanduser("~")
     env = {**os.environ, "CARGO_TARGET_DIR": target, "CARGO_PROFILE_RELEASE_STRIP": "debuginfo"}  # what debuggers need, five sixths of the file; the program does the same without
-    if "RUSTFLAGS" not in env and "CARGO_ENCODED_RUSTFLAGS" not in env: env["CARGO_ENCODED_RUSTFLAGS"] = f"--remap-path-prefix={home}=~"  # messages name source files: without whose computer it was
+    if "RUSTFLAGS" not in env and "CARGO_ENCODED_RUSTFLAGS" not in env: env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([f"--remap-path-prefix={home}=~",  # messages name source files: without whose computer it was
+        *(["-Ctarget-feature=+crt-static"] if os.name == "nt" else [])])  # Windows: see .cargo/config.toml, which this replaces
     if subprocess.run(["cargo", "build", "--release", "--locked", "--bin", "glass"], cwd=ROOT, env=env, stdout=sys.stderr).returncode: raise SystemExit("cargo could not build glasspack; what it says is above")
     return os.path.join(target, "release", "glass" + (sysconfig.get_config_var("EXE") or ""))
 
@@ -44,7 +45,13 @@ def build(target):
 def platform(exe):
     """The systems that the program runs on, as the name of a wheel says it."""
     here = re.sub(r"[-.]", "_", sysconfig.get_platform())
-    return linux(exe, here) if here.startswith("linux_") else macos(exe, here) if here.startswith("macosx_") else here
+    return linux(exe, here) if here.startswith("linux_") else macos(exe, here) if here.startswith("macosx_") else windows(exe) if here.startswith("win") else here
+
+
+def windows(exe):
+    """What the program was built for; the Python that builds can be of another kind."""
+    with open(exe, "rb") as f: b = f.read(4096)
+    at = int.from_bytes(b[60:64], "little"); return {0x8664: "win_amd64", 0xaa64: "win_arm64", 0x14c: "win32"}[int.from_bytes(b[at + 4:at + 6], "little")]
 
 
 def macos(exe, here):
