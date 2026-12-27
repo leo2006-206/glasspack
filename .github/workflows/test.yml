@@ -126,4 +126,5 @@ jobs:
           path: dist
       - run: python -m venv new; new/Scripts/pip install --no-index (Get-Item dist/*.whl).FullName; new/Scripts/glass --version; new/Scripts/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
       - run: Expand-Archive dist/glass-windows-x86_64.zip here; cd here; glass-windows-x86_64/glass pack glass-windows-x86_64 -o b.glass; if ($LASTEXITCODE) { exit 1 }; glass-windows-x86_64/glass verify b.glass glass-windows-x86_64; if ($LASTEXITCODE) { exit 1 }
+      - run: Start-Service docker   # it is not always up yet
       - run: docker run --rm -v "${PWD}\here:C:\here" -w C:\here mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd /c "glass-windows-x86_64\glass.exe --version && glass-windows-x86_64\glass.exe unpack b.glass -o C:\out && glass-windows-x86_64\glass.exe verify b.glass C:\out"
