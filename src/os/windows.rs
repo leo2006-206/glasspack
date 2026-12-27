@@ -107,10 +107,10 @@ pub fn typed_here(help: &str) -> Cow<'_, str> {
     }
     let o = o.replace("put the whole condition in '...', and texts inside it in \"...\"", "put the whole condition in \"...\", and texts inside it in '...'"); if o == help { help.into() } else { o.into() }
 }
-/// These work in cmd.exe and in PowerShell, but for the second one.
-pub fn to_make_dir(p: &str) -> String { format!("mkdir {p}") }
-pub fn to_touch(p: &str) -> String { format!("powershell (Get-Item {}).LastWriteTime=Get-Date", if p.starts_with('"') { format!("'{}'", p.trim_matches('"').replace('\'', "''")) } else { p.into() }) }
-pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("move {from} {to}   and then: {then}") }
+// These work in cmd and in PowerShell. `mkdir` and `move` of cmd take what follows a `/` for an option.
+pub fn to_make_dir(p: &str) -> String { format!("mkdir {}", p.replace('/', "\\")) }
+pub fn to_touch(p: &str) -> String { let p = if p.starts_with('\'') { p.into() } else { format!("'{}'", p.trim_matches('"').replace('\'', "''")) }; format!("powershell \"(Get-Item -Force -LiteralPath {}).LastWriteTime=Get-Date\"", p.replace('/', "\\")) }
+pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("move {} {}   and then: {then}", from.replace('/', "\\"), to.replace('/', "\\")) }
 
 // ---- new files
 pub fn new_file(p: &Path) -> io::Result<File> { OpenOptions::new().read(true).write(true).create_new(true).open(p) }

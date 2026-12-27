@@ -258,3 +258,24 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     for n in [100, 1000, 7000] { fine(&["query", "d.glass", "100.jsonl", "--where", &format!("{}a = 1{}", "(".repeat(n), ")".repeat(n))]); fine(&["query", "d.glass", "100.jsonl", "--where", &format!("{}a = 1", "not ".repeat(n))]); fine(&["grep", &format!("{}a{}", "(".repeat(n), ")".repeat(n)), "d.glass"]) }
     let folders = vec!["f"; 300].join("/"); t.put(&format!("deep/{folders}/x"), "x\n"); t.ok(&["pack", "deep"]); t.ok(&["unpack", "deep.glass", "-o", "o"]); assert_eq!(t.get(&format!("o/{folders}/x")), "x\n"); assert_eq!(t.run(&["pack", "deep", "-o", "e.glass", "--delete-originals"]).status.code(), Some(0));
 }
+/// Not in the list of cases: here every reading or writing at a place also moves the place where a file stands for `Read` and `Write`. `add` reads the end of the archive between two writings: were they not at places too, blocks would stand where nobody looks for them.
+#[test] fn n18_reading_moves_the_place() {
+    let t = Dir::new("place"); t.put("d/0.log", noise(100, 6 << 20)); t.ok(&["pack", "d"]);
+    for i in 1..5 { t.put(&format!("d/{i}.log"), noise(i, 6 << 20)); t.ok(&["add", "d.glass", "d/.", "--force", "-j", ["1", "4"][i as usize % 2]]); t.ok(&["verify", "d.glass", "d"]); }
+    t.ok(&["unpack", "d.glass", "-o", "o"]); sys::same(&t.at("d"), &t.at("o")); t.ok(&["compact", "d.glass", "-o", "c.glass"]); t.ok(&["verify", "c.glass", "d"]);
+}
+/// What a message tells to type works as it stands in cmd and in PowerShell, with `/` and a space in the path.
+#[test] fn n18_advice_in_both_shells() {
+    let t = Dir::new("typed"); let shells: [&dyn Fn(&str) -> Output; 2] = [&|l| t.shell(l), &|l| Command::new("powershell").args(["-NoProfile", "-Command", l]).current_dir(&t.0).env("PATH", path()).env("XDG_CONFIG_HOME", t.at("home")).stdin(Stdio::null()).output().unwrap()];
+    for (i, sh) in shells.iter().enumerate() {
+        let run = |l: &str| { let o = sh(l); assert!(o.status.success(), "{i} {l}: {} {}", text(&o.stdout), text(&o.stderr)) }; let k = format!("s{i}"); t.put(&format!("{k}/my d/a b.log"), "one\n"); let (d, a) = (format!("{k}/my d"), format!("{k}/my d.glass"));
+        // a folder that is not there
+        t.ok(&["pack", &d]); let e = t.says(&["unpack", &a, "--partial", "-o", &format!("{k}/new one/x")], 2); let l = e.split("make it first: ").nth(1).unwrap_or_else(|| panic!("{e}")).lines().next().unwrap().to_string(); run(&l); assert!(t.at(&format!("{k}/new one")).is_dir(), "{l}");
+        // the same size and time, other content
+        let m = fs::metadata(t.at(&format!("{d}/a b.log"))).unwrap(); t.put(&format!("{d}/a b.log"), "two\n"); sys::time(t.at(&format!("{d}/a b.log")), m.mtime(), m.mtime_nsec());
+        let e = t.says(&["add", &a, &format!("{d}/."), "--delete-originals"], 2); let l = e.split("new version: ").nth(1).unwrap_or_else(|| panic!("{e}")).split(" and run").next().unwrap().to_string(); run(&l); assert!(fs::metadata(t.at(&format!("{d}/a b.log"))).unwrap().modified().unwrap() > m.modified().unwrap(), "{l}");
+        // what an interrupted run left; both commands
+        fs::rename(t.at(&d), t.at(&format!("{d}.glass-deleting"))).unwrap(); let e = t.says(&["pack", &d], 2); let l = e.split("compared first: ").nth(1).unwrap_or_else(|| panic!("{e}")).lines().next().unwrap().to_string(); let (one, two) = l.split_once("   and then: ").unwrap(); run(one); assert!(t.at(&format!("{d}/a b.log")).exists(), "{one}"); run(&format!("{two} --force"));
+        assert!(!t.at(&format!("{d}/a b.log")).exists()); assert_eq!(t.ok(&["cat", &a]), "two\n");
+    }
+}
