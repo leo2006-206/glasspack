@@ -1,6 +1,6 @@
 """Makes the wheel: one file with the module glasspack.py and the program glass. pip calls `build_wheel`; by hand:
 
-    python3 python/backend.py FOLDER            builds the program and writes FOLDER/glass-VERSION-py3-none-PLATFORM.whl
+    python3 python/backend.py FOLDER            builds the program and writes FOLDER/glasspack-VERSION-py3-none-PLATFORM.whl
 
 It needs Rust (cargo), and nothing else for Python. The program is built in a temporary folder, or in $CARGO_TARGET_DIR if that is set.
 """
@@ -8,6 +8,19 @@ import base64, hashlib, os, re, shutil, subprocess, sys, sysconfig, tempfile, zi
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LICENSES = ["LICENSE", "THIRD-PARTY-LICENSES.md"]
+ABOUT = """Project-URL: Source, HOME
+Project-URL: Help, HOME/blob/main/HELP.md
+Project-URL: Changes, HOME/blob/main/CHANGELOG.md
+Project-URL: Issues, HOME/issues
+Keywords: compression,archive,logs,csv,json
+Classifier: Development Status :: 4 - Beta
+Classifier: Environment :: Console
+Classifier: Intended Audience :: Developers
+Classifier: Operating System :: POSIX :: Linux
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Rust
+Classifier: Topic :: System :: Archiving :: Compression
+"""
 
 
 def read(name):
@@ -43,7 +56,7 @@ def wheel(folder, exe):
     module, n = re.subn(r'^__version__ = "source".*$', f'__version__ = "{version}"', read("python/glasspack.py"), flags=re.M)
     if n != 1: raise SystemExit("glasspack.py has no line for the version")
     with open(exe, "rb") as f: program = f.read()
-    meta = f"Metadata-Version: 2.4\nName: glasspack\nVersion: {version}\nSummary: {cargo('description')}\nLicense-Expression: MIT\n{''.join(f'License-File: {x}' + chr(10) for x in LICENSES)}Project-URL: Source, {cargo('repository')}\nRequires-Python: >=3.10\nDescription-Content-Type: text/markdown\n\n{read('python/README.md')}"
+    meta = f"Metadata-Version: 2.4\nName: glasspack\nVersion: {version}\nSummary: {cargo('description')}\nLicense-Expression: MIT\n{''.join(f'License-File: {x}' + chr(10) for x in LICENSES)}{ABOUT.replace('HOME', cargo('repository'))}Requires-Python: >=3.10\nDescription-Content-Type: text/markdown\n\n{read('python/README.md')}"
     files = [("glasspack.py", module.encode(), 0o644), (f"glasspack-{version}.data/scripts/{os.path.basename(exe)}", program, 0o755), (f"{info}/METADATA", meta.encode(), 0o644),
              (f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: glasspack {version}\nRoot-Is-Purelib: false\nTag: {tag}\n".encode(), 0o644), *[(f"{info}/licenses/{x}", read(x).encode(), 0o644) for x in LICENSES]]
     record = "".join(f"{p},sha256={base64.urlsafe_b64encode(hashlib.sha256(b).digest()).rstrip(b'=').decode()},{len(b)}\n" for p, b, _ in files) + f"{info}/RECORD,,\n"

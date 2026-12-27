@@ -2,6 +2,8 @@
 
 Small archives of text-like files (logs, CSV, JSON, text) that can be read, searched and queried without unpacking them.
 
+[Benchmarks and more](https://github.com/leo2006-206/glasspack) · [Help and recipes](https://github.com/leo2006-206/glasspack/blob/main/HELP.md)
+
     pip install glasspack
 
 That brings both the module, `import glasspack`, and the program, `glass` in the shell. It needs Python 3.10 or later and nothing else, on Linux with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9).

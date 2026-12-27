@@ -1,3 +1,6 @@
+#[cfg(not(target_os = "linux"))]
+compile_error!("glasspack runs only on Linux for now");
+
 pub mod add;
 pub mod backend;
 pub mod block;

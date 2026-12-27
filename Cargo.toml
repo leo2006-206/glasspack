@@ -6,6 +6,9 @@ license = "MIT"
 repository = "https://github.com/leo2006-206/glasspack"
 readme = "README.md"
 description = "Packs folders of logs, CSV, JSON and text into small archives that can still be read, searched and queried"
+keywords = ["compression", "archive", "logs", "csv", "json"]
+categories = ["command-line-utilities", "compression"]
+include = ["/src", "/LICENSE", "/THIRD-PARTY-LICENSES.md", "/README.md"]   # what crates.io gets
 
 [[bin]]
 name = "glass"

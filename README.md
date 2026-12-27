@@ -33,15 +33,23 @@ time,host,path,status,ms
 
 ## Install
 
+**Linux on x86-64 only, for now**, with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9, and newer). macOS and Windows are planned.
+
+**With Python 3.10 or later:** the command `glass` and the Python module `glasspack`.
 ```bash
 pip install glasspack
 ```
 
-This brings the command `glass` and the Python module `glasspack`. It needs Python 3.10 or later and nothing else.
+**Without Python:** only the command, as one file.
+```bash
+curl -L https://github.com/leo2006-206/glasspack/releases/latest/download/glass-linux-x86_64.tar.gz | tar -xz
+install -D glass-linux-x86_64/glass ~/.local/bin/glass
+```
 
-**Linux on x86-64 only, for now**, with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9, and newer). macOS and Windows are planned.
-
-From the source, with [Rust](https://rustup.rs) and a C compiler: `pip install .`, or only the command: `cargo install --path .`
+**With [Rust](https://rustup.rs) and a C compiler:** only the command, built on your computer.
+```bash
+cargo install glasspack
+```
 
 ## What you can do
 
