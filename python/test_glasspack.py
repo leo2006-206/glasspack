@@ -564,6 +564,7 @@ class Wheel(Case):
     def test_the_file_alone(self):
         os.makedirs(f"{self.d}/m"); shutil.copy(f"{HERE}/glasspack.py", f"{self.d}/m"); env = {"PYTHONPATH": f"{self.d}/m"}; self.assertIn("older glasspack", self.run_in(sys.executable, self.WORK, {**env, "GLASS": f"{self.d}/old/{OLD}"} if WINDOWS else env)); self.assertIn("was not found", self.run_in(sys.executable, self.WORK, env, path=self.d))
         if WINDOWS: self.assertIn("was not found", self.run_in(sys.executable, self.WORK, env, path=self.old()))  # a .bat is not taken from the PATH: cmd would read the names of files as commands
+        shutil.copy(EXE, f"{self.d}/{PROGRAM}"); self.assertIn("was not found", self.run_in(sys.executable, self.WORK, env, path=f"{self.d}/m")); os.remove(f"{self.d}/{PROGRAM}")  # never from the current folder: anybody may have put it there
         self.assertIn(EXE.replace("\\", "/"), self.run_in(sys.executable, self.WORK, {**env, "GLASS": EXE})); os.makedirs(f"{self.d}/b"); shutil.copy(EXE, f"{self.d}/b/{PROGRAM}"); self.assertIn(f"{self.d}/b/{PROGRAM}".replace("\\", "/"), self.run_in(sys.executable, self.WORK, env, path=f"{self.d}/b"))
 
 
