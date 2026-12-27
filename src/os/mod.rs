@@ -22,7 +22,7 @@ use std::{borrow::Cow, ffi::OsStr, fs::{self, File, Metadata}, io, mem::Manually
 /// something else: Windows `C:x`, `a:b`, `..\x`, `CON`, `name.`; the caller has the name in front of it. `Archive::check_paths` has refused empty parts, `.`, `..` and NUL before. Looks only at the name, not at the disk.
 #[inline] pub fn path_of(name: &[u8]) -> Result<Cow<'_, Path>, String> { sys::path_of(name) }
 /// Which of these names cannot get a file of their own in the folder `dest` (which need not be there yet; then the disk is that of the folder around it), each with the reason: those that `path_of` refuses, those that
-/// the disk would refuse, and those that it takes for the same as an EARLIER one (`File` and `file`, or the same letters written with other code points). `unpack` leaves them out, names them, and ends with 1.
+/// the disk would refuse, and those that it takes for the same as an EARLIER one (`File` and `file`, or the same letters written with other code points). `unpack` leaves them out, names them, and ends with 1; if that is all there is, it makes no folder.
 /// Given are the number of the entry, its name, and whether it is a folder; two folders that are one on the disk do no harm by themselves, but files in them can meet. Linux: none, without a look; if a disk there
 /// does take two names for one, making the second one fails and nothing is unpacked.
 #[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
@@ -194,9 +194,9 @@ pub fn begin() { sys::begin() }
 pub fn give_back_from(bytes: usize) { sys::give_back_from(bytes) }
 /// Main memory of the computer, in bytes.
 pub fn memory() -> Option<usize> { sys::memory() }
-/// The most memory that this program has had so far, for people; empty: not known.
+/// The most memory that this program has had so far, for people; empty: not known, a number and `kB`, which tests read.
 pub fn peak() -> String { sys::peak() }
-/// The folder for settings of programs, in which ours is `glasspack/config.toml`.
+/// The folder for settings of programs, in which ours is `glasspack/config.toml`. On every system `XDG_CONFIG_HOME` goes first, if it is an absolute path: the tests need it.
 pub fn config_dir() -> Option<PathBuf> { sys::config_dir() }
 
 // ---- Memory in large pieces, for `mem.rs`. Sizes are multiples of 2 MiB (`align`).

@@ -228,7 +228,7 @@ impl Archive {
         // names that this system cannot have, or not beside each other
         let ix = &self.index; let mut refused = vec![]; let mut without: HashSet<&[u8]> = HashSet::new();
         for (i, why) in os::refused(dest, &mut ix.entries.iter().enumerate().filter(|(_, e)| want(e)).map(|(i, e)| (i, ix.path(e), e.kind == Kind::Dir))) { let e = no_name(ix.path(&ix.entries[i]), &why); without.insert(ix.path(&ix.entries[i])); refused.push(e.msg) }
-        let some = |e: &Entry| want(e) && !without.contains(ix.path(e)); let want: &dyn Fn(&Entry) -> bool = if refused.is_empty() { want } else { &some }; if !refused.is_empty() && !ix.entries.iter().any(want) { return Err(Error::new("name", refused.join("; "))) }
+        let some = |e: &Entry| want(e) && !without.contains(ix.path(e)); let want: &dyn Fn(&Entry) -> bool = if refused.is_empty() { want } else { &some }; if !refused.is_empty() && !ix.entries.iter().any(want) { return Ok(Unpacked { files: 0, bytes: 0, notes: vec![], refused, lost: vec![] }) }
         if inside { self.room(dest, named, want)? } progress::begin("unpacked", ix.entries.iter().filter(|e| want(e)).fold(0, |n, e| n.saturating_add(e.size)));
         let (part, mut said) = if inside { let own = like_ours(ix.entries.iter().filter(|e| want(e)).map(|e| ix.path(e))); Partial::inside(dest, &|n| own.contains(n))? } else { Partial::beside(dest)? }; let root = &part.files(); let real = |e: &Entry| at(root, ix.path(e));
         let mut made: HashSet<&[u8]> = HashSet::new();

@@ -89,7 +89,7 @@ pub fn begin() { todo!("nothing for pipes: writing gives an error, ERROR_NO_DATA
 pub fn give_back_from(bytes: usize) {}
 pub fn memory() -> Option<usize> { todo!("GlobalMemoryStatusEx") }
 pub fn peak() -> String { todo!("K32GetProcessMemoryInfo PeakWorkingSetSize") }
-pub fn config_dir() -> Option<PathBuf> { todo!("%APPDATA%; what the help says about ~/.config is then wrong") }
+pub fn config_dir() -> Option<PathBuf> { todo!("XDG_CONFIG_HOME, else %APPDATA%; what the help says about ~/.config is then wrong") }
 
 // memory
 pub unsafe fn map(n: usize, align: usize) -> *mut u8 { todo!("VirtualAlloc MEM_RESERVE | MEM_COMMIT: committed memory counts against the page file, touched or not") }
