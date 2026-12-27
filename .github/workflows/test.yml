@@ -1,5 +1,11 @@
 name: test
-on: [push, pull_request, workflow_dispatch]
+on:
+  # Not for changes in only these files: no build and no test reads them. Licence files and python/README.md go into the package, so they are not here.
+  push:
+    paths-ignore: [README.md, HELP.md, CHANGELOG.md, "docs/**", "design/**"]
+  pull_request:
+    paths-ignore: [README.md, HELP.md, CHANGELOG.md, "docs/**", "design/**"]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
