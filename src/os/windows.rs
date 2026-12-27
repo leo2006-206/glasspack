@@ -375,7 +375,8 @@ pub fn run(f: fn() -> ExitCode) -> ExitCode { match std::thread::Builder::new().
 pub fn begin() { for fd in [1, 2] { let mut m = 0; unsafe { if GetConsoleMode(standard(fd), &mut m) != 0 && m & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0 && SetConsoleMode(standard(fd), m | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT) == 0 { OLD.store(true, Relaxed) } } } }
 pub fn give_back_from(_: usize) {} // Windows gives back what is freed in pieces of half a megabyte and more
 pub fn memory() -> Option<usize> { unsafe { let mut m: MEMORYSTATUSEX = zeroed(); m.dwLength = size_of::<MEMORYSTATUSEX>() as u32; (GlobalMemoryStatusEx(&mut m) != 0).then_some(m.ullTotalPhys as usize) } }
-pub fn peak() -> String { unsafe { let mut m: PROCESS_MEMORY_COUNTERS = zeroed(); if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) == 0 { return String::new() } format!("{} kB", m.PeakWorkingSetSize >> 10) } }
+/// What was asked for counts here as well as what was used: the system has to keep room for all of it.
+pub fn peak() -> String { unsafe { let mut m: PROCESS_MEMORY_COUNTERS = zeroed(); if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) == 0 { return String::new() } format!("{} kB", m.PeakWorkingSetSize.max(m.PeakPagefileUsage) >> 10) } }
 pub fn config_dir() -> Option<PathBuf> { let dir = |n: &str| std::env::var_os(n).map(PathBuf::from).filter(|p| p.is_absolute()); dir("XDG_CONFIG_HOME").or_else(|| dir("APPDATA")) }
 
 // ---- memory
