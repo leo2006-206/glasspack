@@ -122,6 +122,55 @@ class Match(NamedTuple("Match", [("file", str), ("line", int), ("text", str)])):
         return self.text.encode() if self._raw is None else self._raw
 
 
+# --- The system --------------------------------------------------------------------------------------------------------------------------
+# What differs between operating systems, and nothing else here does.
+
+if sys.platform == "win32":  # NOT WRITTEN YET. What each function promises stands beside the one for the other systems.
+    _PROGRAM = "glass.exe"
+
+    def _scratch() -> IO[bytes]: raise NotImplementedError("a file that is gone when it is closed; _looker must be able to open it again")
+    def _looker(f: IO[bytes]) -> tuple[Callable[[int], bytes], Callable[[], None]]: raise NotImplementedError("there is no os.pread: open the file a second time, by its name")
+    def _wait(f: IO[bytes]) -> None: raise NotImplementedError("select knows no pipes: PeekNamedPipe now and then, until there is something or it fails")
+    def _hold(path: bytes) -> IO[bytes] | None: raise NotImplementedError("LockFileEx, a shared lock on the byte that `lock` in src/os/windows.rs takes")
+    def _gone(e: OSError) -> bool: raise NotImplementedError("BrokenPipeError, but also OSError with errno EINVAL")
+    def _killed(code: int) -> tuple[str, str | None] | None: raise NotImplementedError("codes such as 0xC0000005 and 0xC000013A")
+
+else:
+    _PROGRAM = "glass"
+
+    def _scratch() -> IO[bytes]:
+        """An empty file for this process and those it starts, which nobody else sees and which is gone when it is closed."""
+        try: return os.fdopen(os.memfd_create("glass"), "w+b")
+        except (AttributeError, OSError): return tempfile.TemporaryFile()
+
+    def _looker(f: IO[bytes]) -> tuple[Callable[[int], bytes], Callable[[], None]]:
+        """To look into such a file while another process writes to it: a function that gives some bytes from a place on, and leaves alone where the other one writes; and one that ends this, at any time, also after `f` was closed."""
+        fd = os.dup(f.fileno()); return lambda at: os.pread(fd, 1 << 16, at), lambda: os.close(fd)
+
+    def _wait(f: IO[bytes]) -> None:
+        """Waits until there is something to read from this pipe, or its other end is closed. Reads nothing."""
+        import select
+        s = select.poll(); s.register(f, select.POLLIN); s.poll()
+
+    def _hold(path: bytes) -> IO[bytes] | None:
+        """Keeps others from changing the archive until this is closed, where files can be locked and nobody is at it. The same lock as in the program (`lock` in src/os)."""
+        try:
+            import fcntl
+            f = io.open(path, "rb")
+        except (ImportError, OSError): return None
+        try: fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError: pass
+        return f
+
+    def _gone(e: OSError) -> bool:
+        """Did writing to a pipe fail because nobody reads it any more?"""
+        return isinstance(e, BrokenPipeError)
+
+    def _killed(code: int) -> tuple[str, str | None] | None:
+        """If a program that ended with this code did not end by itself: what ended it, and advice."""
+        return (f"signal {-code}", "it may have been out of memory: give a smaller `memory`" if code == -9 else None) if code < 0 else None
+
+
 # --- The program ------------------------------------------------------------------------------------------------------------------------
 
 _found: dict[str | None, str] = {}
@@ -144,7 +193,7 @@ def _find(given: str | None) -> str:
             if right: raise Error("no-program", f"{right[0]} may not be executed", f"chmod +x {right[0]}")
             what = f"{there[0]} is not the program that was installed with {__file__}: something else has replaced it" if there else f"the program that was installed with {__file__} is gone; it was {paths[0]}"
             raise Error("no-program", what, "install glasspack again, or set the environment variable GLASS to its program")
-    beside = os.path.join(here, "glass"); p = beside if not given and os.path.isfile(beside) and os.access(beside, os.X_OK) else shutil.which(given or "glass")
+    beside = os.path.join(here, _PROGRAM); p = beside if not given and os.path.isfile(beside) and os.access(beside, os.X_OK) else shutil.which(given or "glass")
     if not p:
         if given: raise Error("no-program", f"the environment variable GLASS names {given}, and there is no such program", "correct it, or unset it")
         raise Error("no-program", "the program glass was not found", "install the wheel, which holds it, or put the program beside glasspack.py, or set the environment variable GLASS to it")
@@ -218,8 +267,7 @@ class _Run:
     def start(self) -> None:
         if self.owner: self.owner._check()
         exe = _program(); owner, one = self.owner, self.one
-        try: self.err: IO[bytes] = os.fdopen(os.memfd_create("glass"), "w+b")  # not a pipe: nobody reads it while the answer is read
-        except (AttributeError, OSError): self.err = tempfile.TemporaryFile()
+        self.err = _scratch()  # not a pipe: nobody reads it while the answer is read
         lock = None
         try:
             if one is not None and owner is not None and re.search(rb"[*?[{]", one):  # a name wins over a pattern, but if it is missing the program takes it for one
@@ -230,9 +278,7 @@ class _Run:
                 except OSError as e: raise Error("no-program", f"{exe} does not run: {e.strerror}", "install glasspack again, or set the environment variable GLASS to its program") from None
                 _live.add(self)
             if b"--progress=lines" in self.args: self.watch()
-            if lock:  # once the answer begins, or has ended, the list of files was read
-                import select
-                s = select.poll(); s.register(self.p.stdout, select.POLLIN); s.poll()
+            if lock: _wait(self.p.stdout)  # once the answer begins, or has ended, the list of files was read
         except BaseException: self.stop(); self.err.close(); raise
         finally:
             if lock: lock.close()
@@ -252,20 +298,22 @@ class _Run:
                 if read is not None and not len(b): break
                 while len(b): b = b[out.write(b):]
             out.close()
-        except BrokenPipeError: pass  # it has ended, and says why
+        except OSError as e:
+            if not _gone(e): raise
+            # it has ended, and says why
 
     def watch(self) -> None:
         """Prints how far it is on sys.stderr, as it comes: the program writes it to `err`, which is read when all is done."""
-        self.done = threading.Event(); fd = os.dup(self.err.fileno())
+        self.done = threading.Event(); read, close = _looker(self.err)
         def look() -> None:
             at = 0
             try:
                 while not self.done.wait(0.5):
-                    text = os.pread(fd, 1 << 16, at); text = text[:text.rfind(b"\n") + 1]; at += len(text)
+                    text = read(at); text = text[:text.rfind(b"\n") + 1]; at += len(text)
                     for x in text.splitlines():
                         if x.startswith(b'{"progress":'): print(json.loads(x)["progress"], file=sys.stderr, flush=True)
             except (OSError, ValueError): pass  # nowhere to print it
-            finally: os.close(fd)
+            finally: close()
         self.watcher = threading.Thread(target=look, daemon=True); self.watcher.start()
 
     def finish(self, said: Iterable[str] = ()) -> None:
@@ -283,7 +331,7 @@ class _Run:
             if "error" in r: failed = Error(r["error"], _words(r["message"]), _words(r["fix"]) if "fix" in r else None)
             elif "note" in r and not _ASKED.match(r["note"]) and not ("c1" in said and _UNNAMED.match(r["note"])) and not ("twice" in said and _TWICE.match(r["note"])): notes.append(_words(r["note"]))
         if not failed and code not in (0, 1):
-            failed = Error("killed", f"the program glass was ended by signal {-code}", "it may have been out of memory: give a smaller `memory`" if code == -9 else None) if code < 0 else Error("failed", f"the program glass ended with {code}: {text.strip()[-500:]}")
+            k = _killed(code); failed = Error("killed", f"the program glass was ended by {k[0]}", k[1]) if k else Error("failed", f"the program glass ended with {code}: {text.strip()[-500:]}")
         for n in notes:
             try: _warn(n)
             except Note:
@@ -332,17 +380,6 @@ def _warn(text: str) -> None:
     n, f = 1, sys._getframe()
     while f and f.f_globals is globals(): n, f = n + 1, f.f_back
     warnings.warn(text, Note, stacklevel=n)
-
-
-def _hold(path: bytes) -> IO[bytes] | None:
-    """Keeps others from changing the archive for a moment, where files can be locked and nobody is at it."""
-    try:
-        import fcntl
-        f = io.open(path, "rb")
-    except (ImportError, OSError): return None
-    try: fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except OSError: pass
-    return f
 
 
 # --- Arguments ---------------------------------------------------------------------------------------------------------------------------

@@ -16,11 +16,12 @@ Keywords: compression,archive,logs,csv,json
 Classifier: Development Status :: 4 - Beta
 Classifier: Environment :: Console
 Classifier: Intended Audience :: Developers
-Classifier: Operating System :: POSIX :: Linux
+Classifier: Operating System :: SYSTEM
 Classifier: Programming Language :: Python :: 3
 Classifier: Programming Language :: Rust
 Classifier: Topic :: System :: Archiving :: Compression
 """
+SYSTEMS = {"linux": "POSIX :: Linux", "darwin": "MacOS", "win32": "Microsoft :: Windows"}
 
 
 def read(name):
@@ -41,9 +42,18 @@ def build(target):
 
 
 def platform(exe):
-    """manylinux_X_Y with the oldest glibc that has every version the program names. One it needs only `WEAK`ly counts too: without it the program runs, but the system prints a warning each time."""
+    """The systems that the program runs on, as the name of a wheel says it."""
     here = re.sub(r"[-.]", "_", sysconfig.get_platform())
-    if not here.startswith("linux_"): return here
+    return linux(exe, here) if here.startswith("linux_") else macos(exe, here) if here.startswith("macosx_") else here
+
+
+def macos(exe, here):
+    """TODO: macosx_X_Y_arm64 or macosx_X_Y_x86_64, with the oldest macOS that the PROGRAM asks for (otool -l: LC_BUILD_VERSION, minos) and its processor. `here` says what Python was built for, which can be another: universal2."""
+    raise SystemExit("backend.py cannot name a wheel for macOS yet")
+
+
+def linux(exe, here):
+    """manylinux_X_Y with the oldest glibc that has every version the program names. One it needs only `WEAK`ly counts too: without it the program runs, but the system prints a warning each time."""
     try: said = subprocess.run(["readelf", "-VW", exe], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"}).stdout
     except OSError: return here
     need = [(int(a), int(b)) for a, b in re.findall(r"Name: GLIBC_(\d+)\.(\d+)", said)]
@@ -56,7 +66,7 @@ def wheel(folder, exe):
     module, n = re.subn(r'^__version__ = "source".*$', f'__version__ = "{version}"', read("python/glasspack.py"), flags=re.M)
     if n != 1: raise SystemExit("glasspack.py has no line for the version")
     with open(exe, "rb") as f: program = f.read()
-    meta = f"Metadata-Version: 2.4\nName: glasspack\nVersion: {version}\nSummary: {cargo('description')}\nLicense-Expression: MIT\n{''.join(f'License-File: {x}' + chr(10) for x in LICENSES)}{ABOUT.replace('HOME', cargo('repository'))}Requires-Python: >=3.10\nDescription-Content-Type: text/markdown\n\n{read('python/README.md')}"
+    meta = f"Metadata-Version: 2.4\nName: glasspack\nVersion: {version}\nSummary: {cargo('description')}\nLicense-Expression: MIT\n{''.join(f'License-File: {x}' + chr(10) for x in LICENSES)}{ABOUT.replace('HOME', cargo('repository')).replace('SYSTEM', SYSTEMS.get(sys.platform, 'OS Independent'))}Requires-Python: >=3.10\nDescription-Content-Type: text/markdown\n\n{read('python/README.md')}"
     files = [("glasspack.py", module.encode(), 0o644), (f"glasspack-{version}.data/scripts/{os.path.basename(exe)}", program, 0o755), (f"{info}/METADATA", meta.encode(), 0o644),
              (f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: glasspack {version}\nRoot-Is-Purelib: false\nTag: {tag}\n".encode(), 0o644), *[(f"{info}/licenses/{x}", read(x).encode(), 0o644) for x in LICENSES]]
     record = "".join(f"{p},sha256={base64.urlsafe_b64encode(hashlib.sha256(b).digest()).rstrip(b'=').decode()},{len(b)}\n" for p, b, _ in files) + f"{info}/RECORD,,\n"
