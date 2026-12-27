@@ -58,6 +58,8 @@ The Python module uses Python's standard library alone; pandas and pyarrow only 
 ## 4. Logo
 Drawn by our own script. No font, stock picture or other person's drawing is used (`design/logo/README.md`).
 
+The photo of a real glass frog in `README.md` is by [Geoff Gallice](https://www.flickr.com/photos/11014423@N07/6528762233), CC BY 2.0, shown from [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Flickr_-_ggallice_-_Glass_frog_(4)_cropped.jpg). It is not in this repository.
+
 ## 5. Test data
 Only for measuring; none of it is part of glasspack or of this repository. Large files were cut to their first 10 MB.
 

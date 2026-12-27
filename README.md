@@ -5,9 +5,9 @@
 </picture>
 </p>
 
-**Pack folders of logs, CSV, JSON and text into one small file, and still search it.**
+# Glasspack
 
-AI agents, servers and experiments generate tons of logs, transcripts and tables. They fill the disk, but you may need them again. glasspack packs them into one small archive, and you can still search and query it without unpacking.
+AI agents, servers and experiments generate tons of logs, transcripts and tables. They fill up the disk, but you may need them again. glasspack packs them into one small archive, and you can still search and query it without unpacking.
 
 ```console
 $ glass pack logs
@@ -148,9 +148,17 @@ glasspack stands on the work of others. The most important:
 
 The full list, with papers, licences and test data: [docs/SOURCES.md](docs/SOURCES.md).
 
-## The frog
+## The glass and frog
 
-The logo is a hypercube glass frog. Real glass frogs have a clear belly, so you can see what is inside. Ours once found a cube that was far too big to eat. So it folded the cube into a smaller cube, in a direction that other frogs do not know, and swallowed it whole. Since then it sits quietly on the disk and eats logs. If you need a line back, just look through the glass.
+**Why glasspack?** Most archives are closed boxes: to see what is inside, you have to unpack them. This one is made of glass. You *pack* your files, and you can still look inside, search and query them. In the shell the name is even shorter: `glass`.
+
+The logo is a hypercube glass frog. Real glass frogs have a clear belly, so you can see what is inside. Ours once found a cube that was far too big to eat. So it folded the cube into a smaller cube, in a direction that other frogs do not know, and swallowed it whole. Since then it sits quietly on the disk and eats text. If you need a line back, just look through the glass.
+
+<p align="center">
+<a href="https://commons.wikimedia.org/wiki/File:Flickr_-_ggallice_-_Glass_frog_(4)_cropped.jpg"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f1/Flickr_-_ggallice_-_Glass_frog_%284%29_cropped.jpg" alt="A real glass frog seen from below: its organs show through the clear skin of the belly" width="380"></a>
+<br>
+<sub>A real glass frog, seen from below. Photo: <a href="https://www.flickr.com/photos/11014423@N07/6528762233">Geoff Gallice</a>, <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>, from Wikimedia Commons.</sub>
+</p>
 
 ## Promises
 
