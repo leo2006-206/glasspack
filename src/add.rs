@@ -1,7 +1,7 @@
 //! Adding to an archive. New blocks, a new index and a new footer go after the end; nothing that is there is changed. Until the new footer is
 //! complete the old one counts, so an interrupted add loses nothing: `Index::read` finds it. The next add refuses, and with --drop-unfinished cuts off the rest.
 use crate::{backend::Backend, block::Worker, chunk::{self, Chunk}, format::*, input::{self, Taken}, names::Leave, os::{self, At, Lock}, pack::{fill, Gate, Report, Start}, plan::{self, Limits}, read::{hold, still, Archive}, scan::{Own, Root, Scan}, table::{Place, Table}, util::*};
-use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}};
 
 /// `at`: folder of the archive that the paths go into; empty: the top. `force`: replace files that changed. `stdin`: the name of what the path `-` stands for.
 /// `backend`: None: that of most of the archive. `exclude`: what is left out; `deletes`: the originals go afterwards; `drop`: as in `begin`.
@@ -49,7 +49,7 @@ pub struct Next { pub index: IndexWriter, pub blocks: Vec<Block>, pub backends: 
 /// Writes after the end of an archive that is locked. `fill` writes blocks, if there are any, and says what the new index is. Until its footer is complete the old one counts;
 /// after an error the archive is as it was. Returns the bytes of the new index, with its copy.
 pub fn append(f: &File, archive: &Path, a: &Archive, fill: impl FnOnce(&File) -> Result<Next>) -> Result<u64> {
-    let end = a.index.end; (&*f).seek(SeekFrom::Start(end))?;
+    let end = a.index.end;
     let done = (|| -> Result<u64> {
         let n = fill(f)?; let (at, footer) = n.index.close(f, Close { format: a.index.format(), blocks: &n.blocks, backends: &n.backends, by: &n.by, at: n.at, old: Some(&a.index) })?;
         f.sync_data()?; // everything a footer speaks of is on the disk before the footer is

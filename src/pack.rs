@@ -5,7 +5,7 @@
 //! Order of assembly and writing is fixed, so the archive is the same for any number of threads.
 use crate::{backend::Backend, block::Worker, chunk::{self, Chunk}, crew::Crew, format::*, input, names::{self, Leave}, os::{self, At, Lock}, plan::{self, Limits, Plan}, progress, scan::{Item, Own, Root, Scan}, table::{Place, Table},
     transform::{split, Class, Input, CLASSES}, util::*};
-use std::{collections::{HashMap, HashSet, VecDeque}, fs::{self, File}, io::Write, ops::Range,
+use std::{collections::{HashMap, HashSet, VecDeque}, fs::{self, File}, ops::Range,
     path::{Path, PathBuf}, sync::{Condvar, Mutex}};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -390,8 +390,8 @@ fn work(scan: &Scan, segs: &[Segment], plan: &Plan, backend: &Backend, pool: &Po
                 st = m.lock().unwrap(); st.done.insert(n, p); st.spare.blocks.push(data);
             }
             Task::Write(mut o, p) => {
-                if o.old { let n = crate::format::apart(&crate::format::tail(&o.f, o.at)?, o.at, &p.bytes); o.f.write_all(&vec![0; n as usize])?; o.at += n }
-                o.f.write_all(&p.bytes)?;
+                if o.old { let n = crate::format::apart(&crate::format::tail(&o.f, o.at)?, o.at, &p.bytes); o.f.write_all_at(&vec![0; n as usize], o.at)?; o.at += n }
+                o.f.write_all_at(&p.bytes, o.at)?;
                 if o.blocks.len() <= p.id as usize { o.blocks.resize(p.id as usize + 1, None) }
                 o.blocks[p.id as usize] = Some(Block { off: o.at, len: p.bytes.len() as u32, raw: p.raw, class: p.class, backend: o.backend, hash: p.hash }); o.at += p.bytes.len() as u64; progress::add(p.raw as u64);
                 drop(p);
@@ -510,7 +510,7 @@ fn write(out: Out, roots: Vec<Root>, leave: Option<Leave>, root: Option<u32>, de
     #[cfg(feature = "experimental")] trace::add("scan", t);
     let left = scan.leave.as_ref().map(|l| l.check(o.deletes)).transpose()?.unwrap_or_default(); if several { apart(&scan, dest)? }
     let plan = plan::pack(&o.limits, &o.backend, &scan, 0, 0)?;
-    let mut f = out.f.try_clone()?; f.write_all(HEADER)?;
+    let f = out.f.try_clone()?; f.write_all_at(HEADER, 0)?;
     let w = fill(&scan, &plan, &o.backend, o.gate, Start { f, backend: 0, at: HEADER.len() as u64, blocks: vec![], index: IndexWriter::new(root), table: Table::new(plan.table) })?;
     #[cfg(feature = "experimental")] let t = trace::now();
     let (end, footer) = w.index.close(&w.f, Close { format: FORMAT, blocks: &w.blocks, backends: &[Named::of(&o.backend)], by: &o.backend, at: w.at, old: None })?; w.f.write_all_at(&footer, end)?;

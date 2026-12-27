@@ -5,7 +5,7 @@
 //!
 //! What is used is known from the pieces alone: a file that stays may refer to what was first stored with one that is gone.
 use crate::{add::{self, append, begin, clean, may_change, Next}, backend::Backend, block::Worker, crew::Alone, format::*, os::{self, At, Lock}, pack::Out, plan::{self, Limits}, read::{hold, Archive}, transform::{Class, Input, CLASSES}, util::*, walk};
-use std::{collections::{BTreeMap, HashMap}, fs::File, io::Write, path::{Path, PathBuf}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Condvar, Mutex}};
+use std::{collections::{BTreeMap, HashMap}, fs::File, path::{Path, PathBuf}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Condvar, Mutex}};
 use xxhash_rust::xxh3::xxh3_64;
 
 /// The pieces of each block, in order of position: `by[at[b]..at[b + 1]]` are their numbers. Empty ones are left out.
@@ -126,7 +126,7 @@ fn write(from: &[Archive], parts: &[Part], backends: &[Vec<u8>], order: Option<(
             while st.error.is_none() {
                 let n = st.written; let Some(d) = st.done.remove(&n) else { break }; let (p, whole) = (&parts[n], d.moved.is_empty()); st.written += 1; let State { f, w, error, .. } = &mut *st;
                 for (i, (bytes, raw, hash)) in d.blocks.into_iter().enumerate() {
-                    let b = &from[p.from as usize].index.blocks[p.blocks[i] as usize]; if let Err(e) = f.write_all(&bytes) { *error = Some((n, e.into())); break }
+                    let b = &from[p.from as usize].index.blocks[p.blocks[i] as usize]; if let Err(e) = f.write_all_at(&bytes, w.at) { *error = Some((n, e.into())); break }
                     for &x in if whole { &p.blocks[i..=i] } else { &p.blocks[..] } { w.place[p.from as usize][x as usize] = w.blocks.len() as u32 }
                     w.blocks.push(Block { off: w.at, len: bytes.len() as u32, raw, class: b.class, backend: backends[p.from as usize][b.backend as usize], hash }); w.at += bytes.len() as u64;
                 }
@@ -196,7 +196,7 @@ pub fn compact(archive: &Path, to: Option<&Path>, give_up: bool, l: &Limits) -> 
     let wrong = |e: Error| if e.code == "io" { Error { msg: format!("{}: {}", to.unwrap_or(archive).display(), e.msg), ..e } } else { e };
     // the backends that are still in use; at least one
     let mut kept = vec![]; let mut numbers = vec![0u8; ix.backends.len()]; for p in &parts { let b = ix.blocks[p.blocks[0] as usize].backend; numbers[b as usize] = number(&mut kept, &ix.backends[b as usize])? } if kept.is_empty() { kept.push(ix.backends[ix.main() as usize].clone()) }
-    (&out.f).write_all(HEADER).map_err(Error::from).map_err(wrong)?;
+    out.f.write_all_at(HEADER, 0).map_err(Error::from).map_err(wrong)?;
     let w = write(std::slice::from_ref(&a), &parts, &[numbers], Some((&order, &first)), &out.f, threads).map_err(wrong)?; drop((order, first));
     for m in w.moved { let p = &mut a.index.pieces[m.piece as usize]; (p.off, p.row, p.mid) = (m.off, m.row, m.mid) } for p in a.index.pieces.iter_mut().filter(|p| p.len > 0) { p.block = w.place[0][p.block as usize] }
     let ix = &a.index; let left = Limits { memory: l.memory.saturating_sub(ix.memory() * 2), ..*l };
@@ -340,7 +340,7 @@ pub fn merge(inputs: &[PathBuf], to: &Path, o: &Merge) -> Result<Merged> {
     for (n, v) in of { if v.iter().all(|x| *x == v[0]) { extras.push(v[0].clone()) } else { notes.push(format!("part {n} of the archives, which this glasspack does not know, differs between them and was left out")) } }
 
     let out = Out::create(to, &[], &metas, o.force, "to replace it: --force   ")?; let wrong = |e: Error| if e.code == "io" { Error { msg: format!("{}: {}", to.display(), e.msg), ..e } } else { e };
-    (&out.f).write_all(HEADER).map_err(Error::from).map_err(wrong)?; let w = write(&from, &parts, &numbers, None, &out.f, threads).map_err(wrong)?;
+    out.f.write_all_at(HEADER, 0).map_err(Error::from).map_err(wrong)?; let w = write(&from, &parts, &numbers, None, &out.f, threads).map_err(wrong)?;
     let each = |eat: Eat| -> Result<()> {
         for (p, m) in &extra { eat(Shown { path: p, kind: Kind::Dir, meta: *m, target: b"", size: 0, crc: 0, pieces: &[] })? }
         let mut pieces = vec![];
