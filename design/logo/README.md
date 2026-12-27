@@ -46,9 +46,3 @@ No font, stock picture or other person's drawing is used.
 
 Settings of the frog, to draw it again: turn 19, tilt 14, packed part 0.50, head 0.52, eyes 0.98, line 1.00,
 clear glass 0.55, border 0.07, width 1.08.
-
-## Similar logos
-
-A short web search on 2026-12-27 found no brand with a frog like this one. It is no legal check.
-JFrog, a developer-tool company, also has a frog, but its official logo colour is green
-(https://jfrog.com/brand-guidelines/). So do not make this frog green.

@@ -7,7 +7,7 @@
 
 **Pack folders of logs, CSV, JSON and text into one small file, and still search it.**
 
-AI agents, servers and simulations fill a disk with logs, transcripts and tables. You want to keep them, but you rarely read them. glasspack makes them small, and you can look inside without unpacking.
+AI agents, servers and experiments generate tons of logs, transcripts and tables. They fill the disk, but you may need them again. glasspack packs them into one small archive, and you can still search and query it without unpacking.
 
 ```console
 $ glass pack logs
@@ -23,7 +23,13 @@ time,host,path,status,ms
 2026-01-01T09:06:42Z,web2,/index.html,500,1071
 ```
 
-The same folder as a zip file takes 1.7M. (Two logs from [Loghub](https://zenodo.org/records/8196385), and an invented table.)
+## Who is it for?
+
+1. **People who run AI agents.** Transcripts and tool logs grow every day. Pack them, and you or the agent can still search them: every command has `--json`, and `glass help agents` is one page written for agents.
+2. **People who run servers.** Old logs must be kept, but are rarely read. System logs shrink the most, and `glass grep` finds an old error without unpacking.
+3. **Researchers.** Simulations and experiments leave many CSV files. Keep every run, and load only the rows you need into pandas.
+4. **Data and machine learning engineers.** Pack CSV and JSON Lines exports, then filter, count and average them inside the archive.
+5. **Anyone with old projects to keep.** Thousands of small text files become one file. Every file has a checksum and comes back byte for byte.
 
 ## Install
 
@@ -51,7 +57,7 @@ From the source, with [Rust](https://rustup.rs) and a C compiler: `pip install .
 | `glass unpack logs.glass` | get everything back, byte for byte |
 | `glass verify logs.glass` | check that everything is still good |
 
-`glass --examples` shows an example of each command. AI agents can read one page made for them: `glass help agents`. Every command has `--json`.
+`glass --examples` shows an example of each command. AI agents can read one page made for them: `glass help agents`. Every command has `--json`. **Stuck, or looking for a recipe? See [HELP.md](HELP.md).**
 
 In Python:
 
@@ -68,21 +74,42 @@ slow = a.query("*.csv", where="ms > 100").pandas()    # needs pandas
 
 More in [python/README.md](python/README.md).
 
-## How small?
+## Benchmark
 
-Sizes in MB. The smallest of each row is bold.
+239 MB of public files in 22,119 files: logs, CSV, JSON, chats, source code and text. *Ratio* is the original size divided by the packed size, so higher is better.
 
-| Files | Original | zip | tar + zstd -9 | tar + xz -6 | glass |
-|---|---|---|---|---|---|
-| system log | 9.3 | 0.62 | 0.44 | 0.37 | **0.11** |
-| web and cluster logs | 20.0 | 1.93 | 1.45 | 1.10 | **0.79** |
-| CSV tables | 30.0 | 7.46 | 6.58 | 4.91 | **4.43** |
-| chats (JSON) | 10.0 | 2.13 | 1.87 | 1.55 | **1.46** |
-| other JSON | 13.0 | 2.18 | 1.20 | **0.92** | 1.14 |
-| source code | 9.9 | 2.80 | 1.93 | **1.66** | 1.98 |
-| all public test files, together | 112.0 | 29.87 | 19.15 | **15.30** | 15.52 |
+| Program | Ratio | Size, MB | Pack, MB/s | Unpack, MB/s | Pack, 1 core | Unpack, 1 core |
+|---|---|---|---|---|---|---|
+| **`glass --fast`** | **8.2** | 29.0 | 740 | 1460 | 130 | 470 |
+| **`glass`** (default) | **9.5** | 25.2 | 480 | 1430 | 83 | 480 |
+| **`glass --small`** | **11.5** | 20.8 | 36 | 590 | 6 | 110 |
+| zip | 5.2 | 46.2 | 61 | 220 | 61 | 220 |
+| tar + zstd -3 | 6.4 | 37.4 | 1210 | 700 | 500 | 720 |
+| tar + zstd -9 | 7.6 | 31.3 | 480 | 740 | 110 | 730 |
+| tar + zstd -19 | 9.0 | 26.5 | 13 | 720 | 3 | 760 |
+| tar + xz -6 | 9.2 | 25.9 | 25 | 440 | 5 | 210 |
+| 7-Zip | 8.9 | 26.7 | 21 | 310 | 7 | 180 |
 
-So it helps most with **logs and tables**. Source code, prose and tiny files gain little over zstd, and xz is smaller there. With `glass pack --small` the last line is **12.58 MB**; packing is then 10 to 15 times slower, and searching about 10 times. Where the files come from: [docs/SOURCES.md](docs/SOURCES.md).
+**The default packs about 20% smaller than zstd -9 at the same speed. It is also a little smaller than xz, and packs about 19 times as fast.** On a single core zstd is faster than glasspack.
+
+### What it brings for each type of file
+
+The default against zstd at the same level (9). *Single sources* shows how much the gain differs from file to file.
+
+| Files | zstd -9 | glass | Smaller by | Single sources | `--small`, smaller by | Pack, MB/s: zstd / glass | Unpack, MB/s: zstd / glass |
+|---|---|---|---|---|---|---|---|
+| System logs, 32 MB | 21.2 | 62.6 | **66%** | 48 to 80% | 72% | 270 / 420 | 1460 / 2070 |
+| App and web logs, 61 MB | 15.6 | 35.1 | **56%** | 33 to 78% | 62% | 370 / 550 | 1900 / 2710 |
+| CSV tables, 43 MB | 4.3 | 5.9 | **27%** | 5 to 70% | 37% | 140 / 210 | 980 / 920 |
+| JSON Lines, chats, 44 MB | 6.9 | 7.5 | **8%** | 0 to 22% | 27% | 190 / 320 | 1480 / 2060 |
+| JSON, 29 MB | 15.0 | 15.7 | **4%** | 0 to 34% | 29% | 250 / 310 | 920 / 1230 |
+| Plain text, 8 MB | 3.0 | 3.0 | **0%** | 0% | 26% | 50 / 86 | 600 / 810 |
+| Source code, 13 MB | 5.1 | 5.0 | **-2%** | -2 to -1% | 17% | 71 / 140 | 420 / 560 |
+| 20,000 tiny text files, 10 MB | 3.9 | 3.8 | **-2%** | -2% | 19% | 55 / 83 | 54 / 85 |
+
+**Logs and tables gain most.** Source code and plain text gain nothing by default; use `--small` for them, or stay with zstd.
+
+<sub>Measured on 2026-12-27 on a laptop with an Intel i9-13900HX under Linux, with files in the memory cache. The first speed columns use all cores; zip has only one. Median of 7 runs; 3 for the slow programs, and 1 for them on a single core. Large files were cut to their first 10 MB. Many of these files also served to develop glasspack, so your own may gain less. Where they come from: [docs/SOURCES.md](docs/SOURCES.md).</sub>
 
 ## Good to know
 
@@ -98,6 +125,33 @@ glasspack finds damage, tells you which lines are lost, and saves the rest (`gla
 
 **Pack first, then protect the archive. To get it back: repair the archive first, then unpack.**
 
+## Strong alternatives
+
+glasspack is made for text that is kept and sometimes searched. For other jobs these are better:
+
+| Use | When |
+|---|---|
+| [zstd](https://github.com/facebook/zstd) | any kind of data, very fast, and you do not need to search it |
+| [OpenZL](https://github.com/facebook/openzl) | binary or special formats, such as arrays of numbers, whose structure you can describe |
+| [xz](https://tukaani.org/xz/), [7-Zip](https://www.7-zip.org/) | a format that nearly every computer can open |
+| [Parquet](https://parquet.apache.org/) with [DuckDB](https://duckdb.org/) | tables that you query every day |
+| [CLP](https://github.com/y-scope/clp) | logs of many servers, searched as one service |
+| [borg](https://www.borgbackup.org/), [restic](https://restic.net/) | backups with a history and encryption |
+| [ripgrep](https://github.com/BurntSushi/ripgrep) | files that stay unpacked and are searched all day |
+
+## Built on
+
+glasspack stands on the work of others. The most important:
+
+- **Libraries inside it:** [Zstandard](https://github.com/facebook/zstd) does most of the compression. [XZ Utils](https://tukaani.org/xz/) and [libsais](https://github.com/IlyaGrebnov/libsais) help in `--small`. [regex](https://github.com/rust-lang/regex) and [memchr](https://github.com/BurntSushi/memchr) search. [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) and [xxHash](https://github.com/Cyan4973/xxHash) find repeats and damage.
+- **Ideas we use, with our own code:** [OpenZL](https://arxiv.org/abs/2510.03203) (every block carries its own recipe), [BtrBlocks](https://www.cs.cit.tum.de/fileadmin/w00cfj/dis/papers/btrblocks.pdf) (try a sample first), [CLP](https://www.usenix.org/conference/osdi21/presentation/rodrigues) and [LogGrep](https://yangwang83.github.io/papers/eurosys23-final39.pdf) (search without unpacking), [DeLog](https://arxiv.org/abs/2601.15084) (split log lines simply), [Corra](https://arxiv.org/abs/2403.17229) (store a column by its difference from others), [libbsc](https://github.com/IlyaGrebnov/libbsc) (the text coder of `--small`).
+
+The full list, with papers, licences and test data: [docs/SOURCES.md](docs/SOURCES.md).
+
+## The frog
+
+The logo is a hypercube glass frog. Real glass frogs have a clear belly, so you can see what is inside. Ours once found a cube that was far too big to eat. So it folded the cube into a smaller cube, in a direction that other frogs do not know, and swallowed it whole. Since then it sits quietly on the disk and eats logs. If you need a line back, just look through the glass.
+
 ## Promises
 
 Later versions will read every archive that a released version wrote. What else stays the same: [docs/PROMISES.md](docs/PROMISES.md). How it works inside: [docs/DESIGN.md](docs/DESIGN.md).
@@ -108,4 +162,4 @@ This is a first version. Keep the originals until you trust it, and please repor
 
 MIT, see [LICENSE](LICENSE). The program also contains other libraries: [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
-glasspack was written with AI coding agents (Claude and Gemini). The research and tools it builds on: [docs/SOURCES.md](docs/SOURCES.md).
+glasspack was written with AI coding agents (Claude and Gemini).

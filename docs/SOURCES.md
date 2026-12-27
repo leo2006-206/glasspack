@@ -91,4 +91,4 @@ Also files that came with programs on the author's computer, and private files, 
 ## 6. How it was made
 Directed and decided by the author. Code, experiments and texts were written with Claude (Anthropic) and, for the earlier version, Gemini (Google). Pages that were opened once and led to nothing are not listed; the logs of the Gemini version were not searched for sources, only its written study was.
 
-The sizes in `README.md` are of the public files among these: Loghub HPC and the SecRepo login log, NASA's web log, the tables of Covid-19, power use and cities, GSM8K, OASST1, borders of countries, CLDR, tldr pages, Redis and Shakespeare.
+The benchmark in `README.md` uses all files in the table above. The logs in its example are SSH and OpenStack from Loghub.
