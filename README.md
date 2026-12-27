@@ -157,7 +157,13 @@ The full list, with papers, licences and test data: [docs/SOURCES.md](docs/SOURC
 
 **Why glasspack?** Most archives are closed boxes: to see what is inside, you have to unpack them. This one is made of glass. You *pack* your files, and you can still look inside, search and query them. In the shell the name is even shorter: `glass`.
 
-The logo is a hypercube glass frog. Real glass frogs have a clear belly, so you can see what is inside. Ours once found a cube that was far too big to eat. So it folded the cube into a smaller cube, in a direction that other frogs do not know, and swallowed it whole. Since then it sits quietly on the disk and eats text. If you need a line back, just look through the glass.
+**Why a frog?** The logo is a hypercube glass frog, and this is how it got its cube:
+
+<p align="center">
+<img src="design/comic.svg" alt="A comic in four pictures. A small glass frog finds a big cube: that is far too big to eat! It folds the cube in a new direction. Gulp: it swallows the cube whole. Now it sits on the disk and eats text. Need a line back? Just look through me." width="720">
+</p>
+
+Glass frogs are real, and so is the clear belly:
 
 <p align="center">
 <a href="https://commons.wikimedia.org/wiki/File:Flickr_-_ggallice_-_Glass_frog_(4)_cropped.jpg"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f1/Flickr_-_ggallice_-_Glass_frog_%284%29_cropped.jpg" alt="A real glass frog seen from below: its organs show through the clear skin of the belly" width="380"></a>
