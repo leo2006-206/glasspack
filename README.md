@@ -116,23 +116,39 @@ The default against zstd at the same level (9). *Single sources* shows how much 
 
 ### Search and query
 
-Time in milliseconds, so lower is better. The tool is [ripgrep](https://github.com/BurntSushi/ripgrep) for the searches and [DuckDB](https://duckdb.org/) for the tables. Decompression is included.
+Each column is a command. Times are in milliseconds and include the decompression, so lower is better.
 
-| Task | **glass**, in the archive | `glass cat` \| tool | `zstd -dc` \| tool | Tool on plain files |
+**Search** in 92 MB of logs, with `grep` and [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`):
+
+| | `glass grep` | `glass cat \| grep` | `glass cat \| rg` | `zstd -dc \| grep` | `zstd -dc \| rg` | `grep` | `rg` |
+|---|---|---|---|---|---|---|---|
+| Count 28,311 lines | **21** | 50 | 49 | 43 | 42 | 31 | 10 |
+| Find 13 lines | **18** | 50 | 51 | 43 | 41 | 29 | 9 |
+| A regular expression | **38** | 71 | 63 | 64 | 54 | 43 | 18 |
+| *Space on the disk* | *2.2 MB* | *2.2 MB* | *2.2 MB* | *5.4 MB* | *5.4 MB* | *92 MB* | *92 MB* |
+
+**Query** tables, with [DuckDB](https://duckdb.org/):
+
+| | `glass query` | `glass cat \| duckdb` | `zstd -dc \| duckdb` | `duckdb` |
 |---|---|---|---|---|
-| Logs, 92 MB: count 28,311 lines | **17** | 50 | 42 | 10 |
-| Logs, 92 MB: find 13 lines | **17** | 51 | 41 | 9 |
-| Logs, 92 MB: a regular expression | **37** | 65 | 50 | 19 |
 | JSON Lines, 26 MB: rows with two conditions | **19** | 227 | 227 | 210 |
 | JSON Lines, 26 MB: count by a field | **17** | 222 | 223 | 208 |
 | CSV with 130 columns, 9 MB: rows with two conditions | **44** | 219 | 212 | 202 |
 | CSV, 98 MB: average for each day | **105** | 290 | 284 | 112 |
 | CSV, 98 MB: rows with a condition | **94** | 313 | 306 | 111 |
-| *Disk space for these logs* | *2.2 MB* | *2.2 MB* | *5.4 MB* | *92 MB* |
 
-**Searching the archive is faster than decompressing it for another tool, but ripgrep on plain files is about twice as fast.** glass also beats DuckDB here, mostly because these files are small: DuckDB needs time to start and to find out the columns. Told how to read the JSON, it counts in 73 ms instead of 208. For joins, SQL and much larger tables, use DuckDB. On a single core glass loses more: the regular expression takes 100 ms, and `zstd -dc | rg` 61.
+- **`glass grep` and `glass query` are faster than unpacking for another tool,** because they read only the parts they need. ripgrep on plain files is still about twice as fast.
+- **DuckDB is not slow; these files are small.** It needs time to start and to find out the columns. Told how to read the JSON, it counts in 73 ms instead of 208. For joins, SQL and much larger tables, use DuckDB.
+- **On a single core glass loses more:** the regular expression takes 95 ms, `zstd -dc | rg` 58.
 
-<sub>Measured on 2026-12-27 on a laptop with an Intel i9-13900HX under Linux, with files in the memory cache. The first speed columns use all cores; zip has only one. Median of 7 runs; 3 for the slow programs, and 1 for them on a single core. Large files were cut to their first 10 MB. Search and query: ripgrep 15.0, DuckDB 2.0.1, zstd -9, median of 9 runs; the 98 MB table is a public one of 10 MB, ten times with changed values. Many of these files also served to develop glasspack, so your own may gain less. Where they come from: [docs/SOURCES.md](docs/SOURCES.md).</sub>
+`glass cat` writes to any program, so the tools you know still work:
+
+```bash
+glass cat logs.glass app.log | grep ERROR | cut -d' ' -f4 | sort | uniq -c    # errors of each host
+glass cat logs.glass web/requests.csv | duckdb -c "select host, avg(ms) from read_csv('/dev/stdin') group by host"
+```
+
+<sub>Measured on 2026-12-27 on a laptop with an Intel i9-13900HX under Linux, with files in the memory cache. The first speed columns use all cores; zip has only one. Median of 7 runs; 3 for the slow programs, and 1 for them on a single core. Large files were cut to their first 10 MB. Search and query: ripgrep 15.0, DuckDB 2.0.1, zstd -9, GNU grep 3.11, median of 15 runs for the searches and 9 for the queries; the 98 MB table is a public one of 10 MB, ten times with changed values. Many of these files also served to develop glasspack, so your own may gain less. Where they come from: [docs/SOURCES.md](docs/SOURCES.md).</sub>
 
 ## Good to know
 
