@@ -44,3 +44,9 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
     let ok = |a: &[&str]| { let (c, o, e) = t.run(a); assert_eq!(c, 0, "{a:?} {o} {e}"); o }; ok(&["verify", "x.glass"]); assert_eq!(ok(&["ls", "x.glass"]), "a\nd/empty\nd/l\nz.csv\n"); assert_eq!(ok(&["query", "x.glass", "--where", "v = 2"]), "k,v\n1,2\n"); ok(&["unpack", "x.glass", "-o", "o"]); ok(&["verify", "x.glass", "o"]);
     assert_eq!(fs::read(t.at("o/d/l")).unwrap(), b"one\ntwo"); let m = |p: &str| { use sys::Meta; let m = fs::symlink_metadata(t.at(p)).unwrap(); (m.mode() & 0o777, m.mtime(), m.mtime_nsec()) }; assert_eq!((m("o/a"), m("o/d"), m("o/d/empty")), ((0o644, 1_700_000_000, 100), (0o755, 1_600_000_000, 0), (sys::kept(0o600), -5, 700)));
 }
+/// One archive with every name that Windows or macOS takes for something else, saved for the tests in Python, which cannot make one. GLASS_WRITE=1 writes it.
+#[test] fn the_saved_archive() {
+    let bad = [r"..\..\glass-hostile", r"a\..\..\glass-hostile", r"C:\glass-hostile", "C:glass-hostile", "C:/glass-hostile", r"\\localhost\C$\glass-hostile", r"\\?\C:\glass-hostile", r"\glass-hostile", r"z/..\..\glass-hostile", "a.txt:b", "CON", "con.txt", "NUL", "COM1", "COM\u{b9}", "name.", "name ", "folder./x", "a<b", "a\"b", "a|b", "a?b", "a*b", "line\nbreak"];
+    let mut list = vec![(&b"a.txt"[..], 0o644, (1_700_000_000, 0), File(&b"one\n"[..]))]; for n in bad { list.push((n.as_bytes(), 0o644, (1_700_000_000, 0), File(b"BAD\n"))) } list.push((b"z/z.txt", 0o644, (1_700_000_000, 0), File(b"last\n")));
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/names.glass"); if std::env::var_os("GLASS_WRITE").is_some() { fs::write(&p, made(&list)).unwrap() } let p = forge::Parts::of(&fs::read(p).unwrap()); assert_eq!(p.names(), list.iter().map(|x| x.0.to_vec()).collect::<Vec<_>>());
+}

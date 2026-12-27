@@ -2,9 +2,11 @@
 what needs pandas or pyarrow is skipped without them. The tests of the wheel need uv, on the PATH or in $UV; $GLASS_WHEEL names a wheel to test, else one is made around $GLASS.
 With $GLASS_BUILD=1 it is also built from the source, as `pip install FOLDER` does, which takes a minute.
 Everything happens in a new folder in $GLASS_TMP, or in the usual place for temporary files."""
-import ast, atexit, collections, contextlib, csv, decimal, fcntl, gc, glob, inspect, io, json, os, pickle, pty, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, termios, textwrap, threading, time, typing, unittest, warnings, zipfile
+import ast, atexit, collections, contextlib, csv, ctypes, decimal, gc, glob, inspect, io, json, os, pickle, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, textwrap, threading, time, typing, unittest, warnings, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.dont_write_bytecode = True
 import glasspack, backend
+WINDOWS, MACOS, LINUX = (sys.platform == x for x in ("win32", "darwin", "linux"))
+if not WINDOWS: import fcntl, pty, resource, termios
 if not os.environ.get("GLASS"): sys.exit("name the program: GLASS=.../glass python3 " + sys.argv[0])
 EXE = os.environ["GLASS"] = os.path.abspath(os.environ["GLASS"]); TMP = tempfile.mkdtemp(prefix="glass-python-", dir=os.environ.get("GLASS_TMP")); atexit.register(shutil.rmtree, TMP, True)
 
@@ -16,15 +18,41 @@ def get(p):
     with open(p, "rb") as f: return f.read()
 def tree(d): return {os.path.relpath(os.path.join(r, f), d): get(os.path.join(r, f)) for r, _, v in os.walk(d) for f in v if not os.path.islink(os.path.join(r, f))}
 def lines(b): return b.split(b"\n")[:-1] if b.endswith(b"\n") else b.split(b"\n") if b else []
+
+# --- What differs between systems ---
+PROGRAM, SCRIPTS = ("glass.exe", "Scripts") if WINDOWS else ("glass", "bin")
+PYTHON = "python.exe" if WINDOWS else "python"
+NEEDED = {k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE") if k in os.environ} if WINDOWS else {}  # without these no program starts there
+ODD, SAID = ("\udcff", "\ufffd") if LINUX else ("ÿ", "ÿ")  # in the name of a file: a byte that is no text, and how it is printed. Other disks take only text: there it is a letter
+def possible(name):
+    """Can a file be called so here?"""
+    if LINUX: return True
+    try: name.encode()
+    except UnicodeEncodeError: return False
+    return not WINDOWS or not re.search(r'[\x00-\x1f\\\\:*?"<>|]|[. ](/|$)', name)
+def processes():
+    """The number of each process, and of the one that started it. Linux: dead ones that nobody waited for too."""
+    if LINUX:
+        for p in glob.glob("/proc/[0-9]*/stat"):
+            try: yield int(p.split("/")[2]), int(get(p).rsplit(b")", 1)[1].split()[1])
+            except OSError: continue
+    elif MACOS:
+        p = subprocess.Popen(["ps", "-axo", "pid=,ppid="], stdout=subprocess.PIPE)
+        for l in p.communicate()[0].splitlines():
+            if int(l.split()[0]) != p.pid: yield tuple(map(int, l.split()))
+    else:
+        from ctypes import wintypes as w
+        class Entry(ctypes.Structure): _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD), ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD), ("exe", w.WCHAR * 260)]
+        k = ctypes.WinDLL("kernel32"); k.CreateToolhelp32Snapshot.restype = w.HANDLE; h = w.HANDLE(k.CreateToolhelp32Snapshot(2, 0)); e = Entry(size=ctypes.sizeof(Entry)); more = k.Process32FirstW(h, ctypes.byref(e))
+        while more: yield e.pid, e.parent; more = k.Process32NextW(h, ctypes.byref(e))
+        k.CloseHandle(h)
 def children():
-    """Processes started from here that are still there, dead ones that nobody waited for among them."""
-    out = []
-    for p in glob.glob("/proc/[0-9]*/stat"):
-        try: s = get(p).rsplit(b")", 1)[1].split()
-        except OSError: continue
-        if int(s[1]) == os.getpid(): out.append(int(p.split("/")[2]))
-    return out
-def fds(): return sorted(os.readlink(f"/proc/self/fd/{f}") for f in os.listdir("/proc/self/fd") if os.path.lexists(f"/proc/self/fd/{f}"))
+    """Processes started from here that are still there."""
+    return [a for a, b in processes() if b == os.getpid()]
+def fds():
+    """Files that are open here. Windows does not tell."""
+    if LINUX: return sorted(os.readlink(f"/proc/self/fd/{f}") for f in os.listdir("/proc/self/fd") if os.path.lexists(f"/proc/self/fd/{f}"))
+    return sorted(os.listdir("/dev/fd")) if MACOS else []
 
 
 class Case(unittest.TestCase):
@@ -46,6 +74,7 @@ class Case(unittest.TestCase):
 
 class Reading(Case):
     NAMES = ["a.log", "-v", "--help", "*.log", "x[1].txt", "x1.txt", "[*].log", "{a,b}.txt", "a?b", "ab.csv", "sp ace.txt", "é/ü.log", "new\nline.txt", "q'\"$.csv", "back\\slash", "deep/er/file.json", "deep/a.log", os.fsdecode(b"odd\xff.log"), os.fsdecode(b"odd\xfe[1].log"), "tab\t.txt", ".hidden", "a.glass:b", "~", "%s", "-"]
+    NAMES = [n for n in NAMES if possible(n)]
     def content(self, d):
         k = d.randrange(9)
         if k == 0: return b""
@@ -104,7 +133,7 @@ class Reading(Case):
 class Searching(Case):
     def setUp(self):
         super().setUp(); d = random.Random(5); word = ["error", "Error", "ok", "time.out", "timeXout", "é", "[x]", "err", "errors", "\u2028", "--all", "a\tb"]
-        self.f = {f"{k}/{i}.{e}": "".join(" ".join(d.choice(word) for _ in range(d.randrange(5))) + d.choice(["\n", "\n", "\r\n"]) for _ in range(400)).encode() for k in ("p", "q") for i, e in enumerate(["log", "txt"])}; self.f["odd\udcff.log"] = b"error \xff here\nok\n"; self.a = self.make(self.f)
+        self.f = {f"{k}/{i}.{e}": "".join(" ".join(d.choice(word) for _ in range(d.randrange(5))) + d.choice(["\n", "\n", "\r\n"]) for _ in range(400)).encode() for k in ("p", "q") for i, e in enumerate(["log", "txt"])}; self.f[f"odd{ODD}.log"] = b"error \xff here\nok\n"; self.a = self.make(self.f)
     def want(self, rx, names=None, flags=0, invert=False):
         r = re.compile(rx, flags); return sorted((n, i, l) for n, b in self.f.items() if names is None or names(n) for i, l in enumerate(lines(b), 1) if bool(r.search(l.decode("utf-8", "replace"))) != invert)
     def test_grep_is_re(self):
@@ -180,7 +209,7 @@ class Asking(Case):
         finally: os.chdir(here)
     def test_found_by_the_review(self):
         # a name is one file, also if others in folders are called so; and it need not be UTF-8
-        odd = os.fsdecode(b"caf\xe9.csv"); a = self.make({"t.csv": "ms\n1\n2\n", "web/t.csv": "ms\n7\n8\n9\n", odd: "ms\n4\n"}, "same"); self.assertEqual({f.path: a.query(f.path).count() for f in a.files()}, {"t.csv": 2, "web/t.csv": 3, odd: 1})
+        odd = f"caf{ODD}.csv"; a = self.make({"t.csv": "ms\n1\n2\n", "web/t.csv": "ms\n7\n8\n9\n", odd: "ms\n4\n"}, "same"); self.assertEqual({f.path: a.query(f.path).count() for f in a.files()}, {"t.csv": 2, "web/t.csv": 3, odd: 1})
         self.assertEqual(sum(len(list(a.grep("ms", f.path))) for f in a.files()), 3); self.assertEqual(a.query("**/t.csv").count(), 5); self.assertEqual([f.path for f in a.files("t.csv")], ["t.csv"]); self.assertEqual(a.count("ms", odd), {odd: 1}); self.fails("name", a.files, "")
         with tempfile.TemporaryDirectory(dir=self.d) as d: glasspack.unpack(a, d, globs="t.csv"); self.assertEqual(list(tree(d)), ["t.csv"])
         # without rows the columns are there
@@ -209,9 +238,9 @@ class Asking(Case):
             self.skipTest("pyarrow is not installed, so .arrow() itself is NOT TESTED")
         t = self.a.query("t.csv").arrow(); self.assertEqual(t.to_pylist(), self.rows); self.assertEqual([str(x) for x in t.schema.types], ["int64", "double", "string", "string"]); a = self.make({"m.jsonl": '{"a":1,"b":%d}\n{"a":"x","b":[1]}\n' % 2**70}, "m"); self.assertEqual(a.query("*.jsonl").arrow().to_pydict(), {"a": ["1", "x"], "b": [str(2**70), "[1]"]}); self.assertEqual(a.query("*.jsonl", where="a = 7", select="a").arrow().column_names, ["a"])
         big = 2**60 + 1; D = decimal.Decimal; long = ["0.12345678901234567890", "12345678901234567890.5"]; rows = f'{{"i":{big},"h":{2**70},"f":{big},"d":{long[0]},"m":1,"only":"\u00e4","n":{{"x":1}}}}\n{{"i":-1,"h":1,"f":0.5,"d":{long[1]},"m":0.25,"n":{{"x":2}}}}\n'
-        a = self.make({"e.jsonl": rows.encode(), "l.csv": b"name,x\ncaf\xe9,1\n", "odd\udcff.csv": "name,x\nb,2\n", "none.csv": "p,q\n"}, "e"); t = a.query("e.jsonl").arrow(); d = t.to_pydict()
+        a = self.make({"e.jsonl": rows.encode(), "l.csv": b"name,x\ncaf\xe9,1\n", f"odd{ODD}.csv": "name,x\nb,2\n", "none.csv": "p,q\n"}, "e"); t = a.query("e.jsonl").arrow(); d = t.to_pydict()
         self.assertEqual(d["i"], [big, -1]); self.assertEqual(str(t.schema.field("i").type), "int64"); self.assertEqual(d["h"], [str(2**70), "1"]); self.assertEqual(d["f"], [str(big), "0.5"]); self.assertEqual(d["d"], [D(x) for x in long]); self.assertTrue(str(t.schema.field("d").type).startswith("decimal")); self.assertEqual(d["m"], [1, 0.25]); self.assertEqual(d["only"], ["ä", None]); self.assertEqual(d["n"], [{"x": 1}, {"x": 2}])
-        self.assertEqual(a.query("l.csv", "odd?.csv", select="_file, name, x").arrow().to_pydict(), {"_file": ["l.csv", "odd\ufffd.csv"], "name": ["caf\ufffd", "b"], "x": [1, 2]}); e = a.query("e.jsonl", where="i = 5", select=["i", "d"]).arrow(); self.assertEqual((e.num_rows, e.column_names), (0, ["i", "d"]))
+        self.assertEqual(a.query("l.csv", "odd?.csv", select="_file, name, x").arrow().to_pydict(), {"_file": ["l.csv", f"odd{SAID}.csv"], "name": ["caf\ufffd", "b"], "x": [1, 2]}); e = a.query("e.jsonl", where="i = 5", select=["i", "d"]).arrow(); self.assertEqual((e.num_rows, e.column_names), (0, ["i", "d"]))
         q = a.query("e.jsonl"); next(q); self.assertRaises(ValueError, q.arrow); q.close()
         try: import pandas
         except ImportError: return
@@ -268,13 +297,13 @@ class Changing(Case):
         b = self.make({"1.log": "different\n" + "".join(f"{i * 7919 % 10007}\n" for i in range(3000)), "9.log": "nine\n"}, "b"); m = f"{self.d}/m.glass"; self.assertIn("on_conflict", self.fails("conflict", glasspack.merge, [a, b], m).fix); glasspack.merge([a, b], m, on_conflict="keep-last"); self.assertEqual(glasspack.open(m).read_text("1.log")[:10], "different\n"); self.assertIn("is not used", self.notes(glasspack.merge, [a, b], m, on_conflict="keep-first", force=True)[1][0]); self.assertEqual(glasspack.open(m).read_text("1.log"), "line 1\n" * 3000); self.fails("exists", glasspack.merge, [a], m)
         glasspack.merge((x for x in (a, b)), m, prefix=["", "-b"], force=True); self.assertEqual(glasspack.open(m).read_text("-b/9.log"), "nine\n"); self.assertEqual(len(glasspack.open(m)), 7); self.assertEqual(glasspack.unpack(m, f"{self.d}/u", globs=["-b", "2.log"])["files"], 3); self.assertEqual(glasspack.unpack(m, f"{self.d}/u2", globs="9.log")["files"], 1)
     def test_names_and_patterns_when_removing(self):
-        a = self.make({"x[1].txt": "a", "x1.txt": "b", "*": "c", "-f": "d"}); glasspack.remove(a, "x[1].txt"); self.assertEqual({f.path for f in a.files()}, {"x1.txt", "*", "-f"}); glasspack.remove(a, ["*", "-f"]); self.assertEqual([f.path for f in a.files()], ["x1.txt"])
+        star = "+" if WINDOWS else "*"; a = self.make({"x[1].txt": "a", "x1.txt": "b", star: "c", "-f": "d"}); glasspack.remove(a, "x[1].txt"); self.assertEqual({f.path for f in a.files()}, {"x1.txt", star, "-f"}); glasspack.remove(a, [star, "-f"]); self.assertEqual([f.path for f in a.files()], ["x1.txt"])
     def test_changed_while_it_is_read(self):
         """A loop goes on with what was there; the next call sees the new state."""
         n = 60_000; b = "".join(f"line {i} of many\n" for i in range(n)); a = self.make({"a.log": b, "b.log": "line b\n"}); put(f"{self.d}/c.log", "line c\n"); g = a.grep("line"); f = a.open("a.log"); r = a.query("a.log", parse="line {i} of"); got, first, row = [next(g)], f.read(10), next(r)
         glasspack.add(a, f"{self.d}/c.log"); self.assertEqual((len(a), a.count("line")["c.log"]), (3, 1)); glasspack.remove(a, "a.log"); glasspack.compact(a); self.assertEqual([x.path for x in a.files()], ["b.log", "c.log"]); self.assertEqual(len(got + list(g)), n + 1); self.assertEqual(first + f.read(), b.encode()); f.close(); self.assertEqual(row["i"] + sum(x["i"] for x in r), n * (n - 1) // 2)
     def test_compare(self):
-        a = self.make({"same": "1", "other": "2", "gone\udcff": "3"}); s = f"{self.d}/s"; put(f"{s}/other", "x"); os.remove(f"{s}/gone\udcff"); put(f"{s}/new", "n"); r = a.compare(s); self.assertEqual((r["equal"], r["same"], r["changed"], r["new"], r["missing"], r["unread"]), (False, 1, ["other"], ["new"], ["gone\udcff"], []))
+        a = self.make({"same": "1", "other": "2", f"gone{ODD}": "3"}); s = f"{self.d}/s"; put(f"{s}/other", "x"); os.remove(f"{s}/gone{ODD}"); put(f"{s}/new", "n"); r = a.compare(s); self.assertEqual((r["equal"], r["same"], r["changed"], r["new"], r["missing"], r["unread"]), (False, 1, ["other"], ["new"], [f"gone{ODD}"], []))
     def test_methods_that_change(self):
         """a.verify, a.add and a.unpack are the functions of the same names."""
         a = self.make({"a.log": "one\n", "b.csv": "x\n1\n"}); put(f"{self.d}/new", "n\n"); self.assertEqual({k: v for k, v in a.verify().items() if k != "archive"}, {k: v for k, v in glasspack.verify(a.path).items() if k != "archive"}); self.assertTrue(a.verify()["ok"])
@@ -303,11 +332,12 @@ class Changing(Case):
             while f.read(1 << 16): pass
         put(a.path, b[:-7]); self.fails("not-glass", glasspack.open, a.path)
     def test_notes(self):
-        put(f"{self.d}/s/a", "x\n"); put(f"{self.d}/s/no", "x\n"); os.chmod(f"{self.d}/s/no", 0); os.mkfifo(f"{self.d}/s/pipe"); 
-        if os.getuid() == 0: self.skipTest("root may read everything")
-        r, n = self.notes(glasspack.pack, f"{self.d}/s"); self.assertEqual((len(glasspack.open(r["archive"])), r["skipped_or_changed"]), (1, 2)); self.assertEqual((len(n), [w for w in ("no", "pipe") if not any(w in x for x in n)]), (2, []))
-        with warnings.catch_warnings(record=True) as w: warnings.simplefilter("always"); glasspack.pack(f"{self.d}/s", force=True)
-        self.assertEqual({x.filename for x in w}, {__file__})  # they point at the line of the caller
+        if not WINDOWS:  # which has no such permissions, and no pipes in a folder
+            put(f"{self.d}/s/a", "x\n"); put(f"{self.d}/s/no", "x\n"); os.chmod(f"{self.d}/s/no", 0); os.mkfifo(f"{self.d}/s/pipe"); 
+            if os.getuid() == 0: self.skipTest("root may read everything")
+            r, n = self.notes(glasspack.pack, f"{self.d}/s"); self.assertEqual((len(glasspack.open(r["archive"])), r["skipped_or_changed"]), (1, 2)); self.assertEqual((len(n), [w for w in ("no", "pipe") if not any(w in x for x in n)]), (2, []))
+            with warnings.catch_warnings(record=True) as w: warnings.simplefilter("always"); glasspack.pack(f"{self.d}/s", force=True)
+            self.assertEqual({x.filename for x in w}, {__file__})  # they point at the line of the caller
         a = self.make({"b": bytes(range(256)) * 9, "c": "é\n"}, "t"); _, n = self.notes(lambda: list(a.grep("nothing"))); self.assertEqual(n, ["1 file is not text and was left out"])
         with self.assertRaises(glasspack.Note): list(a.grep("x"))  # and as errors they leave nothing behind
         g, n = self.notes(lambda: list(a.grep(r"\(x\|y\)", "c"))); self.assertIn("without a backslash", n[0])
@@ -337,8 +367,8 @@ class Errors(Case):
             with self.assertRaises(ValueError): c()
         f.close(); a.close(); self.assertIn("closed", repr(a))
     def test_a_program_that_dies(self):
-        a = self.make({"a.log": "line\n" * 300_000}); g = a.grep("line"); next(g); os.kill(next(iter(glasspack._live)).p.pid, signal.SIGKILL); self.fails("killed", lambda: list(g))
-        with self.assertRaises(glasspack.Error), a.open("a.log") as f: f.read(9); os.kill(next(iter(glasspack._live)).p.pid, signal.SIGKILL); f.read()
+        a = self.make({"a.log": "line\n" * 300_000}); g = a.grep("line"); next(g); next(iter(glasspack._live)).p.kill(); self.fails("killed", lambda: list(g))
+        with self.assertRaises(glasspack.Error), a.open("a.log") as f: f.read(9); next(iter(glasspack._live)).p.kill(); f.read()
 
 
 class Leaving(Case):
@@ -357,6 +387,7 @@ class Leaving(Case):
         f = self.a.open("a.log"); f.read(3); del f; self.gone()
         with self.a.open("a.log", "r") as f: f.readline()
         self.gone()
+    @unittest.skipIf(WINDOWS, "Ctrl-C goes to a whole console there, and to this test too; the next test sends it from within")
     def test_ctrl_c(self):
         code = textwrap.dedent("""
             import sys, os; sys.path.insert(0, HERE); sys.dont_write_bytecode = True; import glasspack; a = glasspack.open(ARCHIVE); kept = a.grep("line"); next(kept)
@@ -364,7 +395,7 @@ class Leaving(Case):
                 print("go", flush=True)
                 while True: WORK
             except KeyboardInterrupt:
-                kept.close(); print(len(glasspack._live), open(f"/proc/self/task/{os.getpid()}/children").read().split(), flush=True)""").replace("HERE", repr(HERE)).replace("ARCHIVE", repr(self.a.path))
+                kept.close(); print(len(glasspack._live), KIDS, flush=True)""").replace("HERE", repr(HERE)).replace("ARCHIVE", repr(self.a.path)).replace("KIDS", 'open(f"/proc/self/task/{os.getpid()}/children").read().split()' if LINUX else '__import__("subprocess").run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()')
         for work in ("list(a.grep('line'))", "a.read_bytes('a.log')", "a.query('t.csv').pandas()" if "pandas" in sys.modules else "a.read_columns('t.csv')", "a.read_bytes('s.txt')", "glasspack.verify(a)", "sum(1 for _ in a.slice('a.log'))", "len(a)"):
             p = subprocess.Popen([sys.executable, "-c", code.replace("WORK", work)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True); self.assertEqual(p.stdout.readline(), "go\n"); time.sleep(random.uniform(0.02, 0.15)); p.send_signal(signal.SIGINT); out, err = p.communicate(timeout=20); self.assertEqual((out, err), ("0 []\n", ""), work)
     def test_ctrl_c_while_a_loop_is_cleared_up(self):
@@ -378,7 +409,9 @@ class Leaving(Case):
         self.gone()
     def test_the_end_of_python(self):
         code = f"import sys; sys.path.insert(0, {HERE!r}); sys.dont_write_bytecode = True; import glasspack; a = glasspack.open({self.a.path!r}); g = a.grep('line'); next(g); f = a.open('a.log'); print(*[r.p.pid for r in glasspack._live])"; p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True); self.assertEqual(p.stderr, ""); self.assertEqual(len(p.stdout.split()), 2)
-        for x in p.stdout.split(): self.assertFalse(os.path.exists(f"/proc/{x}"))
+        there = {a for a, _ in processes()}
+        for x in p.stdout.split(): self.assertNotIn(int(x), there)
+    @unittest.skipIf(WINDOWS, "no fork")
     def test_fork(self):
         """A process that was forked while a loop is running must not end it for the other one."""
         g = self.a.grep("line"); next(g); sys.stdout.flush(); pid = os.fork()
@@ -397,9 +430,10 @@ class Leaving(Case):
         for i in range(2000): self.assertEqual(a.read_bytes("s.txt"), b"small\n")
         for i in range(300): self.assertEqual(next(a.grep("small")).line, 1); self.assertEqual(a.read_bytes("x[1]"), b"y")
         self.gone(); self.assertEqual([x for x in os.listdir(tempfile.gettempdir()) if x not in self.tmp and x.startswith("tmp")], [])
+    @unittest.skipIf(WINDOWS, "Python does not tell its memory there")
     def test_memory(self):
         """A million results, and never many of them at once."""
-        code = f"import sys, resource; sys.path.insert(0, {HERE!r}); sys.dont_write_bytecode = True; import glasspack; a = glasspack.open({self.a.path!r}); m = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; next(a.grep('line')); b = m(); n = sum(1 for _ in a.grep('.')) + sum(1 for _ in a.query('t.csv')) + sum(1 for _ in a.slice('a.log')); print(n, (m() - b) // 1024)"
+        code = f"import sys, resource; sys.path.insert(0, {HERE!r}); sys.dont_write_bytecode = True; import glasspack; a = glasspack.open({self.a.path!r}); m = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; next(a.grep('line')); b = m(); n = sum(1 for _ in a.grep('.')) + sum(1 for _ in a.query('t.csv')) + sum(1 for _ in a.slice('a.log')); print(n, (m() - b) // {1 << 20 if MACOS else 1024})"
         n, mb = map(int, subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()); self.assertEqual(n, 1_000_002); self.assertLess(mb, 12)
 
 
@@ -427,11 +461,11 @@ class Names(Case):
         for a, b in (("choose another name with -o", "choose another name with output"), ("to replace it: --force   or choose", "to replace it: force=True   or choose"), ("give a larger --memory, or --on-conflict keep-first", "give a larger memory, or on_conflict keep-first"), ("--header yes", "header=True"), ("see: glass ls x -o --force", "see: glass ls x -o --force"), ("a--force x-o", "a--force x-o")): self.assertEqual(glasspack._words(a), b)
 
 
-UV = os.environ.get("UV") or shutil.which("uv")
+UV = os.environ.get("UV") or shutil.which("uv"); OLD = "glass.bat" if WINDOWS else "glass"
 class MustHaves(Case):
     """Damaged archives, statistics, and progress."""
     def test_damage_gives_the_good_files(self):
-        d = random.Random(40); files = {f"d{i % 3}/f{i}.bin": d.randbytes(700_000) for i in range(20)} | {"note.txt": b"fine\n", os.fsdecode(b"odd\xff.bin"): d.randbytes(700_000)}; a = self.make(files); whole = bytearray(get(a))
+        d = random.Random(40); files = {f"d{i % 3}/f{i}.bin": d.randbytes(700_000) for i in range(20)} | {"note.txt": b"fine\n", f"odd{ODD}.bin": d.randbytes(700_000)}; a = self.make(files); whole = bytearray(get(a))
         for k, at in enumerate((0.1, 0.5, 0.95)):
             b = bytearray(whole); i = int(len(b) * at); b[i] ^= 1; bad = f"{self.d}/bad{k}.glass"; put(bad, b); lost = self.fails("damaged", glasspack.verify, bad).files; self.assertTrue(lost and len(lost) < len(files))
             for j, f in enumerate((lambda o: glasspack.unpack(bad, o), lambda o: glasspack.open(bad).unpack(o))):
@@ -454,10 +488,12 @@ class MustHaves(Case):
         self.fails("unfinished", glasspack.compact, a); self.assertEqual(get(a), whole[:-9]); n = self.notes(glasspack.compact, a, f"{self.d}/new.glass", drop_unfinished=True)[1]; self.assertIn("b.log", n[0]); self.assertEqual(get(a), whole[:-9]); r, n = self.notes(glasspack.compact, a, drop_unfinished=True); self.assertTrue(r["changed"]); self.assertIn("b.log", n[0]); self.assertEqual([f.path for f in a.files()], ["a.log"]); self.assertTrue(glasspack.verify(a)["ok"])
     def test_program_beside(self):
         """The program is found in the folder of glasspack.py, before the PATH and after $GLASS; never in the current folder."""
-        d, w, bin = f"{self.d}/lib", f"{self.d}/work", f"{self.d}/bin"; here = os.path.dirname(os.path.abspath(glasspack.__file__)); put(f"{d}/glasspack.py", get(f"{here}/glasspack.py")); os.makedirs(w); os.makedirs(bin)
-        def found(**env): p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {d!r}); import glasspack\ntry: print(glasspack._program())\nexcept glasspack.Error as e: print(e.code)"], cwd=w, env={"PATH": f"{bin}:/nowhere", **env}, capture_output=True, text=True); return p.stdout.strip() or p.stderr
-        self.assertEqual(found(), "no-program"); shutil.copy(EXE, f"{w}/glass"); self.assertEqual(found(), "no-program"); shutil.copy(EXE, f"{bin}/glass"); self.assertEqual(found(), f"{bin}/glass")
-        shutil.copy(EXE, f"{d}/glass"); self.assertEqual(found(), f"{d}/glass"); self.assertEqual(found(GLASS=f"{w}/glass"), f"{w}/glass"); os.chmod(f"{d}/glass", 0o644); self.assertEqual(found(), f"{bin}/glass"); os.remove(f"{d}/glass"); os.mkdir(f"{d}/glass"); self.assertEqual(found(), f"{bin}/glass")
+        top = self.d.replace("\\", "/"); d, w, bin = f"{top}/lib", f"{top}/work", f"{top}/bin"; here = os.path.dirname(os.path.abspath(glasspack.__file__)); put(f"{d}/glasspack.py", get(f"{here}/glasspack.py")); os.makedirs(w); os.makedirs(bin)
+        def found(**env): p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {d!r}); import glasspack\ntry: print(glasspack._program())\nexcept glasspack.Error as e: print(e.code)"], cwd=w, env={**NEEDED, "PATH": f"{bin}{os.pathsep}/nowhere", **env}, capture_output=True, text=True); return p.stdout.strip().replace("\\", "/") or p.stderr
+        self.assertEqual(found(), "no-program"); shutil.copy(EXE, f"{w}/{PROGRAM}"); self.assertEqual(found(), "no-program"); shutil.copy(EXE, f"{bin}/{PROGRAM}"); self.assertEqual(found(), f"{bin}/{PROGRAM}")
+        shutil.copy(EXE, f"{d}/{PROGRAM}"); self.assertEqual(found(), f"{d}/{PROGRAM}"); self.assertEqual(found(GLASS=f"{w}/{PROGRAM}"), f"{w}/{PROGRAM}")
+        if not WINDOWS: os.chmod(f"{d}/{PROGRAM}", 0o644); self.assertEqual(found(), f"{bin}/{PROGRAM}")
+        os.remove(f"{d}/{PROGRAM}"); os.mkdir(f"{d}/{PROGRAM}"); self.assertEqual(found(), f"{bin}/{PROGRAM}")
     def test_statistics(self):
         d = random.Random(5); rows = [(d.choice("abc"), d.choice(["", "n/a"]) if d.random() < .1 else round(d.gauss(50, 20), 3)) for _ in range(5000)]; a = self.make({"t.csv": "host,ms\n" + "".join(f"{h},{x}\n" for h, x in rows), "l.log": "took 5 ms\ntook 6 ms\n", "none.csv": "host,ms\n"})
         def check(r, v):
@@ -495,7 +531,7 @@ class Wheel(Case):
     @classmethod
     def setUpClass(c):
         c.w = os.environ.get("GLASS_WHEEL")
-        if not c.w: exe = os.path.join(tempfile.mkdtemp(dir=TMP), "glass"); shutil.copy(EXE, exe); c.w = os.path.join(TMP, "wheel", backend.wheel(os.path.join(TMP, "wheel"), exe))
+        if not c.w: exe = os.path.join(tempfile.mkdtemp(dir=TMP), PROGRAM); shutil.copy(EXE, exe); c.w = os.path.join(TMP, "wheel", backend.wheel(os.path.join(TMP, "wheel"), exe))
         c.v = os.path.join(TMP, "venv"); c.uv("venv", "-q", c.v); c.uv("pip", "install", "-q", "--offline", "--no-index", "--python", c.v, c.w)
     @classmethod
     def uv(c, *a):
@@ -503,30 +539,43 @@ class Wheel(Case):
         if r.returncode: raise AssertionError(r.stderr)
     def old(self):
         """A folder with another program called glasspack."""
+        if WINDOWS: put(f"{self.d}/old/glass.bat", "@if not \"%1\"==\"--version\" exit /b 2\r\n@echo glass 0.0.9\r\n"); return f"{self.d}/old{os.pathsep}{os.environ['PATH']}"
         put(f"{self.d}/old/glass", "#!/bin/sh\n[ \"$1\" = --version ] || exit 2\necho glass 0.0.9\n"); os.chmod(f"{self.d}/old/glass", 0o755); return f"{self.d}/old:/usr/bin:/bin"
     def run_in(self, python, code, env=None, path=None):
-        r = subprocess.run([python, "-c", "import warnings, glasspack\ntry:\n " + code + "\nexcept glasspack.Error as e: print(e.code, e)"], capture_output=True, text=True, cwd=self.d, env={"PATH": path or self.old(), "HOME": self.d, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}); self.assertEqual(r.returncode, 0, r.stderr); return r.stdout.strip()
+        r = subprocess.run([python, "-c", "import warnings, glasspack\ntry:\n " + code + "\nexcept glasspack.Error as e: print(e.code, e)"], capture_output=True, text=True, cwd=self.d, env={**NEEDED, "PATH": path or self.old(), "HOME": self.d, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}); self.assertEqual(r.returncode, 0, r.stderr); return r.stdout.strip().replace("\\", "/")
     def copy(self): v = f"{self.d}/v"; shutil.copytree(self.v, v, symlinks=True); return v
     WORK = "print(glasspack.pack(b'x\\n', 'a.glass', name='n', force=True)['files'], glasspack.open('a.glass').read_text(), glasspack._program(), glasspack.__version__)"
     def test_what_is_in_it(self):
         with zipfile.ZipFile(self.w) as z: self.assertIsNone(z.testzip()); n = z.namelist(); i = {x.filename: x for x in z.infolist()}; m = z.read(next(x for x in n if x.endswith("METADATA"))).decode(); tag = z.read(next(x for x in n if x.endswith("/WHEEL"))).decode()
-        v = backend.cargo("version"); self.assertEqual(sorted(n), sorted(["glasspack.py", f"glasspack-{v}.data/scripts/glass", f"glasspack-{v}.dist-info/METADATA", f"glasspack-{v}.dist-info/WHEEL", f"glasspack-{v}.dist-info/RECORD", *[f"glasspack-{v}.dist-info/licenses/{x}" for x in backend.LICENSES]])); self.assertIn(f"Version: {v}\n", m); self.assertTrue(i[f"glasspack-{v}.data/scripts/glass"].external_attr >> 16 & stat.S_IXUSR); self.assertIn(re.search(r"py3-none-\w+", self.w)[0], tag)
+        v = backend.cargo("version"); self.assertEqual(sorted(n), sorted(["glasspack.py", f"glasspack-{v}.data/scripts/{PROGRAM}", f"glasspack-{v}.dist-info/METADATA", f"glasspack-{v}.dist-info/WHEEL", f"glasspack-{v}.dist-info/RECORD", *[f"glasspack-{v}.dist-info/licenses/{x}" for x in backend.LICENSES]])); self.assertIn(f"Version: {v}\n", m); self.assertTrue(i[f"glasspack-{v}.data/scripts/{PROGRAM}"].external_attr >> 16 & stat.S_IXUSR); self.assertIn(re.search(r"py3-none-\w+", self.w)[0], tag)
         if sys.platform == "linux": self.assertLessEqual(int(re.search(r"manylinux_2_(\d+)_", self.w)[1]), int(os.confstr("CS_GNU_LIBC_VERSION").split(".")[1]))  # never newer than the system it was built on
     def test_it_finds_its_own_program(self):
         """The environment is not activated, and an old glasspack is earlier on the PATH."""
-        out = self.run_in(f"{self.v}/bin/python", self.WORK); self.assertEqual(out.split(), ["1", "x", f"{self.v}/bin/glass", backend.cargo("version")]); self.assertEqual(subprocess.run([f"{self.v}/bin/glass", "--version"], capture_output=True, text=True).stdout, f"glass {backend.cargo('version')}\n"); self.assertIn(f"{self.v}/bin/glass", self.run_in(f"{self.v}/bin/python", self.WORK, {"GLASS": f"{self.d}/old/glass"}))
+        v = self.v.replace("\\", "/"); out = self.run_in(f"{v}/{SCRIPTS}/{PYTHON}", self.WORK); self.assertEqual(out.split(), ["1", "x", f"{v}/{SCRIPTS}/{PROGRAM}", backend.cargo("version")]); self.assertEqual(subprocess.run([f"{v}/{SCRIPTS}/{PROGRAM}", "--version"], capture_output=True, text=True).stdout, f"glass {backend.cargo('version')}\n"); self.assertIn(f"{v}/{SCRIPTS}/{PROGRAM}", self.run_in(f"{v}/{SCRIPTS}/{PYTHON}", self.WORK, {"GLASS": f"{self.d}/old/{OLD}"}))
     def test_target(self):
-        self.uv("pip", "install", "-q", "--offline", "--no-index", "--python", self.v, "--target", f"{self.d}/t", self.w); self.assertIn(f"{self.d}/t/bin/glass", self.run_in(sys.executable, self.WORK, {"PYTHONPATH": f"{self.d}/t"})); os.rename(f"{self.d}/t", f"{self.d}/moved"); self.assertIn(f"{self.d}/moved/bin/glass", self.run_in(sys.executable, self.WORK, {"PYTHONPATH": f"{self.d}/moved"}))
+        top = self.d.replace("\\", "/"); self.uv("pip", "install", "-q", "--offline", "--no-index", "--python", self.v, "--target", f"{self.d}/t", self.w); self.assertIn(f"{top}/t/bin/{PROGRAM}", self.run_in(sys.executable, self.WORK, {"PYTHONPATH": f"{self.d}/t"})); os.rename(f"{self.d}/t", f"{self.d}/moved"); self.assertIn(f"{top}/moved/bin/{PROGRAM}", self.run_in(sys.executable, self.WORK, {"PYTHONPATH": f"{self.d}/moved"}))
+    @unittest.skipIf(WINDOWS, "no permission to run there; the messages are the same code")
     def test_program_that_is_not_right(self):
         v = self.copy(); py = f"{v}/bin/python"; exe = f"{v}/bin/glass"; os.chmod(exe, 0o644); out = self.run_in(py, self.WORK); self.assertTrue(out.startswith("no-program") and f"chmod +x {exe}" in out, out); os.chmod(exe, 0o755); self.assertIn("1 x", " ".join(self.run_in(py, self.WORK).split()))
         shutil.copy(f"{self.d}/old/glass", exe + "2"); os.replace(exe + "2", exe); out = self.run_in(py, self.WORK); self.assertIn("something else has replaced it", out); os.remove(exe); out = self.run_in(py, self.WORK); self.assertIn("is gone", out); self.assertIn("1 x", " ".join(self.run_in(py, self.WORK, {"GLASS": EXE}).split())); self.assertIn("version 0.0.9", self.run_in(py, self.WORK, {"GLASS": f"{self.d}/old/glass"})); self.assertIn("there is no such program", self.run_in(py, self.WORK, {"GLASS": "/nowhere"}))
     @unittest.skipUnless(os.environ.get("GLASS_BUILD"), "not built from the source: GLASS_BUILD=1 does that")
     def test_from_the_source(self):
-        best = os.path.dirname(HERE); was = sorted(tree(best)); v = f"{self.d}/v"; self.uv("venv", "-q", v); self.uv("pip", "install", "-q", "--offline", "--no-index", "--python", v, best); self.assertEqual(sorted(tree(best)), was, "something was left in the folder"); self.assertIn(f"{v}/bin/glass", self.run_in(f"{v}/bin/python", self.WORK))
+        best = os.path.dirname(HERE); was = sorted(tree(best)); v = f"{self.d}/v"; self.uv("venv", "-q", v); self.uv("pip", "install", "-q", "--offline", "--no-index", "--python", v, best); self.assertEqual(sorted(tree(best)), was, "something was left in the folder"); self.assertIn(f"{v}/{SCRIPTS}/{PROGRAM}".replace("\\", "/"), self.run_in(f"{v}/{SCRIPTS}/{PYTHON}", self.WORK))
     def test_the_file_alone(self):
-        os.makedirs(f"{self.d}/m"); shutil.copy(f"{HERE}/glasspack.py", f"{self.d}/m"); env = {"PYTHONPATH": f"{self.d}/m"}; self.assertIn("older glasspack", self.run_in(sys.executable, self.WORK, env)); self.assertIn("was not found", self.run_in(sys.executable, self.WORK, env, path=self.d)); self.assertIn(EXE, self.run_in(sys.executable, self.WORK, {**env, "GLASS": EXE})); os.makedirs(f"{self.d}/b"); shutil.copy(EXE, f"{self.d}/b/glass"); self.assertIn(f"{self.d}/b/glass", self.run_in(sys.executable, self.WORK, env, path=f"{self.d}/b"))
+        os.makedirs(f"{self.d}/m"); shutil.copy(f"{HERE}/glasspack.py", f"{self.d}/m"); env = {"PYTHONPATH": f"{self.d}/m"}; self.assertIn("older glasspack", self.run_in(sys.executable, self.WORK, env)); self.assertIn("was not found", self.run_in(sys.executable, self.WORK, env, path=self.d)); self.assertIn(EXE.replace("\\", "/"), self.run_in(sys.executable, self.WORK, {**env, "GLASS": EXE})); os.makedirs(f"{self.d}/b"); shutil.copy(EXE, f"{self.d}/b/{PROGRAM}"); self.assertIn(f"{self.d}/b/{PROGRAM}".replace("\\", "/"), self.run_in(sys.executable, self.WORK, env, path=f"{self.d}/b"))
 
 
+class Systems(Case):
+    """Names that are fine on one system and something else on another; `tests/hostile_names.rs` makes the archive. More of this in tests/only_windows.rs and only_macos.rs."""
+    def test_names_from_another_system(self):
+        a = f"{self.d}/in/deep/names.glass"; put(a, get(os.path.join(os.path.dirname(HERE), "tests", "names.glass"))); names = [f.path for f in glasspack.open(a).files()]; self.assertEqual(len(names), 26); self.assertEqual(glasspack.open(a).read_text("C:/glass-hostile"), "BAD\n"); there = {}
+        for k, f in enumerate((lambda o: glasspack.unpack(a, o), lambda o: glasspack.open(a).unpack(o), lambda o: glasspack.unpack(a, o, partial=True), lambda o: glasspack.unpack(a, o, globs="**"))):
+            o = f"{self.d}/in/deep/o{k}"; _, said = self.notes(f, o); there = tree(o); good = {n for n in names if possible(n) and not (WINDOWS and re.match(r"(?i)(con|nul|com[1\u00b9])(\.|$)", n))}; self.assertEqual(set(x.replace(os.sep, "/") for x in there), good)
+            self.assertEqual(len([x for x in said if x.startswith("not unpacked: ")]), len(names) - len(good)); shutil.rmtree(o); self.assertEqual(sorted(tree(self.d)), [os.path.join("in", "deep", "names.glass")])
+        for p in ("C:/glass-hostile", "/glass-hostile"): self.assertFalse(os.path.exists(p))
+
+
+@unittest.skipIf(WINDOWS, "a terminal of Unix, and permissions are part of the sizes on the page")
 class Examples(unittest.TestCase):
     """Runs examples/README.md from the top, the shell and Python each in a folder of its own, and compares what it prints with the page. GLASS_WRITE=1 writes it into the page instead."""
     PAGE = os.path.join(os.path.dirname(HERE), "examples", "README.md")
