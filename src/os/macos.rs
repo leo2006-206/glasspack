@@ -1,38 +1,185 @@
-//! macOS only: NOT WRITTEN YET. What each function promises stands in `mod.rs`; the text of each `todo!` is only a hint. What is right in `unix.rs` as it is needs nothing here; a function of that name
-//! defined here goes before it.
-#![allow(unused_variables, unused_imports)] // only while this is a skeleton
+//! macOS only. What each function promises stands in `mod.rs`. A function of a name that `unix.rs` has too goes before that one.
 pub use super::unix::*;
-use std::{fs::{File, Metadata}, io, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr}, fs::{self, File, Metadata}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
+    os::{fd::{AsRawFd, FromRawFd}, macos::fs::MetadataExt as Flags, unix::{ffi::OsStrExt, fs::MetadataExt}}};
+use xxhash_rust::xxh3::xxh3_64;
 
-pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { todo!("names that are not UTF-8, and names that are one file on this disk: upper and lower case, composed and decomposed letters. Ask the disk of `dest` (pathconf _PC_CASE_SENSITIVE), or try it out") }
+// names
+
+/// A folder in which the disk is asked what it takes for one name. It goes at the end.
+struct Trial { dir: PathBuf }
+impl Drop for Trial { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
+impl Trial {
+    /// On the disk of `near`; with the temporary files of the system, if they are on the same one, for these are cleared up after a kill too.
+    fn new(near: &Path) -> io::Result<Trial> {
+        static N: AtomicU32 = AtomicU32::new(0); let disk = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok(); let t = std::env::temp_dir(); let mut last = ErrorKind::NotFound.into();
+        for d in [Some(&*t).filter(|t| disk(t).is_some() && disk(t) == disk(near)), Some(near)].into_iter().flatten() { for _ in 0..1000 {
+            let dir = d.join(format!(".glass-names-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))); match new_dir(&dir) { Ok(()) => return Ok(Trial { dir }), Err(e) => { let taken = e.kind() == ErrorKind::AlreadyExists; last = e; if !taken { break } } }
+        } } Err(last)
+    }
+    /// The number of the file that has this name, or a name that is the same here. `make`: if there is none, it is made.
+    fn ask(&self, name: &[u8], make: bool) -> io::Result<Option<u64>> {
+        let p = self.dir.join(OsStr::from_bytes(name)); if make { match new_file(&p) { Ok(_) => {} Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) } }
+        match fs::symlink_metadata(&p) { Ok(m) => Ok(Some(m.ino())), Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
+    }
+}
+/// Can only this very name be the same, but for upper and lower case of A to Z and for names that are not plain? CJK ideographs have neither case nor parts. What FAT has no place for is not plain either.
+fn plain(name: &[u8]) -> bool {
+    if name.is_ascii() { return !name.iter().any(|c| *c < 32 || *c == 127 || b"\"*:<>?\\|".contains(c)) && !matches!(name.last(), Some(b'.' | b' ')) }
+    std::str::from_utf8(name).is_ok_and(|s| s.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c) || c.is_ascii() && plain(&[c as u8, b'x'])))
+}
+/// Is there anything to ask the disk? Not for plain names of which no two, and no two folders on the way to them, are equal in small letters.
+fn doubtful(names: &[(usize, &[u8], bool)]) -> bool {
+    let (mut seen, mut low, mut last): (Vec<(u64, u64)>, Vec<u8>, &[u8]) = (vec![], vec![], b"");
+    for (_, n, _) in names {
+        low.clear(); low.extend(n.iter().map(u8::to_ascii_lowercase)); let same = n.iter().zip(last).take_while(|(a, b)| a == b).count(); // folders that the last name was in too were looked at with it
+        for end in memchr::memchr_iter(b'/', n).chain([n.len()]).filter(|&e| e >= same) { let from = memchr::memrchr(b'/', &n[..end]).map_or(0, |k| k + 1); if !plain(&n[from..end]) { return true } seen.push((xxh3_64(&low[..end]), xxh3_64(&n[..end]))) } last = n;
+    }
+    seen.sort_unstable(); seen.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1)
+}
+/// The rules for letters differ between disks (APFS and HFS+ take é for e with an accent, each by its own edition of Unicode; both can be made to tell upper and lower case apart; FAT has rules of its own): so the disk
+/// is asked, not a table. Every part of a path gets a number, the same for names that are one on the disk; with these the folders and files are laid out in memory, in the order of the archive.
+pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> {
+    let names: Vec<(usize, &[u8], bool)> = names.collect(); if !doubtful(&names) { return vec![] }
+    let near = dest.ancestors().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).find(|p| p.is_dir()).unwrap_or(Path::new(".")); let Ok(trial) = Trial::new(near) else { return vec![] }; // nothing can be written there: unpack will say so
+    let show = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
+    // first those that are not plain, so that the plain ones need only be looked for among them
+    let parts: HashSet<&[u8]> = names.iter().flat_map(|n| n.1.split(|&c| c == b'/')).collect(); let (odd, usual): (Vec<&[u8]>, Vec<&[u8]>) = parts.into_iter().partition(|p| !plain(p));
+    let mut number: HashMap<&[u8], Result<u64, String>> = HashMap::new();
+    for p in &odd { number.insert(p, match trial.ask(p, true) { Ok(n) => Ok(n.unwrap_or(0)), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => Err("this disk takes only names in UTF-8".into()), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }); }
+    // a name of our own that is not among them tells whether upper and lower case are one here
+    let own = (0..).map(|i| format!("glass-case-{i}")).find(|n| matches!(trial.ask(n.as_bytes(), false), Ok(None))).unwrap(); let one_case = trial.ask(own.as_bytes(), true).is_ok_and(|a| a.is_some()) && trial.ask(own.to_ascii_uppercase().as_bytes(), false).is_ok_and(|b| b.is_some());
+    let mut low: HashMap<Vec<u8>, u64> = HashMap::new(); let mut next = u64::MAX; // numbers of files begin at the other end
+    for p in &usual { let n = match if odd.is_empty() { Ok(None) } else { trial.ask(p, false) } { Ok(Some(n)) => Ok(n), Ok(None) => Ok(*low.entry(if one_case { p.to_ascii_lowercase() } else { p.to_vec() }).or_insert_with(|| { next -= 1; next })), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }; number.insert(p, n); }
+    drop(trial);
+    // folder and name: its own number if it is a folder, and the path that came first
+    let mut there: HashMap<(u32, u64), (Option<u32>, &[u8])> = HashMap::new(); let mut folders = 0u32; let mut out = vec![];
+    'names: for &(i, n, dir) in &names {
+        for p in n.split(|&c| c == b'/') { if let Err(why) = &number[p] { out.push((i, why.clone())); continue 'names } }
+        let mut at = 0; let mut from = 0;
+        for end in memchr::memchr_iter(b'/', n).chain([n.len()]) {
+            let key = (at, *number[&n[from..end]].as_ref().unwrap()); let folder = end < n.len() || dir; from = end + 1;
+            match there.get(&key) {
+                Some((Some(f), _)) if folder => at = *f,
+                Some((_, first)) => { out.push((i, if *first == &n[..end] { format!("{} is there twice, as a file and as a folder", show(first)) } else { format!("this disk takes {} and {} for the same name", if end < n.len() { show(&n[..end]) } else { "it".into() }, show(first)) })); continue 'names }
+                None => { let f = folder.then(|| { folders += 1; folders }); there.insert(key, (f, &n[..end])); at = f.unwrap_or(0) }
+            }
+        }
+    }
+    out
+}
+
+// new files
 
 /// There are none: the callers then use a file with a name.
-#[inline] pub fn nameless(dir: &Path) -> io::Result<File> { Err(io::ErrorKind::Unsupported.into()) }
+#[inline] pub fn nameless(_: &Path) -> io::Result<File> { Err(ErrorKind::Unsupported.into()) }
 #[inline] pub fn can_give_name() -> bool { false }
-pub fn give_name(f: &File, to: &Path) -> io::Result<()> { unreachable!("no nameless files") }
+pub fn give_name(_: &File, _: &Path) -> io::Result<()> { Err(ErrorKind::Unsupported.into()) }
 pub fn scratch(dir: &Path) -> io::Result<File> { unnamed(dir) }
-pub fn place(from: &Path, to: &Path) -> io::Result<()> { todo!("renamex_np with RENAME_EXCL; ENOTSUP: super::place_by_hand") }
-pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { todo!("`named` is always true: rename(2) is one step; then take off the mark") }
-pub fn unfinished(p: Option<&Path>) { todo!("remember it, and let SIGINT delete it before the program ends with that signal, so that the shell sees 130") }
+pub fn place(from: &Path, to: &Path) -> io::Result<()> {
+    let (a, b) = (c(from)?, c(to)?); if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 { return Ok(()) }
+    let e = io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) { return Err(e) }
+    super::place_by_hand(from, to) // FAT, and disks in the network
+}
+/// The file has its name `t` already, and gets the other one in one step.
+pub fn take_place(f: &File, t: &Path, dest: &Path, _: bool) -> io::Result<()> { fs::rename(t, dest)?; unsafe { libc::fremovexattr(f.as_raw_fd(), MARK.as_ptr(), 0) }; Ok(()) }
+/// The path for `end`, or null. One that was in it is never given back to the allocator, for `end` may be reading it.
+static UNFINISHED: AtomicPtr<c_char> = AtomicPtr::new(ptr::null_mut());
+static WATCHED: AtomicBool = AtomicBool::new(false);
+pub fn unfinished(p: Option<&Path>) { if WATCHED.load(Relaxed) { UNFINISHED.store(p.and_then(|p| c(p).ok()).map_or(ptr::null_mut(), |p| p.into_raw()), std::sync::atomic::Ordering::Release) } }
+/// Ctrl-C and the like. Only what a signal handler may call.
+extern "C" fn end(signal: c_int) { let p = UNFINISHED.swap(ptr::null_mut(), AcqRel); unsafe { if !p.is_null() { libc::unlink(p); } libc::signal(signal, libc::SIG_DFL); libc::raise(signal); } } // it comes when this returns
+/// To the disk itself, past its own memory. Not every disk knows that; then as far as it goes.
+pub fn sync(f: &File) -> io::Result<()> {
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) } != -1 { return Ok(()) }
+    loop { if unsafe { libc::fsync(f.as_raw_fd()) } == 0 { return Ok(()) } let e = io::Error::last_os_error(); if e.kind() != ErrorKind::Interrupted { return Err(e) } }
+}
 
-pub fn forget_cached(f: &File) { todo!("fcntl F_NOCACHE holds for this open file only: look whether that is enough for `replace.rs`, which opens the archive again") }
+// files that are there
+
+/// What this system holds of a file in memory goes to the disk, if it is not there yet, and is then forgotten.
+pub fn forget_cached(f: &File) {
+    let Some(n) = f.metadata().ok().map(|m| m.len() as usize).filter(|&n| n > 0) else { return };
+    unsafe { let p = libc::mmap(ptr::null_mut(), n, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0); if p != libc::MAP_FAILED { libc::msync(p, n, libc::MS_SYNC | libc::MS_INVALIDATE); libc::munmap(p, n); } }
+}
+/// APFS counts nanoseconds in 64 bits: from 1677 to 2262. HFS+ has whole seconds, from 1904 to 2040.
+fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] {
+    let (s, nanos) = if s < -9_223_372_036 { (-9_223_372_036, 0) } else if s > 9_223_372_035 { (9_223_372_035, 999_999_999) } else { (s, nanos.min(999_999_999)) }; let t = libc::timespec { tv_sec: s, tv_nsec: nanos as _ }; [t, t]
+}
+const HFS: (i64, i64) = (-2_082_844_800, 2_212_122_495);
+/// `set` gives a file its time, and `get` tells it. If the disk cannot hold it, the nearest it can; that is no error.
+fn time_as_near(t: (i64, u32), set: impl Fn(&[libc::timespec; 2]) -> io::Result<()>, get: impl Fn() -> Option<i64>) -> io::Result<()> {
+    let x = times(t); let r = set(&x); if (HFS.0..=HFS.1).contains(&t.0) { return r }
+    if r.is_ok() && get().is_none_or(|s| s.abs_diff(x[0].tv_sec) < 3) { return Ok(()) } let _ = set(&times((t.0.clamp(HFS.0, HFS.1), 0))); Ok(())
+}
+pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { time_as_near(t, |t| done(unsafe { libc::futimens(f.as_raw_fd(), t.as_ptr()) }), || f.metadata().ok().map(|m| m.mtime())) }
+pub fn make_link(target: &[u8], at: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
+    match std::os::unix::fs::symlink(OsStr::from_bytes(target), at) { Ok(()) => {} Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EPERM)) => return Ok(Some("this disk has no links".into())), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => return Ok(Some("it is a link to a name that is not UTF-8, and this disk takes no such link".into())), Err(e) => return Err(e) }
+    let p = c(at)?; let _ = time_as_near(time, |t| done(unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }), || fs::symlink_metadata(at).ok().map(|m| m.mtime())); Ok(None)
+}
+
+// what else files have
 
 pub fn born(dir: &Path) -> Option<Owner> { born_by(dir, nameless) }
-pub fn special(p: &Path, m: &Metadata) -> Option<String> { todo!("special bits as in linux.rs; file flags (st_flags: uchg and others); listxattr with XATTR_NOFOLLOW, where com.apple.provenance does not count; an access list (acl_get_link_np)") }
-pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> { like_by(f, old, |from, to| todo!("fcopyfile with COPYFILE_ACL | COPYFILE_XATTR, but not our mark; false: not all could be kept")) }
-pub fn mark(f: &File, value: &[u8]) { todo!("fsetxattr user.glass.compact; it has two more arguments here than on Linux") }
-pub fn marked(f: &File) -> Option<Vec<u8>> { todo!("fgetxattr") }
+/// The system puts these on files by itself: they say which program made a file, and which may open it. No program can read or set the second one.
+fn of_the_system(name: &[u8]) -> bool { matches!(name, b"com.apple.provenance" | b"com.apple.macl") }
+const ACL: c_int = 0x100; // ACL_TYPE_EXTENDED, the only kind here
+extern "C" { fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void; fn acl_free(p: *mut c_void) -> c_int; }
+pub fn special(p: &Path, m: &Metadata) -> Option<String> {
+    if m.mode() & 0o7000 != 0 { return Some("it has special permission bits (setuid, setgid or sticky), which unpack does not set".into()) }
+    // not what the system itself does with a file: packed by the disk, watched, only in the cloud
+    const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND | 0x18_0000 /* SF_RESTRICTED, SF_NOUNLINK */;
+    let flags = m.st_flags(); if flags & LOCKED != 0 { return Some("it is locked (chflags: uchg or the like)".into()) }
+    if flags & (libc::UF_HIDDEN | libc::UF_NODUMP | libc::UF_OPAQUE) != 0 { return Some("it has file flags (such as hidden), which the archive cannot keep".into()) }
+    let p = c(p).ok()?; let mut b = vec![0u8; 64 << 10];
+    let n = unsafe { libc::listxattr(p.as_ptr(), b.as_mut_ptr().cast(), b.len(), libc::XATTR_NOFOLLOW) };
+    if n < 0 { let e = io::Error::last_os_error(); if e.raw_os_error() != Some(libc::ENOTSUP) { return Some(format!("its extended attributes cannot be read: {e}")) } }
+    if b[..n.max(0) as usize].split(|&c| c == 0).any(|x| !x.is_empty() && !of_the_system(x)) { return Some("it has extended attributes, which the archive cannot keep".into()) }
+    let list = unsafe { acl_get_link_np(p.as_ptr(), ACL) }; if list.is_null() { return None } unsafe { acl_free(list) }; Some("it has an access list (ACL), which the archive cannot keep".into())
+}
+pub fn like(f: &File, old: &File) -> io::Result<Vec<String>> { like_by(f, old, copy_attributes) }
+/// Extended attributes, an access list, and whether it is hidden. False: not all of them.
+fn copy_attributes(from: &File, to: &File) -> bool {
+    let (a, b) = (from.as_raw_fd(), to.as_raw_fd()); let mut names = vec![0u8; 64 << 10];
+    let n = unsafe { libc::flistxattr(a, names.as_mut_ptr().cast(), names.len(), 0) }; let mut ok = n >= 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ENOTSUP);
+    for x in names[..n.max(0) as usize].split_inclusive(|&c| c == 0).filter(|x| *x != MARK.to_bytes_with_nul() && !of_the_system(&x[..x.len() - 1])) { unsafe {
+        let name = x.as_ptr().cast(); let n = libc::fgetxattr(a, name, ptr::null_mut(), 0, 0, 0); let mut v = vec![0u8; n.max(0) as usize]; let n = if n > 0 { libc::fgetxattr(a, name, v.as_mut_ptr().cast(), v.len(), 0, 0) } else { n };
+        ok &= n == v.len() as isize && libc::fsetxattr(b, name, v.as_ptr().cast(), v.len(), 0, 0) == 0
+    } }
+    let flags = old_flags(from) & (libc::UF_HIDDEN | libc::UF_NODUMP); if flags != 0 { ok &= unsafe { libc::fchflags(b, flags) } == 0 }
+    ok & (unsafe { libc::fcopyfile(a, b, ptr::null_mut(), libc::COPYFILE_ACL) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ENOTSUP))
+}
+fn old_flags(f: &File) -> u32 { f.metadata().map_or(0, |m| m.st_flags()) }
+const MARK: &CStr = c"user.glass.compact";
+pub fn mark(f: &File, v: &[u8]) { unsafe { libc::fsetxattr(f.as_raw_fd(), MARK.as_ptr(), v.as_ptr().cast(), v.len(), 0, 0) }; }
+pub fn marked(f: &File) -> Option<Vec<u8>> { let mut b = vec![0u8; 1024]; let n = unsafe { libc::fgetxattr(f.as_raw_fd(), MARK.as_ptr(), b.as_mut_ptr().cast(), b.len(), 0, 0) }; if n <= 0 { return None } b.truncate(n as usize); Some(b) }
 
-/// See linux.rs. TODO: the same in the section `__DATA,__mod_init_func`, if Rust opens /dev/null for a closed input here too; it does so by poll(2).
-#[macro_export] macro_rules! at_start { () => {} }
-pub fn stdin_file() -> Option<Metadata> { todo!("does fs::metadata(\"/dev/stdin\") tell the size of a file here? else fstat(0) through a clone of the File") }
-pub fn stdout_file() -> Option<PathBuf> { todo!("fcntl F_GETPATH on 1, if it is a file") }
+// standard input and output
 
-pub fn begin() { todo!("signal SIGPIPE SIG_DFL; there is no mallopt: look at how much memory stays with the C library, `--memory` must hold") }
-pub fn give_back_from(bytes: usize) { todo!("no mallopt here; perhaps nothing") }
-pub fn memory() -> Option<usize> { todo!("sysctlbyname hw.memsize") }
-pub fn peak() -> String { todo!("getrusage ru_maxrss: bytes here, as text like '123 kB'") }
+/// See linux.rs: Rust opens /dev/null for a closed input here too.
+#[macro_export] macro_rules! at_start { () => { #[used] #[unsafe(link_section = "__DATA,__mod_init_func,mod_init_funcs")] static EARLY: extern "C" fn() = $crate::os::look; } }
+fn file_at(fd: c_int) -> Option<Metadata> { ManuallyDrop::new(unsafe { File::from_raw_fd(fd) }).metadata().ok().filter(|m| m.is_file()) }
+pub fn stdin_file() -> Option<Metadata> { if unsafe { libc::fcntl(0, libc::F_GETFD) } == -1 { None } else { file_at(0) } }
+pub fn stdout_file() -> Option<PathBuf> {
+    if unsafe { libc::fcntl(1, libc::F_GETFD) } == -1 { return None } file_at(1)?; let mut b = [0u8; libc::PATH_MAX as usize]; if unsafe { libc::fcntl(1, libc::F_GETPATH, b.as_mut_ptr()) } == -1 { return None }
+    Some(PathBuf::from(OsStr::from_bytes(CStr::from_bytes_until_nul(&b).ok()?.to_bytes())))
+}
 
-/// `MAP_NORESERVE` and an address at 2 MiB do no harm in `unix::map`; there are no large pages to ask for on Apple silicon. TODO: look whether memory that is freed goes back at once.
-#[inline] pub unsafe fn large_pages(p: *mut u8, n: usize) {}
-#[inline] pub unsafe fn small_pages(p: *mut u8, n: usize) {}
+// the program
+
+pub fn begin() {
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL); // `glass cat ... | head` ends quietly
+        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] { let mut now: libc::sigaction = std::mem::zeroed(); if libc::sigaction(s, ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_DFL { libc::signal(s, end as extern "C" fn(c_int) as libc::sighandler_t); } } // not where `nohup` or a shell in the background said to ignore it
+    }
+    WATCHED.store(true, Relaxed)
+}
+/// The C library has no such knob.
+pub fn give_back_from(_: usize) {}
+pub fn memory() -> Option<usize> { let mut n = 0u64; let mut size = 8; (unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut n).cast(), &mut size, ptr::null_mut(), 0) } == 0 && n > 0).then_some(n as usize) }
+/// The system counts it in bytes here.
+pub fn peak() -> String { let mut u: libc::rusage = unsafe { std::mem::zeroed() }; if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } == 0 { format!("{} kB", u.ru_maxrss / 1024) } else { String::new() } }
+
+// Apple silicon has no large pages to ask for; on Intel they cannot be asked for afterwards.
+#[inline] pub unsafe fn large_pages(_: *mut u8, _: usize) {}
+#[inline] pub unsafe fn small_pages(_: *mut u8, _: usize) {}
