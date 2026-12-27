@@ -44,24 +44,69 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]   # Apple silicon; Intel
+        include:
+          - {os: macos-15, part: all}   # Apple silicon: quick, but there are few machines
+          - {os: macos-15-intel, part: long}
+          - {os: macos-15-intel, part: rest}
+    env:
+      LONG: review levels crew change   # about half of the time; everything else is in the other job
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --locked --no-fail-fast
-      - run: cargo build --release --locked
+      # The shell is bash 3.2
+      - if: matrix.part == 'all'
+        run: cargo test --locked --no-fail-fast
+      - if: matrix.part == 'long'
+        run: cargo test --locked --no-fail-fast $(printf -- '--test %s ' $LONG)
+      - if: matrix.part == 'rest'
+        run: cargo test --locked --no-fail-fast --lib --bins $(ls tests/*.rs | sed 's|.*/||; s|[.]rs$||' | grep -vxE "${LONG// /|}" | sed 's/^/--test /')
+  macos-package:
+    if: ${{ !startsWith(github.ref_name, 'port-windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, tag: macosx_11_0_arm64}
+          - {os: macos-15-intel, tag: macosx_10_13_x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: pipx install uv
-      - name: Python
-        run: GLASS=$PWD/target/release/glass python3 python/test_glasspack.py
       - run: python3 python/backend.py dist
-      - name: The wheel in a new environment
-        run: uv venv new && uv pip install --python new --no-index dist/*.whl && new/bin/glass --version && new/bin/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
+        env:
+          CARGO_TARGET_DIR: target
+      - run: ls dist/*-py3-none-${{ matrix.tag }}.whl && python3 scripts/download.py dist
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}
-          path: dist/*.whl
+          path: dist/*
+      - name: Python
+        run: GLASS=$PWD/target/release/glass GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
+  macos-clean:
+    # Another machine, which gets only the finished files. No older system is offered any more; the oldest that the program says it runs on stands in the name of the wheel.
+    needs: macos-package
+    if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-26, from: macos-15, name: glass-macos-arm64}
+          - {os: macos-15-intel, from: macos-15-intel, name: glass-macos-x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheel-${{ matrix.from }}
+          path: dist
+      - run: python3 -m venv new && new/bin/pip install --no-index dist/*.whl && new/bin/glass --version && new/bin/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
+      - run: tar -xzf dist/${{ matrix.name }}.tar.gz && ${{ matrix.name }}/glass pack ${{ matrix.name }} -o b.glass && ${{ matrix.name }}/glass verify b.glass ${{ matrix.name }} && otool -L ${{ matrix.name }}/glass
+      - if: matrix.name == 'glass-macos-arm64'   # Apple silicon runs nothing that is not signed; the linker does that
+        run: codesign -v ${{ matrix.name }}/glass
   windows:
     if: ${{ !startsWith(github.ref_name, 'port-macos') }}
     strategy:

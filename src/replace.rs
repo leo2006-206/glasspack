@@ -70,12 +70,12 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         if i.kind != Kind::Dir && !ours() { r.kept.push(format!("kept {} and what comes after it: {} is no longer the archive that was compared", String::from_utf8_lossy(scan.path(i)), archive.display())); break }
         let gone = if let Some(e) = twin(i) { Err(e) } else { match i.kind {
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
-            Kind::Link => if !same_link(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { fs::remove_file(&p).map_err(|e| e.to_string()) } } },
+            Kind::Link => if !same_link(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_file(&p).map_err(|e| e.to_string()) } } },
             Kind::File(_) => match fs::symlink_metadata(&p) {
                 Ok(m) if of[&n].1.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),
                     None => { let linked = of[&n].1.get().is_some_and(|s| s.links > 1);
-                        (if linked { os::delete_name(&p) } else { fs::remove_file(&p).map(|_| None) }).map(|s| { r.files += 1; r.bytes += m.len(); r.links += linked as usize; if let Some(s) = s { if of[&n].1.get().is_some_and(|x| (x.size, x.mtime) == (s.size, s.mtime)) { since.insert(s.id, s.ctime); } } }).map_err(|e| e.to_string()) }
+                        (if linked { os::delete_name(&p) } else { os::remove_file(&p).map(|_| None) }).map(|s| { r.files += 1; r.bytes += m.len(); r.links += linked as usize; if let Some(s) = s { if of[&n].1.get().is_some_and(|x| (x.size, x.mtime) == (s.size, s.mtime)) { since.insert(s.id, s.ctime); } } }).map_err(|e| e.to_string()) }
                 },
                 Ok(_) => Err("it changed".into()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()) /* gone already, perhaps under another path that leads to it */, Err(e) => Err(e.to_string()),
             },
@@ -84,12 +84,12 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
     }
     // folders that are empty now, the deepest first; one that is not empty holds something kept or new
     dirs.sort_unstable_by(|a, b| b.cmp(a));
-    for (d, name) in dirs { if fs::remove_dir(&d).is_err() && fs::symlink_metadata(&d).is_ok() {
+    for (d, name) in dirs { if os::remove_dir(&d).is_err() && fs::symlink_metadata(&d).is_ok() {
         if folder.is_none() && r.kept.is_empty() && !only(&d, me, scan.leave.as_ref().map(|l| (l, name))) { r.kept.push(format!("kept {}: something new is in it, or it cannot be deleted", d.display())) }
     } }
     if let Some((real, m)) = moved {
         let own = fs::symlink_metadata(&m).ok().and_then(|x| os::special(&m, &x).or_else(|| { let e = os::foreign(&x, beside, &mut names_of); r.owned += e.is_some() as usize; e })); if let Some(e) = &own { r.kept.push(format!("kept {}: {e}", real.display())) }
-        if own.is_some() || fs::remove_dir(&m).is_err() {
+        if own.is_some() || os::remove_dir(&m).is_err() {
             if let Err(e) = fs::rename(&m, &real) { r.kept.push(format!("what was kept is now in {}, for {} is there again and could not be replaced: {e}", m.display(), real.display())); return Ok(r) }
             if r.kept.is_empty() && !only(&real, me, None) { r.kept.push(format!("kept {}: something new is in it, or it cannot be deleted", real.display())) }
         }

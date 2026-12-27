@@ -34,7 +34,10 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
     for n in ["way/bad", "way/more/bad", "deep/bad"] { t.put("x.glass", renamed(&b, &[("bad", n.as_bytes())])); for a in [&["unpack", "x.glass", "-o", "new"][..], &["unpack", "x.glass", "-o", "there"], &["unpack", "x.glass", n, "-o", "there"], &["unpack", "x.glass", "--partial", "-o", "new"]] {
         t.put("there/mine", "mine\n"); let (c, o, e) = t.run(a); assert_eq!(fs::read_dir(t.at("out")).unwrap().count(), 0, "{n} {a:?}: written through the link"); assert_eq!(fs::read(t.at("there/mine")).unwrap(), b"mine\n"); assert!(!e.contains("panicked"), "{e}");
 // asked for alone it is a file in a folder like any other; else one of the two cannot be
-        if a.contains(&n) { assert_eq!(c, 0, "{e}"); assert_eq!(fs::read(t.at("there").join(n)).unwrap(), b"bad\n") } else if cfg!(target_os = "linux") { assert!(c == 2 && e.contains("error[same-name]"), "{e}") } else { assert!(c > 0 && format!("{o}{e}").contains(n), "{o} {e}") }
+        if a.contains(&n) { assert_eq!(c, 0, "{e}"); assert_eq!(fs::read(t.at("there").join(n)).unwrap(), b"bad\n") } else if cfg!(target_os = "linux") { assert!(c == 2 && e.contains("error[same-name]"), "{e}") } else {
+            // the file stands before the links in this archive, so it is written, into a folder of its own, and the link that would have its place is left out and named
+            let link = n.split('/').next().unwrap(); assert!(c == 1 && e.contains(&format!("not unpacked: {link}: ")) && e.matches("not unpacked: ").count() == 1, "{o} {e}"); assert_eq!(fs::read(t.at(a[a.len() - 1]).join(n)).unwrap(), b"bad\n"); assert!(fs::symlink_metadata(t.at(a[a.len() - 1]).join(link)).unwrap().is_dir())
+        }
         for d in ["new", "there"] { clean(&t.at(d)) }
     } }
 }

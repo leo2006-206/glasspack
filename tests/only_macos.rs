@@ -143,7 +143,7 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 }
 /// 10. The limits hold, and the number that is told is not empty: pages of 16 KB, no /proc.
 #[test] fn n10_memory() {
-    let t = Dir::new("memory"); for i in 0..6 { t.put(&format!("d/{i}.log"), noise(i, 12 << 20)) } t.put("d/r.csv", (0..400_000).map(|i| format!("{i},{},{}\n", i * 7919 % 1003, i % 7)).collect::<String>()); let ram: f64 = t.tool("sysctl", &["-n", "hw.memsize"]).trim().parse::<f64>().unwrap() / 1048576.;
+    let t = Dir::new("memory"); for i in 0..6 { t.put(&format!("d/{i}.log"), noise(i, 12 << 20)) } t.put("d/r.csv", (0..400_000u64).map(|i| format!("{i},{},{}\n", i * 7919 % 1003, i % 7)).collect::<String>()); let ram: f64 = t.tool("sysctl", &["-n", "hw.memsize"]).trim().parse::<f64>().unwrap() / 1048576.;
     let peak = |a: &[&str]| { let o = t.cmd(a).env("GLASS_STATS", "1").output().unwrap(); let e = text(&o.stderr); assert!(o.status.success(), "{a:?} {e}"); e.lines().rev().find_map(|l| l.strip_prefix("peak ")).unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap() / 1024. };
     for (m, most) in [(&[][..], ram / 4.), (&["--memory", "300M"], 300.), (&["--memory", "300M", "-j", "64"], 300.), (&["--memory", "1G"], 1024.)] { for a in [&["pack", "d", "--force"][..], &["verify", "d.glass"], &["cat", "d.glass", "**"], &["grep", "abc", "d.glass"], &["pack", "d", "--force", "--small"]] {
         if a.contains(&"--small") && most < 600. { continue } let mb = peak(&[a, m].concat()); assert!(mb > 1. && mb < most, "{a:?} {m:?}: {mb} MB of {most}") } }
@@ -152,3 +152,78 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 #[test] fn locks_between_programs() {
     let t = Dir::new("locks"); t.put("d/a", "a\n"); t.put("b", "b\n"); t.ok(&["pack", "d"]); let f = fs::File::open(t.at("d.glass")).unwrap(); sys::lock(&f); assert!(t.says(&["add", "d.glass", "b"], 2).contains("error[busy]")); assert_eq!(t.ok(&["cat", "d.glass", "a"]), "a\n"); drop(f); t.ok(&["add", "d.glass", "b"]);
 }
+/// 1. Letters with rules of their own: whatever the disk takes for one, nothing is lost without a word. What it keeps apart comes back twice, else the second is named.
+#[test] fn n1_letters_with_rules_of_their_own() {
+    let t = Dir::new("letters"); for (i, (a, b)) in [("k", "\u{212a}"), ("s", "\u{17f}"), ("ss", "\u{df}"), ("fi", "\u{fb01}"), ("\u{3c3}", "\u{3c2}"), ("i", "\u{131}"), ("i", "\u{130}"), ("\u{8c48}", "\u{f900}"), (";", "\u{37e}"), ("a\u{200d}", "a"), ("\u{1e9e}", "\u{df}"), ("\u{390}", "\u{3b9}\u{308}\u{301}")].iter().enumerate() { for (a, b) in [(a, b), (b, a)] {
+        t.put("x.glass", made(&[(format!("{a}/in").as_bytes(), 0o644, T, File(b"1\n")), (b"z/x", 0o644, T, File(b"2\n")), (format!("z/{a}").as_bytes(), 0o644, T, File(b"first\n")), (format!("z/{b}").as_bytes(), 0o644, T, File(b"second\n"))])); let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); let s = skipped(&e);
+        assert_eq!(fs::read_to_string(t.at(&format!("o/z/{a}"))).unwrap(), "first\n", "{i}"); let n = sys::files(&t.at("o")).len(); assert!(s.is_empty() && n == 4 && o.status.code() == Some(0) || s.len() == 1 && s[0].starts_with(&format!("z/{b}: ")) && n == 3 && o.status.code() == Some(1), "{i} {a} {b}: {n} {e}"); eprintln!("{a:?} {b:?}: {}", if n == 4 { "two files" } else { "one" }); clean(&t.at("o"));
+    } }
+    // nothing of the trial stays
+    assert!(!t.names("").iter().any(|n| n.starts_with(".glass")), "{:?}", t.names(""));
+}
+/// 2. Folders that are one here, with entries of their own and folders in them; into a new folder, an empty one, and one that has something. Their permissions and times are those of the first.
+#[test] fn n2_folders_that_meet() {
+    let t = Dir::new("folders"); let far = (1_600_000_000, 0); t.put("x.glass", made(&[(b"Dir", 0o750, T, Folder), (b"Dir/a", 0o644, T, File(b"1\n")), (b"Dir/sub", 0o700, T, Folder), (b"Dir/sub/c", 0o644, T, File(b"2\n")), (b"dir", 0o500, far, Folder), (b"dir/b", 0o644, T, File(b"3\n")), (b"dir/sub", 0o500, far, Folder), (b"dir/sub/d", 0o644, T, File(b"4\n")), (b"dir/Sub/e", 0o644, T, File(b"5\n")), (b"dir/own/f", 0o644, T, File(b"6\n"))]));
+    for o in ["new", "empty", "there", "same"] {
+        match o { "empty" => fs::create_dir(t.at(o)).unwrap(), "there" => t.put("there/mine", "mine\n"), "same" => t.put("same/dIR/mine", "mine\n"), _ => {} }
+        let e = t.says(&["unpack", "x.glass", "-o", o], 0); assert!(skipped(&e).is_empty() && e.contains("Dir and dir"), "{o} {e}"); for (n, c) in [("Dir/a", "1\n"), ("Dir/b", "3\n"), ("Dir/sub/c", "2\n"), ("Dir/sub/d", "4\n"), ("Dir/sub/e", "5\n"), ("Dir/own/f", "6\n")] { assert_eq!(t.get(&format!("{o}/{n}")), c, "{o}") }
+        assert_eq!(t.names(o).len(), if o == "there" { 2 } else { 1 }); if o != "same" { use sys::Meta; let m = fs::metadata(t.at(&format!("{o}/Dir"))).unwrap(); assert_eq!((m.mode() & 0o777, m.mtime()), (0o750, T.0), "{o}") } assert!(!fs::read_dir(t.at(o)).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with('.')));
+    }
+    assert!(t.says(&["unpack", "x.glass", "-o", "there"], 2).contains("error[exists]")); assert_eq!(t.get("there/mine"), "mine\n"); t.says(&["unpack", "x.glass", "dir/b", "Dir/a", "-o", "two"], 0); assert_eq!(sys::files(&t.at("two")).len(), 2);
+}
+/// Times that no disk here can hold become the nearest that it can; those that it can hold come back. Never an error.
+#[test] fn times_far_away() {
+    use sys::Meta; let t = Dir::new("times"); let d = Disk::new(&t, "HFS+", "8m"); for (s, n) in [(0, 0), (-1, 999_999_999), (-2_000_000_000, 1), (4_000_000_000, 5), (-9_000_000_000, 0), (9_000_000_000, 0), (-20_000_000_000, 0), (253_402_300_799, 0), (i64::MIN, 0), (i64::MAX, 999_999_999)] {
+        t.put("x.glass", made(&[(b"d", 0o755, (s, n), Folder), (b"d/f", 0o644, (s, n), File(b"x\n")), (b"d/l", 0o777, (s, n), Link(b"f"))]));
+        for o in ["o", "disk/o"] { t.ok(&["unpack", "x.glass", "-o", o]); for f in ["d", "d/f", "d/l"] {
+            let m = fs::symlink_metadata(t.at(o).join(f)).unwrap(); eprintln!("{o}/{f}: {s}.{n:09} is {}.{:09}", m.mtime(), m.mtime_nsec()); let (from, to) = if o == "o" { (-9_223_372_036, 9_223_372_035) } else { (-2_082_844_800, 2_212_122_495) }; if (from..=to).contains(&s) { assert_eq!(m.mtime(), s, "{o}/{f}"); if o == "o" { assert_eq!(m.mtime_nsec(), n as i64) } } else { assert_eq!(m.mtime().signum(), s.signum(), "{o}/{f}: {s} is {}", m.mtime()) }
+        } clean(&t.at(o)) }
+    } drop(d);
+}
+/// 6. `kill` and a window that is closed are as Ctrl-C; what `nohup` protects goes on.
+#[test] fn n6_other_ways_to_end() {
+    let t = Dir::new("signals"); let how = t.slowly(); let names = t.names(""); for s in [libc::SIGTERM, libc::SIGHUP] { let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, s) }; assert_eq!(c.wait().unwrap().signal(), Some(s)); assert_eq!(t.names(""), names) }
+    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
+}
+/// 3. APFS also refuses characters that its edition of Unicode does not have. Nothing else may be lost for that, and the reason is not "not UTF-8".
+#[test] fn n1_letters_that_the_disk_does_not_know() {
+    let t = Dir::new("unknown"); t.put("x.glass", made(&[(b"a", 0o644, T, File(b"1\n")), ("n\u{378}".as_bytes(), 0o644, T, File(b"2\n")), ("d\u{fdd0}/x".as_bytes(), 0o644, T, File(b"3\n")), (b"l", 0o777, T, Link(b"caf\xe9"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); let s = skipped(&e); assert!(s.len() == 2 && s.iter().all(|l| l.contains("does not know one of its letters")), "{e}"); assert_eq!(t.names("o"), ["a", "l"]);
+    assert_eq!(fs::read_link(t.at("o/l")).unwrap().as_os_str().as_bytes(), b"caf\xe9"); assert_eq!(t.ok(&["cat", "x.glass", "n\u{378}"]), "2\n"); t.ok(&["verify", "x.glass"]);
+}
+/// 1 to 3 on disks with rules of their own: every name is either there with its content, or named with a reason; none is lost, and none is there under a name that does not open it.
+fn names_on(kind: &str, t: &Dir) {
+    let d = Disk::new(t, kind, "40m"); let names = ["a:b", "q?", "s*", "p|", "l<g>", "q\"q", "b\\s", "dot.", "space ", "CON", "con.txt", "line\nbreak", "e\u{301}", "\u{e9}", "File", "file", "\u{c4}/x", "\u{e4}/y", "\u{4e2d}\u{6587}", "\u{1f438}", "good"];
+    let text_of: Vec<String> = (0..names.len()).map(|i| format!("{i}\n")).collect(); let list: Vec<(&[u8], u32, (i64, u32), forge::What)> = names.iter().zip(&text_of).map(|(n, c)| (n.as_bytes(), 0o644, T, File(c.as_bytes()))).collect(); t.put("x.glass", made(&list));
+    for (o, there) in [("disk/new", false), ("disk/there", true)] {
+        if there { t.put("disk/there/mine", "mine\n") } let r = t.run(&["unpack", "x.glass", "-o", o]); let e = text(&r.stderr); let mut left = 0;
+        for (n, c) in names.iter().zip(&text_of) {
+            let said = e.contains(&format!("not unpacked: {}: ", n.replace('\n', "\\n"))) || e.contains(&format!("not unpacked: {n}: ")); let is = fs::read_to_string(t.at(o).join(n)).ok(); if said { left += 1; assert_ne!(is.as_ref(), Some(c), "{kind} {n:?}") } else { assert_eq!(is.as_ref(), Some(c), "{kind} {n:?}: {e}") }
+        }
+        assert_eq!(r.status.code(), Some((left > 0) as i32), "{kind} {e}"); let files: Vec<String> = sys::files(&t.at(o)).into_iter().filter(|f| !f.contains("._")).collect(); assert_eq!(files.len(), names.len() - left + there as usize, "{kind} {files:?} {e}"); eprintln!("{kind}: {left} left out: {e}"); assert_eq!(t.get(&format!("{o}/good")), format!("{}\n", names.len() - 1));
+    } assert!(!t.names("disk").iter().any(|n| n.starts_with(".glass")), "{:?}", t.names("disk")); drop(d);
+}
+#[test] fn n3_names_on_exfat() { names_on("ExFAT", &Dir::new("names-exfat")) }
+#[test] fn n3_names_on_fat() { names_on("MS-DOS FAT32", &Dir::new("names-fat")) }
+#[test] fn n1_names_on_hfs() { names_on("HFS+", &Dir::new("names-hfs")) }
+/// 7. FAT gives an empty file a number that is not its own for long: glasspack must still know its own archive in the folder that it packs, and leave out no file of the user, empty ones above all.
+fn an_archive_in_its_own_folder(kind: &str, t: &Dir) {
+    let d = Disk::new(t, kind, "40m"); for i in 0..60 { t.put(&format!("disk/d/empty{i:02}"), ""); t.put(&format!("disk/d/in/f{i:02}"), format!("{i}\n")) } let all = |a: &str| { let v: Vec<String> = t.ok(&["ls", a]).lines().filter(|l| !l.contains("._")).map(str::to_string).collect(); assert_eq!(v.iter().filter(|n| n.starts_with("empty")).count(), 60, "{kind} {v:?}"); assert_eq!(v.iter().filter(|n| n.starts_with("in/f")).count(), 60, "{kind} {v:?}"); assert!(!v.iter().any(|n| n.contains("partial") || n.contains("glass")), "{kind} {v:?}"); assert_eq!(v.len(), 120, "{kind} {v:?}") };
+    t.ok(&["pack", "disk/d", "-o", "disk/d/own.glass"]); all("disk/d/own.glass"); t.ok(&["pack", "disk/d", "-o", "disk/d/own.glass", "--force"]); all("disk/d/own.glass"); t.ok(&["verify", "disk/d/own.glass", "disk/d"]);
+    t.put("disk/d/in/new", ""); t.ok(&["add", "disk/d/own.glass", "disk/d/."]); assert!(t.ok(&["ls", "disk/d/own.glass"]).contains("in/new\n")); t.ok(&["rm", "disk/d/own.glass", "in/new"]); fs::remove_file(t.at("disk/d/in/new")).unwrap(); t.ok(&["compact", "disk/d/own.glass"]); all("disk/d/own.glass");
+    t.ok(&["pack", "disk/d", "-o", "disk/e.glass", "--exclude", "*.glass"]); let r = t.run(&["pack", "disk/d", "-o", "disk/f.glass", "--exclude", "*.glass", "--delete-originals"]); let e = text(&r.stderr); all("disk/f.glass"); for i in 0..60 { let there = t.at(&format!("disk/d/empty{i:02}")).exists(); assert!(!there || e.contains(&format!("kept empty{i:02}")) || e.contains("kept"), "{kind} {i} {e}") } t.ok(&["verify", "disk/f.glass"]); eprintln!("{kind}: {:?} {e:.600}", r.status.code()); drop(d);
+}
+#[test] fn n7_own_archive_on_exfat() { an_archive_in_its_own_folder("ExFAT", &Dir::new("own-exfat")) }
+#[test] fn n7_own_archive_on_fat() { an_archive_in_its_own_folder("MS-DOS FAT32", &Dir::new("own-fat")) }
+/// 1. and 7. ExFAT keeps `é` as one letter if it came so, as from Windows, and lists it as two; to delete it by the listed name fails there, and on FAT to rename it. Nothing may be left of what glasspack makes, `--delete-originals` deletes, and an archive with such a name is replaced and not doubled.
+fn accents_on(kind: &str, t: &Dir) {
+    let d = Disk::new(t, kind, "40m"); let own = |at: &str| -> Vec<String> { t.names(at).into_iter().filter(|n| !n.starts_with("._") && n != ".fseventsd" && n != ".Trashes" && n != ".Spotlight-V100").collect() }; let (one, two) = ("\u{e9}", "e\u{301}");
+    for (n, c) in [("\u{e9}t\u{e9}", "1\n"), ("\u{c4}/\u{e9}", "2\n"), ("\u{c4}/\u{ac00}/\u{f1}", "3\n"), ("plain", "4\n")] { t.put(&format!("disk/d/{n}"), c) }
+    // the archive: replaced, added to and compacted under either form of its name
+    for (n, a) in [(0, format!("disk/a{one}.glass")), (1, format!("disk/a{two}.glass")), (2, format!("disk/a{one}.glass"))] { let mut c = vec!["pack", "disk/d", "-o", &a]; if n > 0 { c.push("--force") } t.ok(&c); t.ok(&["verify", &a, "disk/d"]); t.put("more", "5\n"); t.ok(&["add", &a, "more"]); t.ok(&["rm", &a, "more"]); t.ok(&["compact", &a]); t.ok(&["verify", &a, "disk/d"]); assert_eq!(own("disk").iter().filter(|n| *n != "d").count(), 1, "{kind} {n} {:?}", own("disk")) }
+    // the originals
+    let r = t.run(&["pack", "disk/d", "-o", "disk/x.glass", "--delete-originals"]); let e = text(&r.stderr); eprintln!("{kind}: {:?} {e}", r.status.code()); assert!(!e.contains("No such file"), "{kind} {e}"); assert_eq!(r.status.code(), Some(0), "{kind} {e}"); assert!(!t.at("disk/d").exists(), "{kind} {:?}", own("disk/d")); t.ok(&["unpack", "disk/x.glass", "-o", "disk/d"]); t.ok(&["verify", "disk/x.glass", "disk/d"]);
+    // a disk that gets full
+    t.put("full/\u{c4}/\u{e9}", "1\n"); t.put("full/\u{e9}", "1\n"); t.put("full/\u{e9}z", vec![b'z'; 60_000_000]); t.ok(&["pack", "full"]); let was = own("disk"); for o in ["disk/new", "disk/there"] { if o == "disk/there" { t.put("disk/there/mine", "mine\n") } let r = t.run(&["unpack", "full.glass", "-o", o]); let e = text(&r.stderr); assert!(!r.status.success(), "{kind}"); eprintln!("{kind}: {e}"); if o == "disk/there" { assert_eq!(own(o), ["mine"], "{kind} {e}"); fs::remove_dir_all(t.at(o)).unwrap() } assert_eq!(own("disk"), was, "{kind} {e}") } drop(d);
+}
+#[test] fn n7_accents_on_exfat() { accents_on("ExFAT", &Dir::new("accents-exfat")) }
+#[test] fn n7_accents_on_fat() { accents_on("MS-DOS FAT32", &Dir::new("accents-fat")) }

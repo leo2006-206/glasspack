@@ -82,6 +82,9 @@ pub fn place_by_hand(from: &Path, to: &Path) -> io::Result<()> {
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> { sys::replace(from, to) }
 /// Just before `replace` or `take_place`: where a file that is open cannot be replaced, this closes `held`, the locked file at `dest`; then the replacement is refused if somebody changed it since.
 pub fn let_go(held: &mut Option<File>, dest: &Path) -> io::Result<()> { sys::let_go(held, dest) }
+/// As those of std, for names that were read from a folder: macOS cannot delete each of them by the name that it gives itself.
+#[cfg(not(target_os = "macos"))] pub use std::fs::{remove_dir, remove_dir_all, remove_file};
+#[cfg(target_os = "macos")] pub use sys::{remove_dir, remove_dir_all, remove_file};
 /// Gives the folder of the user another name, for `--delete-originals`. `Some`: the system does not allow that, though nothing is wrong; why, in words after "kept NAME and all that is in it: ".
 #[cfg(not(target_os = "macos"))] pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> { sys::move_away(from, to) }
 #[cfg(target_os = "macos")] pub use sys::move_away;

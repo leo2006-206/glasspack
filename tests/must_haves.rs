@@ -150,7 +150,7 @@ fn program(d: &mut Dice, n: usize) -> Vec<u8> { let mut v = b"\x7fELF\x02\x01\x0
 
 /// A backend that sleeps, so that a run takes some seconds: 40 files of 1 MB that are not alike.
 fn slowly(t: &Dir) -> [&'static str; 4] {
-    t.put("slow.sh", "sleep 0.07; exec gzip -1"); t.put("back.sh", "sleep 0.15; exec gzip -d"); t.put("home/glasspack/config.toml", "[commands]\n\"sh slow.sh\" = \"sh back.sh\"\n"); let mut d = Dice(3);
+    t.put("slow.sh", if cfg!(target_os = "macos") { "sleep 0.07; exec gzip -n -1" } else { "sleep 0.07; exec gzip -1" }); /* there gzip writes the time of day into it without -n */ t.put("back.sh", "sleep 0.15; exec gzip -d"); t.put("home/glasspack/config.toml", "[commands]\n\"sh slow.sh\" = \"sh back.sh\"\n"); let mut d = Dice(3);
     for i in 0..40 { t.put(&format!("d/f{i:02}.txt"), (0..30_000).map(|_| format!("{:x} {:x}\n", d.roll(1 << 62), d.roll(1 << 50))).collect::<String>()) } ["--backend", "cmd:sh slow.sh", "-j", "1"]
 }
 /// Is it `packed 40%, 2.1 of 5.2 MB, about 8 s left`? Gives the percent.
@@ -174,9 +174,9 @@ fn percent(l: &str, what: &str) -> u64 { let r = l.strip_prefix(what).unwrap_or_
 }
 /// Only Unix: a terminal of Unix, and things in a folder that are no files
 #[cfg(unix)] #[test] fn progress_as_a_bar() {
-    use std::io::Read; let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); sys::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note
-    let (slave, mut master) = sys::terminal(80); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).env("TERM", "xterm").stderr(slave).stdout(Stdio::null()).spawn().unwrap();
-    let mut s = vec![]; let _ = master.read_to_end(&mut s); assert_eq!(c.wait().unwrap().code(), Some(1)); let s = text(&s); // ends with an error when the other side is closed
+    let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); sys::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note
+    let (slave, mut master) = sys::terminal(80); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).env("TERM", "xterm").stderr(slave.try_clone().unwrap()).stdout(Stdio::null()).spawn().unwrap();
+    let s = sys::shown(&mut master, slave, &mut c); assert_eq!(c.wait().unwrap().code(), Some(1)); let s = text(&s); // ends with an error when the other side is closed
     let (bars, rest) = s.rsplit_once("\r\x1b[K").unwrap(); let v: Vec<&str> = bars.split('\r').filter(|x| !x.is_empty()).collect(); assert!(v.len() > 3, "{s:?}"); for x in &v { let x = x.strip_suffix("\x1b[K").unwrap(); assert!(x.starts_with('[') && x.len() < 80 && x.contains("] packed "), "{x:?}") }
     assert!(rest.starts_with("skipped sock") && !rest.contains('['), "{rest:?}"); // the notes come after it is gone
 }
