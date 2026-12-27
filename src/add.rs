@@ -25,7 +25,7 @@ pub fn root(p: &Path, at: &[u8], archive: Option<&Path>) -> Result<Root> {
     let mut prefix = at.to_vec(); if !at.is_empty() { prefix.push(b'/') }
     if matches!(last, b"" | b"." | b"..") || p.parent().is_none() { return if b.is_empty() { Err(Error::new("name", "an empty path")) } else { Ok(Root { prefix, ..Root::contents(p) }) } }
     if let Some(archive) = archive.filter(|a| at.is_empty() && a.file_stem() == Some(os::word(last)) && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())) {
-        let (a, n) = (shell(archive), os::word(&b[..end])); let inside = shell(&Path::new(n).join(".")); let n = n.to_string_lossy();
+        let (a, n) = (shell(archive), os::word(&b[..end])); let mut inside = n.to_os_string(); inside.push("/."); let inside = shell(Path::new(&inside)); let n = n.to_string_lossy();
         return Err(Error::new("which", format!("{n} has the name of the archive: is it the folder the archive was made from?")).fix(format!("to add what is new in it: glass add {a} {inside}   to put it inside as a folder: glass add {a} --at {} {inside}", shell(Path::new(os::word(last))))));
     }
     let b = Path::new(os::word(&b[..end]));

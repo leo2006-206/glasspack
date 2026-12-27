@@ -782,10 +782,10 @@ fn partly(a: &Archive, archive: &Path, lost: &[(holes::Hurt, Option<Vec<u8>>)], 
     let parts = lost.iter().filter(|x| x.1.is_some()).count(); let some = lost.iter().any(|x| !x.0.good().is_empty()); let what = if newer { format!("{n} of {all} {} a newer glasspack", if n == 1 { "needs" } else { "need" }) } else { format!("the archive is damaged: {n} of {all} could not be restored") };
     let msg = if partial && parts > 0 { format!("{what}; {}", match lost { [(_, Some(p))] => format!("its good parts are in {}", String::from_utf8_lossy(p)), _ => format!("the good parts of {parts} were written as NAME.partial") }) } else if newer { what } else { format!("{what}: {}{}", lost.iter().take(3).map(|x| name(&x.0)).collect::<Vec<_>>().join(", "), if n > 3 { ", ..." } else { "" }) };
     let read = if partial { None } else { holes::example(&a.index, archive, lost.iter().map(|x| &x.0)) }.map_or(String::new(), |x| format!("; good lines can be read, for example: {x}"));
-    failed(&Error::new(if newer { "newer" } else { "damaged" }, msg).fix(format!("{}{}{read}", if newer { "update glasspack" } else { ANOTHER }, if some && !partial { "; --partial also writes the good parts of these files" } else { "" })), json); Ok(1)
+    let _ = failed(&Error::new(if newer { "newer" } else { "damaged" }, msg).fix(format!("{}{}{read}", if newer { "update glasspack" } else { ANOTHER }, if some && !partial { "; --partial also writes the good parts of these files" } else { "" })), json); Ok(1)
 }
 /// After `unpack` of an archive without its end: what it had is there, but that must not look like all.
-fn cut_short(a: &Archive, archive: &Path, l: &Limits, json: bool) -> u8 { a.unfinished(archive, l.memory, if a.index.older { "what was unpacked is an older state of it" } else { "what was unpacked is the archive as it was before" }).map_or(0, |e| { failed(&e, json); 1 }) }
+fn cut_short(a: &Archive, archive: &Path, l: &Limits, json: bool) -> u8 { a.unfinished(archive, l.memory, if a.index.older { "what was unpacked is an older state of it" } else { "what was unpacked is the archive as it was before" }).map_or(0, |e| { let _ = failed(&e, json); 1 }) }
 /// `--where status >= 500` without quotes: the condition is one word, the shell or the list of files got the rest.
 fn unquoted(e: Error, w: &str) -> Error {
     if e.code != "where" || w.is_empty() || !w.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.[]-".contains(&c)) { return e }

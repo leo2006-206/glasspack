@@ -31,7 +31,7 @@ pub fn shell(p: &Path) -> String {
     crate::os::quote(&p.to_string_lossy())
 }
 /// The same for a file on the disk: one that begins with `-` must not be taken for an option.
-pub fn on_disk(p: &Path) -> String { if p.as_os_str().as_encoded_bytes().starts_with(b"-") { shell(&Path::new(".").join(p)) } else { shell(p) } }
+pub fn on_disk(p: &Path) -> String { if p.as_os_str().as_encoded_bytes().starts_with(b"-") { { let mut o = std::ffi::OsString::from("./"); o.push(p); shell(Path::new(&o)) } } else { shell(p) } }
 /// A path that the user gave for a new file or folder: could the system take its last part for something else, such as a device?
 pub fn no_file(p: &Path) -> Result<()> { let Some(n) = p.file_name() else { return Ok(()) }; crate::os::path_of(n.as_encoded_bytes()).map(|_| ()).map_err(|why| Error::new("name", format!("{}: {why}", p.display())).fix("choose another name with -o")) }
 /// The name most like `s`: the same but for case, or with one or two letters wrong, missing, added or swapped (one in short names).
