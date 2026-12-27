@@ -1,0 +1,260 @@
+//! What only Windows has: every case of the list of special cases, by its number, written from the wanted behaviour before the port. Archives with names, links, permissions and times that no Windows can have are made by `forge::made`.
+//! Number 17 (lines with CR LF) is `line_ends.rs`, for it holds everywhere. Number 1 through Python: `python/test_glasspack.py`.
+//! An administrator runs them, as on the machines of GitHub: links, junctions, `\\localhost\C$`.
+#![cfg(target_os = "windows")]
+mod forge;
+use forge::{made, What::{File as File_, Folder, Link}};
+use std::{ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+mod sys;
+use sys::{clean, symlink, Meta};
+struct Dir(PathBuf);
+impl Dir {
+    fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("win-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
+    fn at(&self, s: &str) -> PathBuf { self.0.join(s) }
+    fn put(&self, p: &str, b: impl AsRef<[u8]>) { let p = self.at(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, b).unwrap() }
+    fn get(&self, p: &str) -> String { fs::read_to_string(self.at(p)).unwrap_or_else(|e| panic!("{p}: {e}")) }
+    fn cmd<S: AsRef<OsStr>>(&self, a: &[S]) -> Command { let mut c = Command::new(program()); c.args(a).current_dir(&self.0).env("XDG_CONFIG_HOME", self.at("home")).stdin(Stdio::null()); c }
+    fn run(&self, a: &[&str]) -> Output { self.cmd(a).output().unwrap() }
+    fn ok(&self, a: &[&str]) -> String { let o = self.run(a); assert_eq!(o.status.code(), Some(0), "{a:?} {}", text(&o.stderr)); text(&o.stdout) }
+    /// Ends with this code; what it says beside its result.
+    fn says(&self, a: &[&str], code: i32) -> String { let o = self.run(a); let e = text(&o.stderr); assert_eq!(o.status.code(), Some(code), "{a:?} {} {e}", text(&o.stdout)); e }
+    fn names(&self, d: &str) -> Vec<String> { let mut v: Vec<String> = fs::read_dir(self.at(d)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != "home").collect(); v.sort(); v }
+    /// A line for cmd.exe, in this folder; `glass` is the program under test.
+    fn shell(&self, line: &str) -> Output { let mut c = Command::new("cmd"); c.raw_arg(format!("/d /s /c \"{line}\"")).current_dir(&self.0).env("XDG_CONFIG_HOME", self.at("home")).env("PATH", path()).stdin(Stdio::null()); c.output().unwrap() }
+    fn junction(&self, at: &str, to: &str) { let o = self.shell(&format!("mklink /J \"{}\" \"{}\"", self.at(at).display().to_string().replace('/', "\\"), self.at(to).display().to_string().replace('/', "\\"))); assert!(o.status.success(), "{}", text(&o.stderr)) }
+    /// A backend that takes its time, so that a run can be caught at work.
+    fn slowly(&self) -> [&'static str; 4] { self.put("slow.sh", "sleep 0.2; exec gzip -1"); self.put("home/glasspack/config.toml", "[commands]\n\"sh slow.sh\" = \"gzip -d\"\n"); for i in 0..70 { self.put(&format!("d/{i}.txt"), noise(i, 300_000)) } ["--backend", "cmd:sh slow.sh", "-j", "1"] }
+}
+impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
+fn program() -> OsString { std::env::var_os("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into()) }
+/// The folder of the program first.
+fn path() -> OsString { let mut v = vec![Path::new(&program()).parent().unwrap().to_path_buf()]; v.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap())); std::env::join_paths(v).unwrap() }
+fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
+fn noise(seed: u64, n: usize) -> String { let mut x = seed + 88172645463325252; (0..n / 17).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; format!("{x:016x}\n") }).collect() }
+const T: (i64, u32) = (1_700_000_000, 0);
+fn skipped(e: &str) -> Vec<&str> { e.lines().filter_map(|l| l.strip_prefix("not unpacked: ")).collect() }
+
+// ---- Names out of an archive
+
+/// An archive in which `bad` stands between two good files: the good ones come out, `bad` is named with a reason, exit code 1, and nothing is anywhere but in the folder. By every way to unpack.
+fn refuses(t: &Dir, bad: &str) {
+    t.put("in/x.glass", made(&[(b"a.txt", 0o644, T, File_(b"one\n")), (bad.as_bytes(), 0o644, T, File_(b"BAD\n")), (b"z/z.txt", 0o644, T, File_(b"last\n"))])); t.put("in/there/mine", "mine\n"); let before = sys::listing(&t.0);
+    for (a, d, n) in [(&["unpack", "x.glass"][..], "x", 2), (&["unpack", "x.glass", "-o", "new"], "new", 2), (&["unpack", "x.glass", "-o", "there"], "there", 3), (&["unpack", "x.glass", "--partial", "-o", "new"], "new", 2), (&["unpack", "x.glass", "--partial", "-o", "there"], "there", 3), (&["unpack", "x.glass", "**", "-o", "new", "-j", "1"], "new", 2)] {
+        let o = t.cmd(a).current_dir(t.at("in")).output().unwrap(); let e = text(&o.stderr); assert_eq!(o.status.code(), Some(1), "{bad:?} {a:?} {e}"); assert_eq!(skipped(&e).len(), 1, "{bad:?} {a:?} {e}"); assert!(skipped(&e)[0].contains(": ") && !e.contains("panicked"), "{e}");
+        let d = format!("in/{d}"); let mut want = vec!["a.txt", "z/z.txt"]; if n == 3 { want.insert(1, "mine") } assert_eq!(sys::files(&t.at(&d)), want, "{bad:?} {a:?}"); assert_eq!((t.get(&format!("{d}/a.txt")), t.get(&format!("{d}/z/z.txt"))), ("one\n".into(), "last\n".into())); assert_eq!(streams(&t.at(&format!("{d}/a.txt"))), 1);
+        clean(&t.at(&d)); t.put("in/there/mine", "mine\n"); outside(t, &before, bad);
+    }
+    // asked for alone: nothing to write, and no folder
+    let o = t.cmd(&["unpack", "x.glass", &format!("/{bad}"), "-o", "new"]).current_dir(t.at("in")).output().unwrap(); assert!(matches!(o.status.code(), Some(1 | 2)), "{bad:?} {:?}", o.status); assert!(!t.at("in/new").exists(), "{bad:?}"); outside(t, &before, bad);
+    // an archive of one file goes beside the archive, under the name that it has inside
+    t.put("in/one.txt.glass", made(&[(bad.as_bytes(), 0o644, T, File_(b"BAD\n"))])); let o = t.cmd(&["unpack", "one.txt.glass"]).current_dir(t.at("in")).output().unwrap(); assert!(matches!(o.status.code(), Some(1 | 2)), "{bad:?} {:?} {}", o.status, text(&o.stdout)); fs::remove_file(t.at("in/one.txt.glass")).unwrap(); if t.at("in/one.txt").exists() { clean(&t.at("in/one.txt")) } outside(t, &before, bad);
+    // reading is no danger
+    assert_eq!(t.run(&["cat", "in/x.glass", &format!("/{bad}")]).stdout, b"BAD\n", "{bad:?}"); assert!(t.ok(&["grep", "-h", "BAD", "in/x.glass"]).contains("BAD")); assert_eq!(t.ok(&["ls", "in/x.glass", "--json"]).lines().count(), 3); assert_eq!(t.ok(&["query", "in/x.glass", "--parse", "{w}", "--count"]).trim(), "3"); t.ok(&["verify", "in/x.glass"]);
+}
+fn outside(t: &Dir, before: &[u8], bad: &str) { let now = sys::listing(&t.0); let drop_time = |b: &[u8]| text(b).split('\0').map(|l| l.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(); assert_eq!(drop_time(&now), drop_time(before), "{bad:?}: something was written outside"); for p in [r"C:\glass-hostile", r"C:\Windows\glass-hostile", r"C:\Users\Public\glass-hostile"] { assert!(!Path::new(p).exists(), "{bad:?} wrote {p}") } }
+/// How many streams a file has: 1 is its content.
+fn streams(p: &Path) -> usize { let o = Command::new("powershell").args(["-NoProfile", "-Command", &format!("@(Get-Item -LiteralPath '{}' -Stream *).Count", p.display())]).output().unwrap(); text(&o.stdout).trim().parse().unwrap() }
+/// 1. Security: whatever a name looks like, nothing is written outside the folder.
+#[test] fn n1_out_of_the_folder() {
+    let t = Dir::new("outside"); for bad in [r"..\..\glass-hostile", r"a\..\..\glass-hostile", r"..\glass-hostile", r"C:\glass-hostile", "C:glass-hostile", "C:/glass-hostile", r"\\localhost\C$\glass-hostile", r"\\?\C:\glass-hostile", r"\\.\C:\glass-hostile", r"\??\C:\glass-hostile", r"\glass-hostile", r"z\glass-hostile", r"z/..\..\glass-hostile", r"z/..\glass-hostile", "z/.. /glass-hostile", "z/... /glass-hostile", ". ./glass-hostile", "z/C:/glass-hostile"] { refuses(&t, bad) }
+}
+/// 2. Names that Windows takes for something else, or cannot have.
+#[test] fn n2_impossible_names() {
+    let t = Dir::new("impossible"); for bad in ["a.txt:b", "b:c", "a.txt::$DATA", "z::$INDEX_ALLOCATION/x", "CON", "con", "con.txt", "Con.tar.gz", "z/con", "con/x", "con .txt", "PRN", "AUX", "NUL", "nul.log", "COM1", "com9.x", "COM\u{b9}", "LPT1", "lpt\u{b3}.txt", "CONIN$", "CONOUT$", "name.", "name ", "name..", "name. .", "folder./x", "folder /x", "a<b", "a>b", "a\"b", "a|b", "a?b", "a*b", "tab\there", "line\nbreak", "\x01", "bell\x07", "\x1f"] { refuses(&t, bad) } refuses(&t, &"n".repeat(256));
+    // what only looks like them is fine
+    let good = ["CONSOLE", "con1", "COM", "COM10", "COM0x", "nul_", "xcon", "a.con", ".hidden", "..x", "...x", " space", "a b", "#$%&'()+,;=@[]^_`{}~!-", "\u{fc}\u{4f60}\u{1f600}", "\u{200b}", "\u{7f}\u{80}"]; let list: Vec<_> = good.iter().map(|n| (n.as_bytes(), 0o644, T, File_(n.as_bytes()))).collect(); t.put("g.glass", made(&list)); t.ok(&["unpack", "g.glass", "-o", "g"]); for n in good { assert_eq!(t.get(&format!("g/{n}")), n) } t.ok(&["verify", "g.glass", "g"]);
+}
+/// 2. A name that is no text.
+#[test] fn n2_names_that_are_no_text() {
+    let t = Dir::new("latin"); t.put("x.glass", made(&[(b"a", 0o644, T, File_(b"one\n")), (b"caf\xe9.txt", 0o644, T, File_(b"two\n")), (b"\xed\xa0\x80\xff", 0o644, T, File_(b"three\n")), (b"z", 0o644, T, File_(b"four\n"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); assert_eq!(skipped(&e).len(), 2, "{e}"); assert_eq!(t.names("o"), ["a", "z"]); assert_eq!(t.run(&["ls", "x.glass"]).stdout, b"a\ncaf\xe9.txt\n\xed\xa0\x80\xff\nz\n"); assert_eq!(t.ok(&["cat", "x.glass", "caf?.txt"]), "two\n");
+}
+/// 3. Upper and lower case: the first of two in the archive is written, the second is named.
+#[test] fn n3_upper_and_lower_case() {
+    let t = Dir::new("case"); for (first, second) in [("File", "file"), ("README.md", "ReadMe.md"), ("\u{c4}rger", "\u{e4}rger"), ("In/x", "in/X")] {
+        t.put("x.glass", made(&[(b"0", 0o644, T, File_(b"zero\n")), (first.as_bytes(), 0o644, T, File_(b"first\n")), (second.as_bytes(), 0o644, T, File_(b"second\n")), (b"zz", 0o644, T, File_(b"last\n"))]));
+        for a in [&["unpack", "x.glass", "-o", "o"][..], &["unpack", "x.glass", "--partial", "-o", "o"], &["unpack", "x.glass", "-o", "there"], &["unpack", "x.glass", "-o", "o", "-j", "1"]] {
+            t.put("there/mine", "mine\n"); let e = t.says(a, 1); let s = skipped(&e); assert!(s.len() == 1 && s[0].starts_with(&format!("{second}: ")), "{a:?} {e}"); let d = a[a.iter().position(|x| *x == "-o").unwrap() + 1]; assert_eq!((t.get(&format!("{d}/{first}")), t.get(&format!("{d}/0")), t.get(&format!("{d}/zz"))), ("first\n".into(), "zero\n".into(), "last\n".into())); clean(&t.at("o")); clean(&t.at("there"));
+        }
+        for (n, c) in [(first, "first\n"), (second, "second\n")] { assert_eq!(t.ok(&["cat", "x.glass", n]), c); t.ok(&["unpack", "x.glass", n, "-o", "o"]); assert_eq!(t.get(&format!("o/{n}")), c); clean(&t.at("o")) }
+    }
+    // letters written with other code points are other names here
+    t.put("x.glass", made(&[("e\u{301}".as_bytes(), 0o644, T, File_(b"1\n")), ("\u{e9}".as_bytes(), 0o644, T, File_(b"2\n"))])); t.ok(&["unpack", "x.glass", "-o", "o"]); assert_eq!((t.get("o/e\u{301}"), t.get("o/\u{e9}")), ("1\n".into(), "2\n".into())); clean(&t.at("o"));
+    // two folders become one, and that is said; a file and a folder cannot
+    t.put("x.glass", made(&[(b"Dir/a", 0o644, T, File_(b"1\n")), (b"dir/b", 0o644, T, File_(b"3\n"))])); let e = text(&t.run(&["unpack", "x.glass", "-o", "o"]).stderr); assert!(skipped(&e).is_empty() && e.contains("Dir") && e.contains("dir"), "{e}"); assert_eq!((t.get("o/Dir/a"), t.get("o/dir/b")), ("1\n".into(), "3\n".into())); clean(&t.at("o"));
+    t.put("x.glass", made(&[(b"name", 0o644, T, File_(b"4\n")), (b"Name/x", 0o644, T, File_(b"5\n"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); assert_eq!(skipped(&e).len(), 1, "{e}"); assert_eq!(t.get("o/name"), "4\n"); clean(&t.at("o"));
+    // a folder can be set to tell them apart: then both come back, if the program sees that; never one over the other
+    fs::create_dir(t.at("apart")).unwrap(); if t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("apart").display())).status.success() { t.put("x.glass", made(&[(b"File", 0o644, T, File_(b"1\n")), (b"file", 0o644, T, File_(b"2\n"))])); let o = t.run(&["unpack", "x.glass", "-o", "apart"]); assert_eq!(t.get("apart/File"), "1\n"); if o.status.success() { assert_eq!(t.get("apart/file"), "2\n"); assert_eq!(t.names("apart").len(), 2) } else { assert_eq!((o.status.code(), skipped(&text(&o.stderr)).len()), (Some(1), 1)) } } else { eprintln!("no folders here that tell case apart: not tested") }
+}
+/// 3. A link or a junction in the way: nothing is written through it.
+#[test] fn n3_links_are_no_folders() {
+    let t = Dir::new("way"); t.put("out/keep", "k\n"); let untouched = || assert_eq!(t.names("out"), ["keep"], "written through the link");
+    for to in [&b"../out"[..], b"..\\out", b"/", b"C:/", t.at("out").to_str().unwrap().as_bytes()] { t.put("x.glass", made(&[(b"Way", 0o777, T, Link(to)), (b"way/x", 0o644, T, File_(b"x\n")), (b"z", 0o644, T, File_(b"z\n"))])); for o in ["new", "there"] { t.put("there/mine", "mine\n"); let e = t.says(&["unpack", "x.glass", "-o", o], 1); assert!(!skipped(&e).is_empty(), "{e}"); assert_eq!(t.get(&format!("{o}/z")), "z\n"); untouched(); clean(&t.at(o)) } }
+    // there already, made by somebody else
+    fs::create_dir(t.at("o")).unwrap(); t.junction("o/way", "out"); symlink("../out", t.at("o/link")).unwrap(); t.put("y.glass", made(&[(b"way/x", 0o644, T, File_(b"x\n")), (b"link/x", 0o644, T, File_(b"x\n"))])); for a in [&["unpack", "y.glass", "-o", "o"][..], &["unpack", "y.glass", "way/x", "-o", "o"], &["unpack", "y.glass", "link/x", "-o", "o"], &["unpack", "y.glass", "--partial", "-o", "o"]] { let o = t.run(a); assert_ne!(o.status.code(), Some(0), "{a:?}"); untouched() }
+}
+
+// ---- Names into an archive
+
+/// 4. The same names as on every system; and nothing is changed in silence.
+#[test] fn n4_names_go_in_with_slashes() {
+    let t = Dir::new("slashes"); for f in ["a.txt", "in/b.txt", "in/deep er/c.txt"] { t.put(&format!("d/{f}"), format!("{f}\n")) } fs::create_dir(t.at("d/empty")).unwrap(); t.ok(&["pack", "d"]); let list = "a.txt\nempty\nin/b.txt\nin/deep er/c.txt\n"; let ls = t.ok(&["ls", "d.glass"]); assert!(!ls.contains('\\')); assert_eq!(ls.replace("empty/\n", "empty\n").lines().filter(|l| *l != "empty").collect::<Vec<_>>(), list.lines().filter(|l| *l != "empty").collect::<Vec<_>>());
+    for a in ["d\\.", "d/.", ".\\d\\.", "d\\in"] { t.put("base/x", "x"); t.ok(&["pack", "base", "--force"]); t.ok(&["add", "base.glass", a]); assert!(!t.ok(&["ls", "base.glass"]).contains('\\'), "{a}") } t.ok(&["add", "base.glass", "d\\a.txt", "--at", "x1\\y"]); assert_eq!(t.ok(&["cat", "base.glass", "x1/y/a.txt"]), "a.txt\n");
+    assert!(t.ok(&["pack", "d", "-o", "e.glass", "--exclude", "in/deep er"]).contains("left out")); assert_eq!(t.ok(&["ls", "e.glass", "in"]), "in/b.txt\n");
+}
+#[test] fn n4_half_a_letter() {
+    let t = Dir::new("half"); let n = OsString::from_wide(&[0x61, 0xd800, 0x62]); t.put("d/good", "g\n"); fs::write(t.at("d").join(&n), "half\n").unwrap(); let o = t.run(&["pack", "d"]); t.ok(&["verify", "d.glass"]);
+    match o.status.code() { Some(0) => { t.ok(&["unpack", "d.glass", "-o", "o"]); assert_eq!(fs::read(t.at("o").join(&n)).unwrap(), b"half\n"); assert_eq!(t.names_raw("o").len(), 2) } Some(1) => { assert!(text(&o.stderr).contains("skipped"), "{}", text(&o.stderr)); assert_eq!(t.ok(&["ls", "d.glass"]), "good\n") } c => panic!("{c:?} {}", text(&o.stderr)) }
+}
+impl Dir { fn names_raw(&self, d: &str) -> Vec<OsString> { fs::read_dir(self.at(d)).unwrap().map(|e| e.unwrap().file_name()).collect() } }
+/// 5. Longer than 260 characters, in a folder and on the command line.
+#[test] fn n5_long_paths() {
+    let t = Dir::new("long"); let deep = ["d".repeat(100), "e".repeat(100), "f".repeat(100), "g".repeat(100)].join("/"); t.put(&format!("s/{deep}/x.txt"), "deep\n"); t.put("s/y", "y\n"); assert_eq!(t.says(&["pack", "s"], 0), ""); t.ok(&["verify", "s.glass", "s"]); t.ok(&["unpack", "s.glass", "-o", "o"]); assert_eq!(t.get(&format!("o/{deep}/x.txt")), "deep\n"); t.put("there/mine", "m"); t.ok(&["unpack", "s.glass", "-o", "there"]); assert_eq!(t.get(&format!("there/{deep}/x.txt")), "deep\n");
+    let far = format!("s/{deep}/a.glass"); t.ok(&["pack", "s/y", "-o", &far]); assert_eq!(t.ok(&["cat", &far]), "y\n"); t.ok(&["add", &far, "s/y", "--at", "more"]); t.ok(&["unpack", &far, "-o", &format!("s/{deep}/out")]); assert_eq!(t.get(&format!("s/{deep}/out/more/y")), "y\n"); t.ok(&["pack", "o", "--delete-originals"]); assert!(!t.at("o").exists());
+}
+/// 5. Every way to write a path: `\\?\`, a drive, a share, both slashes, an archive and a file in one word.
+#[test] fn n5_ways_to_write_a_path() {
+    let t = Dir::new("paths"); t.put("d/a.csv", "id,k\n1,x\n2,y\n"); t.put("d/in/b.log", "b\n"); t.ok(&["pack", "d"]); let full = t.0.display().to_string().replace('/', "\\"); let share = format!("\\\\localhost\\{}$\\{}", &full[..1], &full[3..]);
+    for base in [full.clone(), full.replace('\\', "/"), format!("\\\\?\\{full}"), share, ".".into(), ".\\d\\..".into()] {
+        let (d, a) = (format!("{base}\\d"), format!("{base}\\d.glass")); let (d, a) = if base.contains('/') { (d.replace('\\', "/"), a.replace('\\', "/")) } else { (d, a) }; t.ok(&["pack", &d, "-o", "x.glass", "--force"]); assert_eq!(t.ok(&["ls", "x.glass"]), "a.csv\nin/b.log\n", "{base}"); assert_eq!(t.ok(&["cat", &a, "in/b.log"]), "b\n", "{base}"); assert_eq!(t.ok(&["cat", &format!("{a}:a.csv"), "--lines", "2"]), "1,x\n", "{base}"); assert_eq!(t.ok(&["query", &format!("{a}:a.csv"), "--where", "id = 2"]), "id,k\n2,y\n");
+        let o = format!("{base}\\o"); t.ok(&["unpack", &a, "-o", &o]); sys::same(&t.at("d"), &t.at("o")); clean(&t.at("o")); t.ok(&["verify", &a, &d]);
+    }
+    for n in ["in/b.log", "in\\b.log", "/in/b.log"] { assert_eq!(t.ok(&["cat", "d.glass", n]), "b\n", "{n}") } assert!(t.says(&["cat", "d.glass:nope"], 2).contains("error[no-file]")); assert!(t.says(&["cat", "f.glass:a"], 2).contains("f.glass"));
+    // a drive of its own: its root has no name to call an archive by
+    let drive = (b'P'..=b'Y').map(|c| format!("{}:", c as char)).find(|d| !Path::new(&format!("{d}\\")).exists()).unwrap(); assert!(t.shell(&format!("subst {drive} \"{full}\\d\"")).status.success()); let (a, b) = (t.run(&["pack", &format!("{drive}\\"), "-o", "drive.glass"]), t.run(&["pack", &format!("{drive}\\")])); let at = t.run(&["unpack", "d.glass", "a.csv", "-o", &format!("{drive}\\new")]); t.shell(&format!("subst {drive} /d"));
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a.stderr)); assert_eq!(t.ok(&["ls", "drive.glass"]), "a.csv\nin/b.log\n"); assert_eq!(b.status.code(), Some(2)); assert!(text(&b.stderr).contains("-o"), "{}", text(&b.stderr)); assert_eq!(at.status.code(), Some(0), "{}", text(&at.stderr)); assert_eq!(t.get("d/new/a.csv"), "id,k\n1,x\n2,y\n");
+    assert_ne!(t.run(&["pack", "d", "-o", "d.glass:stream"]).status.code(), Some(0)); assert_eq!(streams(&t.at("d.glass")), 1); // never into a stream of another file
+}
+/// 6. cmd.exe and PowerShell leave `*` to the program.
+#[test] fn n6_stars() {
+    let t = Dir::new("stars"); for f in ["a.log", "b.log", "c.txt", "logs/d.log"] { t.put(f, format!("{f}\n")) } let o = t.shell("glass pack *.log -o l.glass"); let e = text(&o.stderr);
+    if o.status.success() { assert_eq!(t.ok(&["ls", "l.glass"]), "a.log\nb.log\n") } else { assert!(o.status.code() == Some(2) && e.contains('*') && e.contains("fix: "), "{e}"); assert!(!t.at("l.glass").exists()) } let o = t.shell("glass pack *.nope -o n.glass"); assert_eq!(o.status.code(), Some(2), "{}", text(&o.stderr)); assert!(text(&o.stderr).contains("*.nope") && !t.at("n.glass").exists());
+    t.ok(&["pack", "a.log", "b.log", "c.txt", "-o", "x.glass"]); assert_eq!(text(&t.shell("glass ls x.glass *.log").stdout), "a.log\nb.log\n"); // a pattern for names in an archive is none for the disk
+}
+
+// ---- Files
+
+/// 7. Held open by a program that shares nothing: named, and the rest is packed.
+#[test] fn n7_a_file_that_is_held() {
+    let t = Dir::new("held"); for f in ["a", "held", "z"] { t.put(&format!("d/{f}"), format!("{f}\n")) } let hold = |p: &str, share: u32| File::options().read(true).write(true).share_mode(share).open(t.at(p)).unwrap(); let f = hold("d/held", 0);
+    let e = t.says(&["pack", "d"], 1); assert!(e.contains("skipped held: "), "{e}"); assert_eq!(t.ok(&["ls", "d.glass"]), "a\nz\n"); let o = t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); assert_eq!(o.status.code(), Some(1)); assert_eq!(t.names("d"), ["a", "held", "z"]); drop(f);
+    // open for reading and writing by somebody who lets others do the same, such as a program that writes a log
+    let f = hold("d/held", 3); assert_eq!(t.says(&["pack", "d", "--force"], 0), ""); drop(f); let f = hold("d/held", 3); let o = t.run(&["pack", "d", "-o", "f.glass", "--delete-originals"]); let e = text(&o.stderr); assert!(o.status.code() == Some(1) && e.contains("held"), "{e}"); drop(f); assert_eq!(t.get("d/held"), "held\n"); t.ok(&["verify", "f.glass"]);
+}
+/// 7. An archive that is being read: replaced, or `busy` or an error, and the reader gets one of the two whole.
+#[test] fn n7_an_archive_that_is_read() {
+    let t = Dir::new("reader"); t.put("d/a.log", noise(1, 9 << 20)); t.put("e/a.log", noise(2, 1000)); t.ok(&["pack", "d", "-o", "x.glass"]); let old = fs::read(t.at("x.glass")).unwrap(); let want = fs::read(t.at("d/a.log")).unwrap();
+    let mut c = t.cmd(&["cat", "x.glass", "a.log"]).stdout(Stdio::piped()).spawn().unwrap(); let mut first = [0; 100]; c.stdout.as_mut().unwrap().read_exact(&mut first).unwrap(); let o = t.run(&["pack", "e", "-o", "x.glass", "--force"]); let mut rest = first.to_vec(); c.stdout.take().unwrap().read_to_end(&mut rest).unwrap(); assert!(c.wait().unwrap().success() && rest == want, "the reader was disturbed");
+    if o.status.success() { assert!(t.ok(&["cat", "x.glass", "a.log"]).len() < 1100) } else { let e = text(&o.stderr); assert!(o.status.code() == Some(2) && (e.contains("error[busy]") || e.contains("error[io]")), "{e}"); assert!(fs::read(t.at("x.glass")).unwrap() == old) }
+    // another program that lets nobody delete it
+    fs::write(t.at("x.glass"), &old).unwrap(); let names = t.names(""); let f = File::options().read(true).share_mode(1).open(t.at("x.glass")).unwrap(); for a in [&["pack", "e", "-o", "x.glass", "--force"][..], &["compact", "x.glass"], &["rm", "x.glass", "a.log"], &["add", "x.glass", "e/a.log", "--at", "n"]] { let o = t.run(a); let e = text(&o.stderr); if o.status.success() { continue } assert!(o.status.code() == Some(2) && e.contains("error["), "{a:?} {e}"); assert!(fs::read(t.at("x.glass")).unwrap() == old && t.names("") == names, "{a:?} {:?}", t.names("")) } assert_eq!(t.ok(&["cat", "x.glass", "a.log"]).len(), want.len()); drop(f);
+}
+/// 8. Everybody can read all of an archive that is locked.
+#[test] fn n8_the_lock_stops_no_reader() {
+    let t = Dir::new("lock"); t.put("d/a.log", noise(1, 1 << 20)); t.put("b", "b\n"); t.ok(&["pack", "d"]); let b = fs::read(t.at("d.glass")).unwrap(); let f = File::options().read(true).write(true).open(t.at("d.glass")).unwrap(); sys::lock(&f);
+    assert!(t.says(&["add", "d.glass", "b"], 2).contains("error[busy]")); assert_eq!(t.ok(&["ls", "d.glass"]), "a.log\n"); assert_eq!(t.ok(&["cat", "d.glass"]).len(), noise(1, 1 << 20).len()); t.ok(&["verify", "d.glass"]); assert!(fs::read(t.at("d.glass")).unwrap() == b); assert!(t.shell("copy /b d.glass copy.glass").status.success()); assert!(fs::read(t.at("copy.glass")).unwrap() == b); drop(f); t.ok(&["add", "d.glass", "b"]);
+}
+/// 9. Signs on files. What an archive cannot bring back keeps the original, and that is said.
+#[test] fn n9_read_only_hidden_system() {
+    let t = Dir::new("signs"); for f in ["plain", "ro", "hidden", "system", "in/ro"] { t.put(&format!("d/{f}"), format!("{f}\n")) } let sign = |s: &str, f: &str| assert!(t.shell(&format!("attrib {s} \"{}\"", f.replace('/', "\\"))).status.success()); sign("+r", "d/ro"); sign("+r", "d/in/ro"); sign("+h", "d/hidden"); sign("+s +h", "d/system");
+    assert_eq!(t.says(&["pack", "d"], 0), ""); assert_eq!(t.ok(&["ls", "d.glass"]), "hidden\nin/ro\nplain\nro\nsystem\n"); t.ok(&["unpack", "d.glass", "-o", "o"]); let ro = |p: &str| fs::metadata(t.at(p)).unwrap().permissions().readonly(); assert!(ro("o/ro") && ro("o/in/ro") && !ro("o/plain")); for f in ["ro", "hidden", "system", "in/ro"] { assert_eq!(t.get(&format!("o/{f}")), format!("{f}\n")) } t.ok(&["verify", "d.glass", "d"]);
+    let o = t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); let e = text(&o.stderr); assert!(!t.at("d/plain").exists()); for f in ["ro", "hidden", "system", "in/ro"] { assert!(!t.at(&format!("d/{f}")).exists() || o.status.code() == Some(1) && e.contains(&format!("kept {f}")), "{f}: {e}") } assert!(!t.at("d.glass-deleting").exists()); t.ok(&["verify", "e.glass"]);
+    // another stream is lost in an archive
+    t.put("s/plain", "x\n"); t.put("s/more", "x\n"); fs::write(t.at("s/more:note"), "mine").unwrap(); let e = t.says(&["pack", "s", "--delete-originals"], 1); assert!(e.contains("kept more: it has "), "{e}"); assert_eq!((t.get("s/more"), t.get("s/more:note")), ("x\n".into(), "mine".into())); assert!(!t.at("s/plain").exists());
+    // `compact` leaves an archive as hidden, or as private, as it was
+    t.put("c/a", "a\n"); t.put("c/b", "b\n"); t.ok(&["pack", "c"]); t.ok(&["rm", "c.glass", "a"]); sign("+h", "c.glass"); assert!(t.shell("icacls c.glass /inheritance:r /grant:r *S-1-5-32-544:F %USERNAME%:F").status.success()); let list = || text(&t.shell("icacls c.glass").stdout); let before = list(); t.ok(&["compact", "c.glass"]); assert_eq!(list(), before); assert!(fs::metadata(t.at("c.glass")).unwrap().file_attributes() & 2 != 0); assert_eq!(t.ok(&["cat", "c.glass", "b"]), "b\n");
+}
+/// 10. What other systems hear of permissions, and what is made of theirs.
+#[test] fn n10_permissions() {
+    let t = Dir::new("modes"); t.put("d/a", "a\n"); t.put("d/in/b", "b\n"); t.put("d/z", "z\n"); fs::create_dir(t.at("d/none")).unwrap(); sys::chmod(t.at("d/z"), 0o444).unwrap(); t.ok(&["pack", "d"]); let p = forge::Parts::of(&fs::read(t.at("d.glass")).unwrap()); for (n, m) in p.names().iter().zip(p.modes()) { let want = match &n[..] { b"a" | b"in/b" => 0o644, b"z" => 0o444, _ => 0o755 }; assert_eq!(m & 0o7777, want, "{}", text(n)) }
+    let modes = [0o644, 0o600, 0o755, 0o4755, 0o2755, 0o1777, 0o444, 0o000, 0o111, 0o666]; let names: Vec<String> = (0..modes.len()).map(|i| format!("d{i}/f")).collect(); let folders: Vec<String> = (0..modes.len()).map(|i| format!("d{i}")).collect(); let mut list = vec![]; for (i, m) in modes.iter().enumerate() { list.push((folders[i].as_bytes(), *m, T, Folder)); list.push((names[i].as_bytes(), *m, T, File_(b"x\n"))) }
+    t.put("x.glass", made(&list)); assert_eq!(t.says(&["unpack", "x.glass", "-o", "o"], 0), ""); for (i, m) in modes.iter().enumerate() { let f = fs::metadata(t.at(&format!("o/{}", names[i]))).unwrap(); assert_eq!(f.permissions().readonly(), m & 0o200 == 0, "{m:o}"); assert_eq!(f.mtime(), T.0) } t.ok(&["verify", "x.glass", "o"]); let e = t.says(&["add", "x.glass", "o/."], 0); assert_eq!(e, "", "what was unpacked counts as changed");
+}
+/// 11. Steps of 100 ns, and times that this disk cannot hold: the nearest one, never an error.
+#[test] fn n11_times() {
+    let t = Dir::new("times"); let times = [(0, 0), (0, 100), (0, 99), (-1, 999_999_999), (-2_000_000_000, 123_456_789), (1_700_000_000, 123_456_789), (-11_644_473_600, 0), (-11_644_473_601, 0), (-30_000_000_000, 5), (1 << 33, 0), (900_000_000_000, 0), (i64::MAX / 2, 0)]; let names: Vec<String> = (0..times.len()).map(|i| format!("f{i:02}")).collect(); let list: Vec<_> = names.iter().zip(times).map(|(n, x)| (n.as_bytes(), 0o644, x, File_(b"x\n"))).collect(); t.put("x.glass", made(&list)); t.ok(&["unpack", "x.glass", "-o", "o"]);
+    for (n, (s, ns)) in names.iter().zip(times) { let m = fs::metadata(t.at(&format!("o/{n}"))).unwrap(); assert_eq!(m.len(), 2); if s > -11_644_473_600 && s < 900_000_000_000 { assert_eq!((m.mtime(), m.mtime_nsec()), (s, ns as i64 / 100 * 100), "{s}.{ns}") } } t.ok(&["ls", "-l", "x.glass"]); assert!(t.run(&["verify", "x.glass", "o"]).status.success());
+    // from the disk and back; and nothing seems changed
+    for (i, (s, ns)) in [(-5, 100), (-11_000_000_000, 700), (1_700_000_000, 123_456_700)].into_iter().enumerate() { t.put(&format!("d/{i}"), "x\n"); sys::time(t.at(&format!("d/{i}")), s, ns) } t.ok(&["pack", "d"]); t.ok(&["unpack", "d.glass", "-o", "p"]); sys::same(&t.at("d"), &t.at("p")); assert!(t.ok(&["add", "d.glass", "p/."]).contains("added 0 files"));
+}
+/// 12. Links and junctions when packing: neither is followed.
+#[test] fn n12_links_are_not_followed() {
+    let t = Dir::new("links"); t.put("out/secret", "s\n"); t.put("d/f", "f\n"); t.put("d/in/g", "g\n"); symlink("in/g", t.at("d/file")).unwrap(); symlink("in", t.at("d/folder")).unwrap(); symlink("../out", t.at("d/away")).unwrap(); symlink("nothing", t.at("d/nothing")).unwrap(); t.junction("d/junction", "out");
+    let o = t.run(&["pack", "d"]); assert!(matches!(o.status.code(), Some(0 | 1)), "{}", text(&o.stderr)); let ls = t.ok(&["ls", "-l", "d.glass"]); assert!(!ls.contains("secret") && ls.contains("file -> in/g\n") && ls.contains("folder -> in\n") && ls.contains("away -> ../out\n"), "{ls}"); assert!(ls.contains("junction") || text(&o.stderr).contains("junction"), "nothing was said of the junction");
+    t.ok(&["unpack", "d.glass", "file", "folder", "in", "nothing", "-o", "o"]); assert_eq!((t.get("o/file"), t.get("o/folder/g")), ("g\n".into(), "g\n".into())); assert_eq!(fs::read_link(t.at("o/file")).unwrap(), Path::new("in\\g")); t.ok(&["verify", "d.glass", "d"]);
+    let o = t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); assert!(matches!(o.status.code(), Some(0 | 1)), "{}", text(&o.stderr)); assert_eq!(t.get("out/secret"), "s\n"); assert!(!t.at("d/f").exists());
+}
+/// 12. A target that would lead the login of the user to another computer, or that nobody can write down here: named, not made.
+#[test] fn n12_targets_that_lead_far() {
+    let t = Dir::new("targets"); for to in [&br"\\server\share\x"[..], b"//server/share/x", br"\\?\C:\x", b"a:b", b"nul\x01", b"caf\xe9"] { t.put("x.glass", made(&[(b"a", 0o644, T, File_(b"a\n")), (b"l", 0o777, T, Link(to)), (b"z", 0o644, T, File_(b"z\n"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); let s = skipped(&e); assert!(s.len() == 1 && s[0].starts_with("l: "), "{e}"); assert_eq!(t.names("o"), ["a", "z"], "{}", text(to)); clean(&t.at("o")) }
+}
+/// 12. Without the right to make links: each is named, exit code 1, and the rest is there. This test runs itself once more and gives the right away for good.
+#[test] fn n12_without_the_right() {
+    use windows_sys::Win32::{Foundation::{CloseHandle, GetLastError, LUID}, Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_REMOVED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
+    let t = Dir::new(if std::env::var_os("GLASS_NO_LINKS").is_some() { "right-inner" } else { "right" });
+    if std::env::var_os("GLASS_NO_LINKS").is_none() { let o = Command::new(std::env::current_exe().unwrap()).args(["--exact", "n12_without_the_right", "--nocapture"]).env("GLASS_NO_LINKS", "1").output().unwrap(); assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr)); return eprintln!("{}", text(&o.stderr)) }
+    unsafe {
+        let mut token = std::mem::zeroed(); assert!(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) != 0); let mut id: LUID = std::mem::zeroed(); let name: Vec<u16> = OsStr::new("SeCreateSymbolicLinkPrivilege").encode_wide().chain([0]).collect(); assert!(LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut id) != 0);
+        let p = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: id, Attributes: SE_PRIVILEGE_REMOVED }] }; AdjustTokenPrivileges(token, 0, &p, 0, std::ptr::null_mut(), std::ptr::null_mut()); eprintln!("taken away: {}", GetLastError()); CloseHandle(token);
+    }
+    t.put("x.glass", made(&[(b"a", 0o644, T, File_(b"a\n")), (b"l1", 0o777, T, Link(b"a")), (b"in/l2", 0o777, T, Link(b"../a")), (b"z", 0o644, T, File_(b"z\n"))])); let free = std::os::windows::fs::symlink_file("a", t.at("try")).is_ok(); // the developer mode lets everybody make them
+    for o in ["new", "there"] { t.put("there/mine", "m\n"); let r = t.run(&["unpack", "x.glass", "-o", o]); let e = text(&r.stderr); assert_eq!((t.get(&format!("{o}/a")), t.get(&format!("{o}/z"))), ("a\n".into(), "z\n".into())); if free { eprintln!("this computer lets everybody make links: only half tested"); assert!(r.status.success(), "{e}"); assert_eq!(t.get(&format!("{o}/l1")), "a\n") } else { assert_eq!((r.status.code(), skipped(&e).len()), (Some(1), 2), "{e}"); assert!(fs::symlink_metadata(t.at(&format!("{o}/l1"))).is_err()) } }
+}
+
+// ---- Terminal and pipes
+
+/// 13. Bytes stay bytes, whatever is on the other side.
+#[test] fn n13_bytes_through_a_pipe() {
+    let t = Dir::new("pipe"); let all: Vec<u8> = (0..=255u8).cycle().take(200_000).collect(); let lines = "one\ntwo \u{e9}\u{4f60}\r\nthree\n\x1a\nfour"; t.put("d/all.bin", &all); t.put("d/lines.txt", lines); t.ok(&["pack", "d"]); assert!(t.run(&["cat", "d.glass", "all.bin"]).stdout == all); assert_eq!(t.run(&["cat", "d.glass", "lines.txt"]).stdout, lines.as_bytes()); assert_eq!(t.run(&["ls", "d.glass"]).stdout, b"all.bin\nlines.txt\n");
+    let sh = |l: &str| { let o = t.shell(l); assert!(o.status.success(), "{l}: {} {}", text(&o.stdout), text(&o.stderr)); o.stdout }; sh("glass cat d.glass all.bin > out.bin"); assert!(fs::read(t.at("out.bin")).unwrap() == all); assert!(text(&sh("glass cat d.glass lines.txt | findstr two")).contains("two \u{e9}\u{4f60}")); sh("glass cat d.glass all.bin | glass pack - --name all.bin -o p.glass"); assert!(t.run(&["cat", "p.glass"]).stdout == all); sh("glass pack - --name all.bin -o q.glass < out.bin"); assert!(t.run(&["cat", "q.glass"]).stdout == all);
+    // PowerShell 5 makes text of what goes through its pipes: lines, at least, stay lines. 7.4 and later leave it alone between two programs.
+    for ps in ["powershell", "pwsh"] { let run = |c: &str| { let o = Command::new(ps).args(["-NoProfile", "-NonInteractive", "-Command", c]).current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")).env("PATH", path()).stdin(Stdio::null()).output(); match o { Ok(o) => Some((o.status.code(), text(&o.stdout), text(&o.stderr))), Err(e) => { assert!(ps == "pwsh", "{e}"); None } } };
+        let Some((_, o, e)) = run("(glass cat d.glass lines.txt | Select-String -SimpleMatch 'three').Count; (glass ls d.glass)[1]; glass cat d.glass nope; $LASTEXITCODE; glass grep nothing-like-this d.glass; $LASTEXITCODE") else { eprintln!("no {ps} here: not tested"); continue }; assert_eq!(o.lines().collect::<Vec<_>>(), ["1", "lines.txt", "2", "1"], "{ps} {e}"); assert!(e.contains("no-file"), "{e}");
+        let (_, o, e) = run("$PSVersionTable.PSVersion -ge [version]'7.4'; glass cat d.glass all.bin | glass pack - --name all.bin -o ps.glass --force").unwrap(); if o.starts_with("True") { assert!(t.run(&["cat", "ps.glass"]).stdout == all, "{ps} {e}") } }
+}
+/// Runs the program on a console of its own, `cols` wide; what a terminal is sent.
+fn console(t: &Dir, cols: i16, a: &[&str], env: &[(&str, &str)]) -> String {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle}; use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE}, System::{Console::{ClosePseudoConsole, CreatePseudoConsole, COORD, HPCON}, Threading::{CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW}}};
+    let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>(); let (in_read, in_write) = std::io::pipe().unwrap(); let (mut out_read, out_write) = std::io::pipe().unwrap();
+    unsafe {
+        let mut con: HPCON = std::mem::zeroed(); assert_eq!(CreatePseudoConsole(COORD { X: cols, Y: 200 }, in_read.as_raw_handle() as HANDLE, out_write.as_raw_handle() as HANDLE, 0, &mut con), 0); drop((in_read, out_write));
+        let mut size = 0; InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size); let mut list = vec![0u8; size]; let list_p = list.as_mut_ptr().cast(); assert!(InitializeProcThreadAttributeList(list_p, 1, 0, &mut size) != 0); assert!(UpdateProcThreadAttribute(list_p, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, con as *const _, std::mem::size_of::<HPCON>(), std::ptr::null_mut(), std::ptr::null()) != 0);
+        let mut s: STARTUPINFOEXW = std::mem::zeroed(); s.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32; s.StartupInfo.dwFlags = STARTF_USESTDHANDLES; s.lpAttributeList = list_p; let mut p: PROCESS_INFORMATION = std::mem::zeroed(); // without handles of its own it takes those of the console, and not ours
+        let mut line = wide(OsStr::new(&format!("\"{}\" {}", program().to_str().unwrap(), a.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" ")))); let mut block: Vec<u16> = vec![]; for (k, v) in std::env::vars_os().filter(|(k, _)| k != "NO_COLOR" && k != "TERM" && k != "XDG_CONFIG_HOME").chain(env.iter().map(|(k, v)| (k.into(), v.into()))).chain([("XDG_CONFIG_HOME".into(), t.at("home").into())]) { block.extend(k.encode_wide()); block.push(b'=' as u16); block.extend(wide(&v)) } block.push(0);
+        assert!(CreateProcessW(std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block.as_ptr().cast(), wide(t.0.as_os_str()).as_ptr(), &s.StartupInfo, &mut p) != 0, "{}", std::io::Error::last_os_error());
+        let reader = std::thread::spawn(move || { let mut v = vec![]; let _ = out_read.read_to_end(&mut v); v }); assert_eq!(WaitForSingleObject(p.hProcess, 60_000), 0, "it hangs on a console"); std::thread::sleep(Duration::from_millis(200)); ClosePseudoConsole(con); let v = reader.join().unwrap(); DeleteProcThreadAttributeList(list_p); CloseHandle(p.hThread); drop(OwnedHandle::from_raw_handle(p.hProcess as _)); drop(in_write); text(&v)
+    }
+}
+/// What stands there for a person: without the signs for places and colours.
+fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][A-Z0-9]|\r").unwrap().replace_all(s, "").into_owned() }
+/// 14. Names in every script on a console, whatever its code page was; colours, and none if they are not wanted; and nothing that a name holds steers it.
+#[test] fn n14_a_console() {
+    let t = Dir::new("console"); let name = "\u{fc}\u{df}-\u{4f60}\u{597d}-\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}.log"; t.put(&format!("d/{name}"), "hit \u{e9}\u{4f60}\n"); t.put("d/t.csv", format!("host,note\nom1,{}\n", "word ".repeat(40))); t.ok(&["pack", "d"]);
+    let s = seen(&console(&t, 100, &["ls", "d.glass"], &[])); assert!(s.contains(name), "{s:?}"); let s = seen(&console(&t, 100, &["cat", "d.glass", name], &[])); assert!(s.contains("hit \u{e9}\u{4f60}"), "{s:?}"); let s = seen(&console(&t, 100, &["cat", "d.glass", "\u{fc}nope"], &[])); assert!(s.contains("error[no-file]") && s.contains("\u{fc}nope"), "{s:?}");
+    // the table of `query` stays inside the window
+    let s = seen(&console(&t, 60, &["query", "d.glass", "t.csv"], &[])); assert!(s.contains("om1") && s.lines().all(|l| l.trim_end().chars().count() <= 60), "{s:?}");
+    let colour = |s: &str| regex::Regex::new(r"\x1b\[(1|[0-9;]*3[1-7]|[0-9;]*9[0-7])m").unwrap().is_match(s); let (with, without) = (console(&t, 100, &["grep", "hit", "d.glass"], &[]), console(&t, 100, &["grep", "hit", "d.glass"], &[("NO_COLOR", "1")])); assert!(!colour(&without), "{without:?}"); assert!(colour(&with), "{with:?}"); assert!(seen(&with).contains("hit"));
+    t.put("x.glass", made(&[("a\u{1b}]0;TITLE\u{7}b\u{9b}31m\u{202e}c".as_bytes(), 0o644, T, File_(b"hit\n"))])); for a in [&["ls", "x.glass"][..], &["ls", "-l", "x.glass"], &["grep", "hit", "x.glass"], &["unpack", "x.glass", "-o", "o"]] { let s = console(&t, 100, a, &[]); assert!(!s.contains("\x1b]0;TITLE") && !s.contains('\u{202e}') && !s.contains('\u{9b}'), "{a:?} {s:?}") }
+}
+/// 15. The reader goes away.
+#[test] fn n15_the_reader_goes_away() {
+    let t = Dir::new("reader-gone"); t.put("big", noise(1, 9 << 20)); t.ok(&["pack", "big"]);
+    for a in [&["cat", "big.glass"][..], &["grep", "", "big.glass"], &["head", "big.glass", "-n", "500000"], &["query", "big.glass", "--parse", "{x}"], &["query", "big.glass", "--parse", "{x}", "--json"]] { let mut c = t.cmd(a).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let mut b = [0; 100]; c.stdout.as_mut().unwrap().read_exact(&mut b).unwrap(); drop(c.stdout.take()); let o = c.wait_with_output().unwrap(); assert!(o.stderr.is_empty(), "{a:?} {}", text(&o.stderr)); assert_ne!(o.status.code(), Some(101), "a panic") } assert_eq!(text(&t.shell("glass cat big.glass | findstr /n . | findstr /b 1:").stdout).lines().count(), 1);
+    // an output that is only open for reading is an error like a full disk
+    for a in [&["cat", "big.glass"][..], &["ls", "big.glass"], &["help"], &["verify", "big.glass"]] { let o = t.cmd(a).stdout(File::open(t.at("big")).unwrap()).output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a:?} {}", text(&o.stderr)); assert!(text(&o.stderr).contains("error[io]"), "{}", text(&o.stderr)) }
+    for i in [File::options().append(true).open(t.at("big")).unwrap()] { let o = t.cmd(&["pack", "-", "-o", "q.glass"]).stdin(i).output().unwrap(); assert!(o.status.code() == Some(2) && text(&o.stderr).contains("standard input"), "{}", text(&o.stderr)); assert!(!t.at("q.glass").exists()) } // and an input that cannot be read
+}
+/// 15. Ctrl-C (here Ctrl-Break, which can be sent to one program alone), and the hard way: what is half done has no name, and at most one file is left that is no archive.
+#[test] fn n15_ended_in_the_middle() {
+    use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT}; let t = Dir::new("break"); let how = t.slowly(); t.put("f", "f\n"); let names = t.names("");
+    for kill in [false, true] {
+        let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists()); if kill { c.kill().unwrap() } else { assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()) } assert!(!c.wait().unwrap().success()); std::thread::sleep(Duration::from_millis(300));
+        let left: Vec<String> = t.names("").into_iter().filter(|n| !names.contains(n)).collect(); assert!(left.len() <= kill as usize && left.iter().all(|n| n.starts_with("d.glass.partial-")), "{left:?}"); for n in &left { assert_eq!(t.run(&["ls", n]).status.code(), Some(2)) } t.ok(&["pack", "f", "-o", "d.glass"]); assert_eq!(t.ok(&["ls", "d.glass"]), "f\n"); fs::remove_file(t.at("d.glass")).unwrap(); for n in &left { fs::remove_file(t.at(n)).unwrap() }
+    }
+}
+/// 16. What goes deep on Linux, where the stack is 8 MB, goes as deep here, or ends with an error; never with a crash.
+#[test] fn n16_deep() {
+    let t = Dir::new("deep"); let deep = |n: usize| format!("{{\"a\":{}1{}}}\n", "[".repeat(n), "]".repeat(n)); for n in [100, 5000, 200_000] { t.put(&format!("d/{n}.jsonl"), deep(n).repeat(3)); t.put(&format!("d/{n}.json"), deep(n)) } t.ok(&["pack", "d"]); let fine = |a: &[&str]| { let o = t.run(a); assert!(matches!(o.status.code(), Some(0..=2)), "{:.80?} {:?} {:.300}", a, o.status, text(&o.stderr)) };
+    for f in ["100.jsonl", "5000.jsonl", "200000.jsonl", "100.json", "5000.json", "200000.json"] { fine(&["query", "d.glass", f, "--select", "a"]); fine(&["query", "d.glass", f, "--json"]); fine(&["query", "d.glass", f, "--where", "a.b.c = 1"]); fine(&["schema", "d.glass", f]) }
+    for n in [100, 1000, 7000] { fine(&["query", "d.glass", "100.jsonl", "--where", &format!("{}a = 1{}", "(".repeat(n), ")".repeat(n))]); fine(&["query", "d.glass", "100.jsonl", "--where", &format!("{}a = 1", "not ".repeat(n))]); fine(&["grep", &format!("{}a{}", "(".repeat(n), ")".repeat(n)), "d.glass"]) }
+    let folders = vec!["f"; 300].join("/"); t.put(&format!("deep/{folders}/x"), "x\n"); t.ok(&["pack", "deep"]); t.ok(&["unpack", "deep.glass", "-o", "o"]); assert_eq!(t.get(&format!("o/{folders}/x")), "x\n"); assert_eq!(t.run(&["pack", "deep", "-o", "e.glass", "--delete-originals"]).status.code(), Some(0));
+}
