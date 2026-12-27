@@ -109,8 +109,8 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     let t = Dir::new("c3"); for i in 0..50 { put(&t.at(&format!("d/{i}.log")), log(i)) }
     ok(glass!(t, "pack", "d", "-o", "d/d.glass")); for i in 0..20 { fs::remove_file(t.at(&format!("d/{i}.log"))).unwrap() } put(&t.at("d/newer.log"), "newer\n"); fs::rename(t.at("d"), t.at("d.glass-deleting")).unwrap();
     let e = err(glass!(t, "pack", "d", "-o", "d/d.glass"), "io"); assert!(!e.contains("can be deleted"), "{e}");
-    let fix = e.split("fix: ").nth(1).unwrap(); let line = fix.lines().next().unwrap().split_once("compared first: ").unwrap_or_else(|| panic!("{e}")).1.replace("glass add", "\"$T\" add");
-    let mut c = sys::sh(&line); c.current_dir(&t.0).env("T", t.cmd(&[]).get_program()).env("XDG_CONFIG_HOME", t.at("home")); ok(within(20, c));
+    let fix = e.split("fix: ").nth(1).unwrap(); let line = fix.lines().next().unwrap().split_once("compared first: ").unwrap_or_else(|| panic!("{e}")).1;
+    let mut c = sys::told(line, t.cmd(&[]).get_program()); c.current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")); ok(within(20, c));
     assert_eq!(fs::read_dir(t.at("d")).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), ["d.glass"]);
     assert_eq!(ok(glass!(t, "ls", "d/d.glass")).lines().count(), 51); for i in 0..50 { assert_eq!(ok(glass!(t, "cat", "d/d.glass", format!("{i}.log"))), log(i)) } assert_eq!(ok(glass!(t, "cat", "d/d.glass", "newer.log")), "newer\n");
 }
@@ -215,7 +215,8 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
 
 #[test] fn m2_deep_conditions() {
     let t = Dir::new("m2"); put(&t.at("s/a.csv"), "a,b\n1,2\n3,4\n"); ok(glass!(t, "pack", "s")); let deep = |n: usize| format!("{}a = 1{}", "(".repeat(n), ")".repeat(n));
-    for w in [deep(60_000), "not ".repeat(30_000) + "a = 1", "!".repeat(100_000) + "(a = 1)", "(".repeat(50_000)] { err(glass!(t, "query", "s.glass", "--where", w), "where"); }
+    let few = if cfg!(windows) { 4 } else { 1 }; // there all the words together are no longer than 32767 letters
+    for w in [deep(60_000 / few), "not ".repeat(30_000 / few) + "a = 1", "!".repeat(100_000 / few) + "(a = 1)", "(".repeat(50_000 / few)] { err(glass!(t, "query", "s.glass", "--where", w), "where"); }
     assert_eq!(ok(glass!(t, "query", "s.glass", "--where", deep(100))), "a,b\n1,2\n"); assert_eq!(ok(glass!(t, "query", "s.glass", "--where", "not ".repeat(100) + "a = 1")), "a,b\n1,2\n");
 }
 

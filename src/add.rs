@@ -35,7 +35,7 @@ pub fn root(p: &Path, at: &[u8], archive: Option<&Path>) -> Result<Root> {
 fn taken(archive: &Path, o: &Options) -> Result<Option<Taken>> {
     let Some(name) = &o.stdin else { return Ok(None) }; let a = Archive::open(archive, o.limits.memory)?; if !a.busy { may_change(&a, archive, o.drop, o.limits.memory)? } if o.backend.is_none() { a.backend(a.index.main())?; } let full = if o.at.is_empty() { name.clone() } else { [&o.at[..], b"/", name].concat() };
     if !o.force && a.find(&full).is_some() && os::stdin_file().is_none() { return Err(Error::new("exists", format!("the archive has {} already", String::from_utf8_lossy(&full))).fix("nothing was read or added; add --force to replace it, or give another name with --name")) }
-    drop(a); input::take(&archive.canonicalize().map_err(io_at(archive))?).map(Some)
+    drop(a); input::take(&os::real(archive).map_err(io_at(archive))?).map(Some)
 }
 
 /// An archive that is locked to be changed, and its index.

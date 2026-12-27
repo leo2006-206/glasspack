@@ -1,6 +1,6 @@
 //! What Linux and macOS share. What each function promises stands in `mod.rs`.
 use super::{Id, Lock, Stamp};
-use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr}, fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
+use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr, OsString}, fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
     os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}}}};
 pub use std::os::unix::fs::FileExt as At;
 
@@ -16,6 +16,11 @@ pub fn quote(s: &str) -> String { if s.bytes().all(|c| c.is_ascii_alphanumeric()
 #[inline] pub fn between(c: u8) -> bool { c == b'/' }
 pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { Some(vec![p.into()]) }
 pub fn typed_here(help: &str) -> Cow<'_, str> { help.into() }
+#[inline] pub fn arguments() -> Vec<OsString> { std::env::args_os().collect() }
+#[inline] pub fn there(p: &Path) -> io::Result<Metadata> { fs::symlink_metadata(p) }
+#[inline] pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> { fs::rename(from, to).map(|_| true) }
+#[inline] pub fn real(p: &Path) -> io::Result<PathBuf> { p.canonicalize() }
+#[inline] pub fn with_slashes(_: &OsStr) -> Option<OsString> { None }
 pub fn to_make_dir(p: &str) -> String { format!("mkdir -p {p}") }
 pub fn to_touch(p: &str) -> String { format!("touch {p}") }
 pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("mv {from} {to} && {then}") }

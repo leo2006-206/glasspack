@@ -28,7 +28,7 @@ pub fn left(p: &Path, m: &fs::Metadata) -> Option<bool> {
 enum Found { Nothing, Dead(Partial), Busy, Other(bool) }
 fn look(p: &Path) -> Result<Found> {
     loop {
-        let m = match fs::symlink_metadata(p) { Ok(m) => m, Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Found::Nothing), Err(e) => return Err(io_at(p)(e)) };
+        let m = match os::there(p) { Ok(m) => m, Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Found::Nothing), Err(e) => return Err(io_at(p)(e)) };
         if !m.is_dir() || !marked(p, &m) || !os::mine(&m) { return Ok(Found::Other(m.is_dir())) }
         // without locks, as on some network disks, nobody can tell whether its run still lives
         let f = match os::hold_dir(p) { Ok(f) => f, Err(e) => return Ok(if e.kind() == ErrorKind::WouldBlock { Found::Busy } else { Found::Other(true) }) };

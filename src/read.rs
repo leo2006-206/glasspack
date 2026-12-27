@@ -209,7 +209,7 @@ impl Archive {
     pub fn unpack(&self, dest: &Path, want: &dyn Fn(&Entry) -> bool, into: bool, partial: bool, l: &Limits) -> Result<Unpacked> {
         self.check_paths()?; let mut inside = false; let named = dest;
         let real; let dest = if fs::symlink_metadata(dest).is_ok() {
-            let no = |why: &str| Error::new("exists", format!("{} {why}", dest.display())).fix("name a new folder with -o"); real = dest.canonicalize().map_err(|_| no("is a link to nothing"))?;
+            let no = |why: &str| Error::new("exists", format!("{} {why}", dest.display())).fix("name a new folder with -o"); real = os::real(dest).map_err(|_| no("is a link to nothing"))?;
             // an empty folder stays the one it is, with its owner, permissions and access lists, and the folder around it need not be writable
             let dev = |p: &Path| os::id_at(p).map(|i| i.0).ok();
             if fs::read_dir(&real).is_ok_and(|mut d| d.next().is_none()) {

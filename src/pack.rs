@@ -112,7 +112,7 @@ pub(crate) fn left_beside(dest: &Path, delete: bool) -> Vec<String> {
 
 /// Does it lie somewhere in the folder `root`?
 fn inside(dest: &Path, root: &Path) -> bool {
-    let up = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); matches!((up.canonicalize(), root.canonicalize()), (Ok(d), Ok(r)) if d.starts_with(&r))
+    let up = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); matches!((os::real(up), os::real(root)), (Ok(d), Ok(r)) if d.starts_with(&r))
 }
 /// Does it begin like an archive, whole or not?
 fn is_archive(p: &Path) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) && File::open(p).is_ok_and(|f| like_archive(&f).unwrap_or(false)) }
@@ -120,7 +120,7 @@ fn is_archive(p: &Path) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) && 
 fn may_replace(p: &Path) -> Result<()> {
     let m = match fs::symlink_metadata(p) { Ok(m) => m, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), Err(e) => return Err(io_at(p)(e)) };
     let no = |why: String| Error::new("exists", format!("{} {why}; --force replaces only archives, and nothing was changed", p.display())).fix("choose another name with -o, or move it away first");
-    if m.is_symlink() { let e = no("is a link".into()); return Err(match fs::canonicalize(p) { Ok(t) if is_archive(&t) => e.fix(format!("to replace the archive it leads to: -o {}   or choose another name", shell(&t))), _ => e }) }
+    if m.is_symlink() { let e = no("is a link".into()); return Err(match os::real(p) { Ok(t) if is_archive(&t) => e.fix(format!("to replace the archive it leads to: -o {}   or choose another name", shell(&t))), _ => e }) }
     if !m.is_file() { return Err(no("is a device, a pipe or a socket".into())) } if m.len() == 0 { return Ok(()) }
     match File::open(p).and_then(|f| like_archive(&f)) { Ok(true) => Ok(()), Ok(false) => Err(no("is not a glasspack archive".into())), Err(e) => Err(no(format!("cannot be read, so it may be something else than an archive ({e})"))) }
 }

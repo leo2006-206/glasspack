@@ -25,7 +25,7 @@ impl Dice {
 /// Every file below a folder, with its content.
 fn tree(d: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut v = BTreeMap::new(); let mut todo = vec![d.to_path_buf()];
-    while let Some(p) = todo.pop() { for e in fs::read_dir(p).unwrap() { let p = e.unwrap().path(); if p.is_symlink() { continue } if p.is_dir() { todo.push(p) } else { v.insert(p.strip_prefix(d).unwrap().to_str().unwrap().into(), fs::read(&p).unwrap()); } } } v
+    while let Some(p) = todo.pop() { for e in fs::read_dir(p).unwrap() { let p = e.unwrap().path(); if p.is_symlink() { continue } if p.is_dir() { todo.push(p) } else { v.insert(sys::name(p.strip_prefix(d).unwrap()), fs::read(&p).unwrap()); } } } v
 }
 
 // --- Damaged archives ---

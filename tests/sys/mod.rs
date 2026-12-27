@@ -164,6 +164,15 @@ pub fn bash(line: &str) -> Command { let mut c = Command::new(if cfg!(windows) {
 #[cfg(unix)] pub fn name(p: &Path) -> String { p.to_str().unwrap().into() }
 #[cfg(windows)] pub fn name(p: &Path) -> String { p.to_str().unwrap().replace('\\', "/") }
 
+/// A message in which paths of this system are written with `/`.
+pub fn slashes(said: String) -> String { if cfg!(windows) { said.replace('\\', "/") } else { said } }
+/// Runs what a message tells to type, with this program for `glass`.
+#[cfg(unix)] pub fn told(line: &str, glass: &OsStr) -> Command { let mut c = sh(&line.replace("glass add", "\"$T\" add")); c.env("T", glass); c }
+/// Windows: by cmd. What comes in two parts there is run one after the other.
+#[cfg(windows)] pub fn told(line: &str, glass: &OsStr) -> Command {
+    let mut c = Command::new("cmd"); std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/d /s /c \"{}\"", line.replace("   and then: ", " && ").replace("glass add", &format!("\"{}\" add", glass.to_str().unwrap())))); c
+}
+
 // ---- Memory of this process
 
 /// The most it has had since `reset_peak`, in bytes. Only Linux can begin anew: elsewhere there is no number, and only what comes out is tested.

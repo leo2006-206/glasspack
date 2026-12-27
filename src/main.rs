@@ -412,9 +412,13 @@ fn names(a: &Archive, globs: &[std::ffi::OsString]) -> Vec<bool> {
     if !t.set.is_empty() { for e in &a.index.entries { t.of(a.index.path(e), &mut |n| { there.insert(n); false }); } }
     want.iter().map(|w| there.contains(w)).collect()
 }
+/// What was typed, with `/` between folders where another sign stands there and no name in the archive has it.
+fn slashes<'a>(a: &Archive, given: &'a [std::ffi::OsString]) -> std::borrow::Cow<'a, [std::ffi::OsString]> {
+    if given.iter().all(|g| os::with_slashes(g).is_none()) { return given.into() } let there = names(a, given); given.iter().zip(there).map(|(g, there)| os::with_slashes(g).filter(|_| !there).unwrap_or_else(|| g.clone())).collect()
+}
 /// Numbers of the text files that match, in archive order; and how many others matched.
 fn text_files(a: &Archive, path: &Path, globs: &[std::ffi::OsString]) -> Result<(Vec<u32>, usize)> {
-    let m = chosen(a, path, globs)?; let (mut v, mut other) = (vec![], 0);
+    let globs = &slashes(a, globs)[..]; let m = chosen(a, path, globs)?; let (mut v, mut other) = (vec![], 0);
     for (i, e) in a.index.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, Kind::File(_)) && m(a.index.path(e))) { if walk::is_text(e.kind) { v.push(i as u32) } else { other += 1 } }
     Ok((v, other))
 }
@@ -512,7 +516,7 @@ fn run(cli: Cli) -> Result<u8> {
             // one folder is the archive; anything else goes into it under its name
             let whole = inputs.len() == 1 && stdin.is_none() && std::fs::metadata(folder).map_or(true, |m| m.is_dir());
             let dest = if whole {
-                let real = folder.canonicalize().map_err(|e| {
+                let real = os::real(folder).map_err(|e| {
                     let b = bytes(folder); let folder = PathBuf::from(os::word(&b[..b.iter().rposition(|&c| !os::between(c)).map_or(b.len(), |i| i + 1)]));
                     let (left, x) = (replace::leaving(&folder), io_at(&folder)(e)); if !left.exists() { return x }
                     // it may hold the archive itself, or files made since: let `add` compare before anything more is deleted
@@ -528,7 +532,7 @@ fn run(cli: Cli) -> Result<u8> {
                 } }
             } else {
                 if let ([p], Ok(m)) = (&inputs[..], std::fs::symlink_metadata(folder)) { if m.is_symlink() && std::fs::metadata(p).is_ok_and(|m| m.is_file()) { // an archive with nothing but a link helps nobody
-                    let to = p.canonicalize().map_err(io_at(p))?; let o = output.clone().unwrap_or_else(|| glass_name(p)); return Err(Error::new("link", format!("{} is a link to {}", p.display(), to.display())).fix(format!("give the file itself: glass pack {} -o {}", shell(&to), on_disk(&o)))) } }
+                    let to = os::real(p).map_err(io_at(p))?; let o = output.clone().unwrap_or_else(|| glass_name(p)); return Err(Error::new("link", format!("{} is a link to {}", p.display(), to.display())).fix(format!("give the file itself: glass pack {} -o {}", shell(&to), on_disk(&o)))) } }
                 match output { Some(o) => o, None if stdin.is_none() && inputs.len() == 1 => glass_name(folder), None => {
                     let e = Error::new("usage", if inputs.len() == 1 { "what comes from the standard input has no name, so the archive needs one" } else { "an archive of several inputs needs a name" });
                     let list = |v: &mut dyn Iterator<Item = &PathBuf>| v.map(|p| if input::is_stdin(p) { "- --name NAME".into() } else { on_disk(p) }).collect::<Vec<_>>().join(" "); let new = |p: &&PathBuf| bytes(p).ends_with(b".glass") && std::fs::symlink_metadata(p).is_err();
@@ -600,7 +604,7 @@ fn run(cli: Cli) -> Result<u8> {
             let mode = progress.get(json)?;
             let (l, (archive, globs)) = (limits.get()?, target(archive, globs)?);
             if output.as_ref().is_some_and(|o| o.as_os_str() == "-") { let one = [&["cat".into(), archive.clone().into()], &globs[..]].concat(); let some = listing(&archive, l.memory).is_ok_and(|a| named(&a, &archive, &globs, "cat", false, false).is_ok()); return Err(Error::new("usage", "-o names a folder; one that is called - is written ./-").fix("to print files, not to restore them: glass cat ARCHIVE FILE").run(some.then_some(Run::Words(one)))) }
-            let a = open(&archive, l.memory)?; let m = chosen(&a, &archive, &globs)?;
+            let a = open(&archive, l.memory)?; let globs = slashes(&a, &globs); let m = chosen(&a, &archive, &globs)?;
             let want = |e: &Entry| m(a.index.path(e));
             // app.log.glass with nothing but app.log in it is that file, not a folder
             if let ([e], None) = (&a.index.entries[..], &output) { let p = a.index.path(e); if matches!(e.kind, Kind::File(_)) && !p.contains(&b'/') && archive.file_name().and_then(|n| n.as_encoded_bytes().strip_suffix(b".glass")) == Some(p) {
@@ -658,7 +662,7 @@ fn run(cli: Cli) -> Result<u8> {
             o.flush()?; Ok(0)
         }
         Cmd::Ls { archive, globs, long, memory } => {
-            let (archive, globs) = target(archive, globs)?; let a = listing(&archive, memory.get()?)?; let m = chosen(&a, &archive, &globs)?;
+            let (archive, globs) = target(archive, globs)?; let a = listing(&archive, memory.get()?)?; let globs = slashes(&a, &globs); let m = chosen(&a, &archive, &globs)?;
             let mut v: Vec<&Entry> = a.index.entries.iter().filter(|e| m(a.index.path(e)) && (e.kind != Kind::Dir || long)).collect();
             v.sort_unstable_by_key(|e| a.index.path(e));
             let tty = screen::on(1); let mut o = std::io::BufWriter::new(stdout.lock());
@@ -827,6 +831,7 @@ fn target(archive: PathBuf, mut paths: Vec<std::ffi::OsString>) -> Result<(PathB
 /// The files these names and patterns stand for: their numbers in the index, in this order. A name wins over a pattern. Without any: the only file, or, if they are
 /// all wanted then, every one. `verb`: the command, for advice. `only`: a folder is an error.
 fn named(a: &Archive, archive: &Path, paths: &[std::ffi::OsString], verb: &str, all: bool, only: bool) -> Result<Vec<u32>> {
+    let paths = &slashes(a, paths)[..];
     let is_file = |e: &Entry| matches!(e.kind, Kind::File(_)); let files = || a.index.entries.iter().enumerate().filter(|(_, e)| is_file(e)).map(|(i, _)| i as u32);
     if paths.is_empty() {
         let v: Vec<u32> = files().take(if all { usize::MAX } else { 2 }).collect(); if v.is_empty() { return Err(Error::new("no-file", "the archive holds no files")) } if all || v.len() == 1 { return Ok(v) }
@@ -853,6 +858,7 @@ fn named(a: &Archive, archive: &Path, paths: &[std::ffi::OsString], verb: &str, 
 
 /// What `rm` takes away: numbers of entries. A name is that of a file, link or folder, from the top, a folder with all that is in it; only what is no name is a pattern.
 fn leaving(a: &Archive, archive: &Path, paths: &[std::ffi::OsString]) -> Result<Vec<u32>> {
+    let paths = &slashes(a, paths)[..];
     let mut gone = vec![false; a.index.entries.len()]; let bare = |p: &'_ std::ffi::OsString| { let b = p.as_encoded_bytes(); let b = b.strip_prefix(b"./").unwrap_or(b); let b = b.strip_prefix(b"/").unwrap_or(b); (b.len() - b.iter().rev().take_while(|&&c| c == b'/').count(), p.len() - b.len()) };
     let cut = |p| { let (n, from) = bare(p); &p.as_encoded_bytes()[from..from + n] };
     // for each name what it is or holds, in one walk through the list
@@ -1173,7 +1179,7 @@ fn answer() -> ExitCode {
     os::begin();
     let t = typed(); let end = t.iter().position(|a| a == "--").unwrap_or(t.len()); let name = || t[..end].iter().find(|a| !a.as_encoded_bytes().starts_with(b"-") && *a != "help").map_or("".into(), |a| a.to_string_lossy());
     if t[..end].iter().any(|a| a == "--examples") || t.len() == 1 && t[0] == "examples" { if let Some(x) = examples(&name().replace("examples", "")) { return match page(&x, &x, 1) { Ok(()) => ExitCode::SUCCESS, Err(e) => failed(&e.into(), false) } } }
-    let mut c = commands(); let m = c.try_get_matches_from_mut(short(std::env::args_os().collect()));
+    let mut c = commands(); let m = c.try_get_matches_from_mut(short(os::arguments()));
     let cli = match m.and_then(|m| { let x = <Cli as clap::FromArgMatches>::from_arg_matches(&m)?; Ok((x, idle(&c, &m))) }) { Ok((c, Ok(()))) => c, Ok((c, Err(e))) => return failed(&e, c.json), Err(e) => { if !e.use_stderr() || e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { let fd = if e.use_stderr() { 2 } else { 1 }; let t = e.render(); if !screen::on(fd) && matches!(os::typed_here(&t.to_string()), std::borrow::Cow::Borrowed(_)) { e.exit() } let _ = page(&t.to_string(), &t.ansi().to_string(), fd); return ExitCode::from(e.exit_code() as u8) }
         return failed(&usage(&e), std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a == "--json")) } }; let json = cli.json;
     let places = places(&cli.cmd); let r = run(cli).map_err(|e| match &places { Some((c, a, p)) => advise(e, c, a, p), None => e }); if std::env::var_os("GLASS_STATS").is_some() { eprintln!("peak {}", os::peak()) }

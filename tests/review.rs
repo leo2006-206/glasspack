@@ -241,7 +241,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 #[test] fn memory_of_links_and_messages() {
     let t = Dir::new("mem-odd"); fs::create_dir_all(t.at("links")).unwrap(); let deep = format!("pipes/{}", vec!["d".repeat(200); 4].join("/")); fs::create_dir_all(t.at(&deep)).unwrap(); let long = "x/".repeat(if cfg!(target_os = "linux") { 1900 } else { 450 }); // no longer ones elsewhere
     for i in 0..60_000 { sys::symlink(format!("{i}/{long}"), t.at("links").join(i.to_string())).unwrap() }
-    let _here = HERE.lock(); std::env::set_current_dir(t.at(&deep)).unwrap(); for i in 0..90_000 { if !sys::fifo(i.to_string()) { break } } std::env::set_current_dir("/").unwrap();
+    #[cfg(unix)] { let _here = HERE.lock(); std::env::set_current_dir(t.at(&deep)).unwrap(); for i in 0..90_000 { assert!(sys::fifo(i.to_string())) } std::env::set_current_dir("/").unwrap(); }
     for d in ["links", "pipes"] { let (mb, o) = peak(&t, &["pack", d, "--memory", "210M", "-j", "4"]); let e = text(&o.stderr); assert!(mb > 1. && mb < 210., "{d}: {mb} MB under a limit of 210M"); if o.status.code() == Some(2) { assert!(e.contains("error[memory]"), "{:.300}", e) } let (mb, o) = peak(&t, &["pack", d, "--memory", "1500M", "-o", "big.glass", "--force"]); assert!(mb < 1500. && o.status.code() < Some(2)) }
 }
 /// The error named a limit that did not work either: a dozen tries for a folder with many files.
@@ -416,8 +416,10 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 }
 /// A folder with very long paths took any amount of memory before the limit was looked at.
 #[test] fn memory_of_long_paths() {
-    let t = Dir::new("mem-paths"); let deep = vec!["d".repeat(250); 14].join("/"); fs::create_dir_all(t.at("p")).unwrap(); let _here = HERE.lock(); std::env::set_current_dir(t.at("p")).unwrap();
-    for d in deep.split('/') { fs::create_dir(d).unwrap(); std::env::set_current_dir(d).unwrap() } for i in 0..60_000 { fs::File::create(i.to_string()).unwrap(); } std::env::set_current_dir("/").unwrap();
+    let t = Dir::new("mem-paths"); let deep = vec!["d".repeat(250); 14].join("/"); fs::create_dir_all(t.at("p")).unwrap(); let _here = HERE.lock();
+    if cfg!(windows) { let d = t.at("p").join(&deep); fs::create_dir_all(&d).unwrap(); for i in 0..60_000 { fs::File::create(d.join(i.to_string())).unwrap(); } } else {
+    std::env::set_current_dir(t.at("p")).unwrap(); // a path is no longer than 4096 bytes on Linux, and the current folder no longer than 260 on Windows
+    for d in deep.split('/') { fs::create_dir(d).unwrap(); std::env::set_current_dir(d).unwrap() } for i in 0..60_000 { fs::File::create(i.to_string()).unwrap(); } std::env::set_current_dir("/").unwrap(); }
     let (mb, o) = peak(&t, &["pack", "p", "--memory", "150M"]); assert!(mb > 1. && mb < 150., "{mb} MB under a limit of 150M"); assert!(text(&o.stderr).contains("error[memory]"));
 }
 /// A made-up archive in which a file's first piece is empty: query ended in a panic.

@@ -45,18 +45,19 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         })
     }, &|_| Ok(()))?;
 
-    let name = match (archive.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }.canonicalize()), archive.file_name()) { (Some(Ok(p)), Some(n)) => p.join(n), _ => archive.to_path_buf() };
+    let name = match (archive.parent().map(|p| os::real(if p.as_os_str().is_empty() { Path::new(".") } else { p })), archive.file_name()) { (Some(Ok(p)), Some(n)) => p.join(n), _ => archive.to_path_buf() };
     // Whom everything would belong to if it were unpacked where it was: beside a folder that goes, and inside one that stays.
-    let up = |p: &Path| p.canonicalize().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())); let mut names_of = os::OwnerNames::default();
+    let up = |p: &Path| os::real(p).ok().and_then(|p| p.parent().map(|p| p.to_path_buf())); let mut names_of = os::OwnerNames::default();
     let beside = folder.and_then(up).and_then(|p| os::born(&p)); let mut back: HashMap<usize, Option<Owner>> = HashMap::new();
     for i in &items { let (n, r) = scan.root(i); back.entry(n).or_insert_with(|| {
         let (top, beside) = match folder { Some(p) => (p.to_path_buf(), beside), None if r.start.as_os_str().is_empty() => return os::born(&r.base), None => (r.base.join(&r.start), os::born(&r.base)) };
         let stays = fs::symlink_metadata(&top).is_ok_and(|m| m.is_dir() && (os::special(&top, &m).is_some() || os::foreign(&m, beside, &mut names_of).is_some())); if stays { os::born(&top) } else { beside }
     }); }
     // a folder gets another name first: an interrupted run then cannot be taken for a folder with few files in it
-    let moved = folder.map(|p| -> Result<(PathBuf, PathBuf)> { let real = p.canonicalize().map_err(io_at(p))?; let to = leaving(&real);
+    let moved = folder.map(|p| -> Result<(PathBuf, PathBuf)> { let real = os::real(p).map_err(io_at(p))?; let to = leaving(&real);
         if fs::symlink_metadata(&to).is_ok() { return Err(Error::new("exists", format!("{} is in the way; no original was deleted", to.display())).fix("if an interrupted --delete-originals left it, it may hold files that are nowhere else: look at it, then move it away")) }
-        fs::rename(&real, &to).map_err(|e| Error::new("io", format!("{}: {e}; no original was deleted", real.display())))?; Ok((real, to)) }).transpose()?;
+        if !os::move_away(&real, &to).map_err(|e| Error::new("io", format!("{}: {e}; no original was deleted", real.display())))? { return Ok((real, PathBuf::new())) } Ok((real, to)) }).transpose()?;
+    if let Some((p, _)) = moved.as_ref().filter(|m| m.1.as_os_str().is_empty()) { return Ok(Removed { kept: vec![format!("kept {} and all that is in it: another program has something there open, or it is the current folder of one", p.display())], ..Default::default() }) }
     let place = |i: &Item| match &moved { Some((_, m)) => m.join(os::path_of(scan.path(i)).expect("found by the scan")), None => scan.real(i) };
     let mut r = Removed::default(); let mut since = HashMap::new();
     let mut dirs = vec![];
@@ -104,7 +105,7 @@ fn only(d: &Path, me: os::Id, leave: Option<(&Leave, &[u8])>) -> bool {
 }
 /// The same file can be found under two of the inputs, and `--exclude` leave it out under one of its names only: then it stays, and this says why.
 fn twins(scan: &Scan) -> impl Fn(&Item) -> Option<String> + '_ {
-    let roots = scan.all_roots(); let real = |p: &Path| p.canonicalize().ok(); let seen = std::cell::RefCell::new(HashMap::<PathBuf, Option<PathBuf>>::new());
+    let roots = scan.all_roots(); let real = |p: &Path| os::real(p).ok(); let seen = std::cell::RefCell::new(HashMap::<PathBuf, Option<PathBuf>>::new());
     let bases: Vec<(PathBuf, &Root)> = if scan.left.any() && roots.len() > 1 { roots.iter().filter(|r| r.given.is_none()).filter_map(|r| Some((real(if r.base.as_os_str().is_empty() { Path::new(".") } else { &r.base })?, r))).collect() } else { vec![] };
     move |i| {
         let l = scan.leave.as_ref().filter(|_| !bases.is_empty())?; let p = scan.real(i); let up = p.parent().map_or(Path::new("."), |p| if p.as_os_str().is_empty() { Path::new(".") } else { p });

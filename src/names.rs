@@ -38,7 +38,7 @@ pub struct Leave { pub given: Vec<OsString>, names: HashMap<Vec<u8>, Vec<usize>>
 impl Leave {
     /// `stdin`: the name that the standard input gets; if that were left out it is an error, for it cannot be read again. None: nothing is left out.
     pub fn new(given: &[OsString], roots: &[Root], stdin: Option<&[u8]>) -> Result<Option<Leave>> {
-        if given.is_empty() { return Ok(None) }
+        if given.is_empty() { return Ok(None) } let own: Vec<OsString> = given.iter().map(|g| crate::os::with_slashes(g).unwrap_or_else(|| g.clone())).collect(); let given = &own[..];
         let mut l = Leave { given: given.to_vec(), names: HashMap::new(), rest: vec![], set: globset::GlobSet::empty(), folders: given.iter().map(|g| g.as_encoded_bytes().ends_with(b"/")).collect(), seen: given.iter().map(|_| AtomicBool::new(false)).collect(), more: given.iter().map(|_| AtomicBool::new(false)).collect() };
         let mut text = vec![];
         for (i, g) in given.iter().enumerate() {

@@ -47,7 +47,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     let t = Dir::new("mine"); t.put("d/a.log", "one\n"); t.put("d/in/b.log", "two\n"); t.ok(&["pack", "d"]);
     for (old, dest) in [("o/.glass-partial", "o"), ("new.glass-partial", "new"), ("far/new.glass-partial", "far/new/")] {
         t.put(&format!("{old}/precious.txt"), "mine\n"); t.put(&format!("{old}/files/deep/x"), "mine too\n"); t.put(&format!("{old}-2/also"), "mine\n"); sys::chmod(t.at(old), 0o750).unwrap();
-        let before = (state(&t.at(old)), state(&t.at(&format!("{old}-2")))); let e = t.notes(&["unpack", "d.glass", "-o", dest]); assert!(e.contains(&format!("{old} stays as it is")) && e.contains(".glass-partial-2 stays"), "{e}");
+        let before = (state(&t.at(old)), state(&t.at(&format!("{old}-2")))); let e = sys::slashes(t.notes(&["unpack", "d.glass", "-o", dest])); assert!(e.contains(&format!("{old} stays as it is")) && e.contains(".glass-partial-2 stays"), "{e}");
         assert!(before == (state(&t.at(old)), state(&t.at(&format!("{old}-2"))))); assert_eq!(fs::read(t.at(dest).join("in/b.log")).unwrap(), b"two\n"); assert!(!t.at(&format!("{old}-3")).exists());
     }
     assert_eq!(t.names("o"), [".glass-partial", ".glass-partial-2", "a.log", "in"]); assert_eq!(t.names("far"), ["new", "new.glass-partial", "new.glass-partial-2"]);

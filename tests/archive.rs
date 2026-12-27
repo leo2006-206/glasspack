@@ -21,7 +21,7 @@ fn put(p: &Path, b: impl AsRef<[u8]>) { fs::create_dir_all(p.parent().unwrap()).
 fn possible(n: &str) -> bool { !cfg!(windows) || !(n.ends_with([' ', '.']) || n.contains(['\n', '*', '?'])) }
 fn awkward(d: &Path) {
     fs::create_dir_all(d.join("empty/dir")).unwrap();
-    for (n, b) in [("empty.txt", &b""[..]), ("one", b"x"), ("newline", b"\n"), ("no-end.log", b"a 1\nb 2"), ("crlf.csv", b"a,b\r\n1,2\r\n3,4\r\n"), ("nul.log", b"a\0b\n1\n"), ("marks.log", b"\x01\x01 1\n\x01 2\n"),
+    for (n, b) in [("empty.txt", &b""[..]), ("one", b"x"), ("newline", b"\n"), ("no-end.log", b"a 1\nb 2"), ("crlf.csv", b"a,b\r\n1,2\r\n3,4\r\n"), ("nul-bytes.log", b"a\0b\n1\n"), ("marks.log", b"\x01\x01 1\n\x01 2\n"),
         (" space ", b"s"), ("-dash", b"d"), ("new\nline", b"n"), ("dots...", b"."), (".hidden", b"h"), ("a.tar.gz", b"\x1f\x8b\x08\x00abc"), ("*glob?[x]", b"g")] { if possible(n) { put(&d.join("odd").join(n), b) } }
     #[cfg(target_os = "linux")] put(&d.join("odd").join(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff\xfeutf8")), "u");
     put(&d.join(["deep"; 60].join("/")).join("file"), "deep 1\n");

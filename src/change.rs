@@ -178,7 +178,7 @@ pub struct Compacted { pub before: u64, pub after: Option<u64>, pub notes: Vec<S
 /// Writes an archive anew without what no file uses, in its own place or to `to`. In its own place it also repairs: if the list of files, its copy, or the first or last bytes are damaged, both lists are
 /// written anew, though there may be nothing to gain; but only if all blocks are good, for the damaged archive is gone then. `give_up`: the same without an end that is not complete.
 pub fn compact(archive: &Path, to: Option<&Path>, give_up: bool, l: &Limits) -> Result<Compacted> {
-    let real = archive.canonicalize().map_err(crate::read::missing(archive))?; // the archive that a link leads to is replaced, not the link
+    let real = os::real(archive).map_err(crate::read::missing(archive))?; // the archive that a link leads to is replaced, not the link
     let old = hold(&real, to.is_none(), if to.is_none() { Lock::Alone } else { Lock::Shared })?; let mut a = Archive::open(&real, (l.memory / 2).max(l.memory.saturating_sub(BESIDE)))?;
     if !crate::read::still(a.file(), &real) { return Err(Error::new("busy", "the archive was replaced just now").fix("try again")) } sound(&a, archive, true, give_up, l)?; a.check_paths()?;
     let end = (a.torn > 0).then(|| add::given_up(&a, "left out", &add::end_of(&a, l.memory))); let hurt = if end.is_some() || to.is_some() { end } else { match a.index.harm { Some(h) if h.starts_with("the list") => Some("the list of files was damaged and is good again".to_string()), Some(h) => Some(format!("{} were damaged and are good again", h.split(" are ").next().unwrap_or(h))),

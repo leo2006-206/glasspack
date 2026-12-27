@@ -11,7 +11,7 @@
 #[cfg(target_os = "windows")] mod windows;
 #[cfg(target_os = "windows")] use windows as sys;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))] compile_error!("glasspack runs on Linux, macOS and Windows");
-use std::{borrow::Cow, ffi::OsStr, fs::{self, DirEntry, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode};
+use std::{borrow::Cow, ffi::{OsStr, OsString}, fs::{self, DirEntry, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode};
 
 // ---- Names. In an archive a name is bytes, with `/` between folders, the same on every system. On the disk it is a path.
 
@@ -28,6 +28,16 @@ use std::{borrow::Cow, ffi::OsStr, fs::{self, DirEntry, File, Metadata}, io, mem
 #[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
 /// May two folders of an archive become one on the disk? `refused` has seen to it then that no two files in them meet. Linux: no, for there `refused` does not look.
 pub const FOLDERS_MEET: bool = cfg!(not(target_os = "linux"));
+/// The words of the command line. The first is what the program is called in messages.
+#[inline] pub fn arguments() -> Vec<OsString> { sys::arguments() }
+/// `fs::symlink_metadata`. A file or folder that is being deleted is there or not, no third thing.
+#[inline] pub fn there(p: &Path) -> io::Result<Metadata> { sys::there(p) }
+/// Gives the folder of the user another name, for `--delete-originals`. False: another program has something in it open, and the system does not allow it then.
+#[inline] pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> { sys::move_away(from, to) }
+/// `Path::canonicalize`, but in the form in which people write paths, if that leads to the same file.
+#[inline] pub fn real(p: &Path) -> io::Result<PathBuf> { sys::real(p) }
+/// A name in an archive as it was typed, with `/` where people type another sign between folders. None: it has no such sign, or here that is a letter like others.
+#[inline] pub fn with_slashes(name: &OsStr) -> Option<OsString> { sys::with_slashes(name) }
 /// A part of what `OsStr::as_encoded_bytes` gave, cut beside a character of ASCII, or that with ASCII added: a word again, or a path as it was typed. NOT for names out of an archive.
 #[inline] pub fn word(b: &[u8]) -> &OsStr { sys::word(b) }
 /// The name of a file, or if it is long as much of its beginning as leaves room for 55 more characters: for a file beside it.

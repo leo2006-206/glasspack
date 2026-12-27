@@ -1,5 +1,6 @@
 //! What later versions of glasspack may write, and what earlier ones wrote: archives with parts that this one does not know, and saved ones that every version must open.
 mod forge;
+mod sys;
 use forge::{forge, Parts};
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
 
@@ -75,7 +76,7 @@ fn extras(b: &[u8]) -> Vec<u8> { Parts::of(b).streams[forge::EXTRAS].clone() }
     let t = Dir::new("saved"); let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saved"); let mut n = 0; t.put("new.txt", "new\n");
     for f in fs::read_dir(&from).unwrap() { let f = f.unwrap().path(); if f.extension().is_none_or(|x| x != "glass") { continue } n += 1; let name = f.file_stem().unwrap().to_str().unwrap().to_string(); let b = fs::read(&f).unwrap(); let format = if name.starts_with("3-") { 3 } else { 4 }; assert_eq!(b[6], format);
         let want = fs::read_to_string(f.with_extension("txt")).unwrap(); let sums = |t: &Dir, a: &str| -> String { let _ = fs::remove_dir_all(t.at("out")); t.ok(&["unpack", a, "-o", "out"]); let mut v = vec![]; let mut todo = vec![t.at("out")];
-            while let Some(d) = todo.pop() { for e in fs::read_dir(d).unwrap() { let p = e.unwrap().path(); let n = p.strip_prefix(t.at("out")).unwrap().to_str().unwrap().to_string(); if p.is_symlink() { v.push(format!("{n} -> {}\n", fs::read_link(&p).unwrap().display())) } else if p.is_dir() { v.push(format!("{n}/\n")); todo.push(p) } else { let b = fs::read(&p).unwrap(); v.push(format!("{n} {} {:08x}\n", b.len(), crc32fast::hash(&b))) } } } v.sort(); v.concat() };
+            while let Some(d) = todo.pop() { for e in fs::read_dir(d).unwrap() { let p = e.unwrap().path(); let n = sys::name(p.strip_prefix(t.at("out")).unwrap()); if p.is_symlink() { v.push(format!("{n} -> {}\n", sys::name(&fs::read_link(&p).unwrap()))) } else if p.is_dir() { v.push(format!("{n}/\n")); todo.push(p) } else { let b = fs::read(&p).unwrap(); v.push(format!("{n} {} {:08x}\n", b.len(), crc32fast::hash(&b))) } } } v.sort(); v.concat() };
         t.put("x.glass", &b); if name.contains("damaged") { let (c, o, e) = t.run(&["verify", "x.glass"]); assert!(c == 2 && e.contains("second copy was used"), "{o} {e}"); assert_eq!(sums(&t, "x.glass"), want); continue }
         t.ok(&["verify", "x.glass"]); assert_eq!(sums(&t, "x.glass"), want, "{name}"); if want.contains(".csv") { t.ok(&["query", "x.glass", "*.csv", "--count"]); t.ok(&["schema", "x.glass"]); }
         // it stays in its format until it is written anew

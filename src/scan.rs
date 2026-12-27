@@ -33,6 +33,8 @@ pub struct Scan { pub items: Vec<Item>, pub same: Vec<Item>, names: Vec<u8>, roo
 type Dir = (usize, PathBuf, bool);
 /// Lists that grow have room for up to twice what they hold, and are joined at the end: this many times the memory. Callers give half of theirs.
 const JOINED: usize = 3;
+/// A path in a folder that is packed, for a message: written as in the archive.
+fn said(p: &Path) -> String { String::from_utf8_lossy(&os::name_of(p)).into_owned() }
 impl Scan {
     pub fn path(&self, i: &Item) -> &[u8] { &self.names[i.at..i.at + i.len as usize] }
     /// Where the item is on disk.
@@ -63,13 +65,13 @@ impl Scan {
     fn one(&mut self, n: usize, root: &Root, rel: &Path, m: &fs::Metadata, ignore: &[Own]) -> bool {
         if let Some(o) = ignore.iter().find(|o| os::is(m, || root.base.join(rel), o.id)) {
             if o.name.is_none() || rel.file_name() == o.name.as_deref() { return false }
-            if o.other { self.skip(format!("{}: the archive itself, by another name (a hard link)", rel.display())); return false }
+            if o.other { self.skip(format!("{}: the archive itself, by another name (a hard link)", said(&rel))); return false }
         }
         let t = m.file_type();
         let kind = if t.is_dir() { Kind::Dir } else if t.is_symlink() { Kind::Link } else if t.is_file() { Kind::File(Class::Text) }
-            else { self.skip(format!("{}: not a regular file, folder or link", rel.display())); return false };
+            else { self.skip(format!("{}: not a regular file, folder or link", said(&rel))); return false };
         let size = if t.is_file() { m.len() } else { 0 }; if t.is_symlink() { self.targets += m.len() as usize }
-        let name = os::name_of(rel); if let Err(why) = os::path_of(&name) { self.skip(format!("{}: {why}", rel.display())); self.miss([&root.prefix[..], &name].concat()); return false }
+        let name = os::name_of(rel); if let Err(why) = os::path_of(&name) { self.skip(format!("{}: {why}", said(&rel))); self.miss([&root.prefix[..], &name].concat()); return false }
         let at = self.names.len(); self.names.extend_from_slice(&root.prefix); self.names.extend_from_slice(&name); let (mtime, nanos) = os::mtime(m);
         self.items.push(Item { at, len: (self.names.len() - at) as u32, root: n as u32, kind, meta: Meta { mode: os::mode(m) & 0o7777, mtime, nanos }, size });
         self.bytes += size; self.files += t.is_file() as usize; t.is_dir()
@@ -80,15 +82,15 @@ impl Scan {
         let list = match fs::read_dir(root.base.join(dir)) {
             Ok(l) => l,
             Err(e) if dir == root.start => return Err(io_at(&root.base.join(dir))(e)),
-            Err(e) => { self.skip(format!("{}: {e}", dir.display())); self.miss(name(dir)); return Ok(inner) }
+            Err(e) => { self.skip(format!("{}: {e}", said(dir))); self.miss(name(dir)); return Ok(inner) }
         };
         for e in list {
             let e = e.map_err(io_at(dir))?; let rel = dir.join(e.file_name());
             if let Some(l) = leave { let d = e.file_type().is_ok_and(|t| t.is_dir()); let p = name(&rel); if l.out(&p, d) { if self.leave_out(&e, d, ignore) { inner.push((n, rel, true)) } continue } l.stays(&p, d) }
-            let m = match os::metadata(&e) { Ok(m) => m, Err(x) => { self.skip(format!("{}: {x}", rel.display())); if x.kind() != std::io::ErrorKind::NotFound { self.miss(name(&rel)) } continue } };
+            let m = match os::metadata(&e) { Ok(m) => m, Err(x) => { self.skip(format!("{}: {x}", said(&rel))); if x.kind() != std::io::ErrorKind::NotFound { self.miss(name(&rel)) } continue } };
             if m.is_dir() { match crate::partial::left(&root.base.join(&rel), &m) {
-                Some(true) => { self.skip(format!("{}: left by a glass unpack that was interrupted, or in use by one now; if none is running, delete it", rel.display())); continue }
-                Some(false) => { let s = format!("{}: taken for a folder of yours, though its name is like that of what an interrupted unpack of an older glasspack leaves; if it is that, delete it", rel.display()); self.said += s.len() + 48; self.notes.push(s) }
+                Some(true) => { self.skip(format!("{}: left by a glass unpack that was interrupted, or in use by one now; if none is running, delete it", said(&rel))); continue }
+                Some(false) => { let s = format!("{}: taken for a folder of yours, though its name is like that of what an interrupted unpack of an older glasspack leaves; if it is that, delete it", said(&rel)); self.said += s.len() + 48; self.notes.push(s) }
                 None => {}
             } }
             if self.one(n, root, &rel, &m, ignore) { inner.push((n, rel, false)) }
