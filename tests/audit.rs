@@ -1,7 +1,10 @@
 //! One test for each finding of the first review. Every run of the program has a time limit, so that a hang fails instead of waiting for ever.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one from before the fixes each of them fails.
-use std::{ffi::{OsStr, OsString}, fs, io::{Read, Write}, os::unix::{ffi::OsStringExt, fs::{symlink, PermissionsExt}}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
+#![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
+use std::{ffi::{OsStr, OsString}, fs, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
 mod speed;
+mod sys;
+use sys::{symlink, Meta};
 
 struct Dir(PathBuf);
 impl Dir {
@@ -13,7 +16,7 @@ impl Dir {
     fn run(&self, args: &[&OsStr]) -> Output { within(20, self.cmd(args)) }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 /// Runs a command; kills it and fails after `secs` seconds.
 fn within(secs: u64, mut c: Command) -> Output {
     let mut p = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let secs = secs * speed::slack() as u64; let end = Instant::now() + Duration::from_secs(secs);
@@ -60,8 +63,8 @@ fn shim(t: &Dir) -> PathBuf { let (c, so) = (t.at("shim.c"), t.at("shim.so")); f
 /// The end of an archive is not complete, and its newest list cannot be read for another reason: `add` must not take an older list and cut the rest off.
 #[test] fn c1_add_keeps_what_it_cannot_read() {
     let t = Dir::new("c1"); put(&t.at("first/one.txt"), "first\n"); ok(glass!(t, "pack", "first", "-o", "x.glass")); let x = t.at("x.glass");
-    let mut r = noise(4000 * 9000).into_iter().map(|b| b'a' + b % 26); fs::create_dir(t.at("big")).unwrap(); // a list of 36 MB
-    for i in 0..9000 { symlink(OsString::from_vec(r.by_ref().take(4000).collect()), t.at(&format!("big/{i}"))).unwrap() }
+    let (n, len) = if cfg!(target_os = "linux") { (9000, 4000) } else { (36_000, 1000) }; let mut r = noise(n * len).into_iter().map(|b| b'a' + b % 26); fs::create_dir(t.at("big")).unwrap(); // a list of 36 MB; links on other systems cannot be as long
+    for i in 0..n { symlink(OsString::from(String::from_utf8(r.by_ref().take(len).collect()).unwrap()), t.at(&format!("big/{i}"))).unwrap() }
     put(&t.at("big/only.txt"), "the only copy\n"); put(&t.at("new.txt"), "new\n"); ok(glass!(t, "add", "x.glass", "big/."));
     let good = fs::read(&x).unwrap(); let kept = |what: &str| { let now = fs::read(&x).unwrap(); assert!(now.starts_with(&good), "{what}: {} -> {} bytes", good.len(), now.len()) };
     append(&x, &noise(5000)); err(glass!(t, "add", "x.glass", "new.txt", "--drop-unfinished", "--memory", "230M"), "memory"); kept("small limit");
@@ -79,7 +82,8 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
 }
 
 /// A new version that cannot be read whole must not push out the good one.
-#[test] fn c2_add_force_keeps_the_old_version() {
+/// Only Linux: LD_PRELOAD makes reading go wrong
+#[cfg(target_os = "linux")] #[test] fn c2_add_force_keeps_the_old_version() {
     let t = Dir::new("c2"); let so = shim(&t); let old = log(90_000); put(&t.at("src/a.log"), &old); ok(glass!(t, "pack", "src")); let all = fs::read(t.at("src.glass")).unwrap();
     let new = old.clone() + "one more\n"; put(&t.at("src/a.log"), &new); let add = |env: &[(&str, &str)]| { let mut c = t.cmd(&["add", "src.glass", "src/.", "--force", "-j", "16"].map(OsStr::new)); c.env("LD_PRELOAD", &so).env("GLASS_SIZE", new.len().to_string()).envs(env.iter().copied()); within(20, c) };
     for from in ["0", "5000", "1048576", "3000000"] { let e = err(add(&[("GLASS_EIO", from)]), "unreadable"); assert!(e.contains("a.log"), "{e}"); assert!(fs::read(t.at("src.glass")).unwrap() == all, "reading fails from {from}: the archive was changed") }
@@ -89,7 +93,8 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     assert_eq!(o.status.code(), Some(1)); assert!(text(&o.stderr).contains("error 5"), "{}", text(&o.stderr)); assert_eq!(ok(glass!(t, "cat", "2.glass", "a.log")), new[..2_000_000]);
 }
 /// A log that only grows while it is read is no reason to refuse.
-#[test] fn c2_a_growing_log_is_taken() {
+/// Only Linux: LD_PRELOAD makes reading go wrong
+#[cfg(target_os = "linux")] #[test] fn c2_a_growing_log_is_taken() {
     let t = Dir::new("c2-grows"); put(&t.at("src/a.log"), log(1000)); ok(glass!(t, "pack", "src")); put(&t.at("src/a.log"), log(200_000));
     let stop = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -105,7 +110,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     ok(glass!(t, "pack", "d", "-o", "d/d.glass")); for i in 0..20 { fs::remove_file(t.at(&format!("d/{i}.log"))).unwrap() } put(&t.at("d/newer.log"), "newer\n"); fs::rename(t.at("d"), t.at("d.glass-deleting")).unwrap();
     let e = err(glass!(t, "pack", "d", "-o", "d/d.glass"), "io"); assert!(!e.contains("can be deleted"), "{e}");
     let fix = e.split("fix: ").nth(1).unwrap(); let line = fix.lines().next().unwrap().split_once("compared first: ").unwrap_or_else(|| panic!("{e}")).1.replace("glass add", "\"$T\" add");
-    let mut c = Command::new("sh"); c.args(["-c", &line]).current_dir(&t.0).env("T", t.cmd(&[]).get_program()).env("XDG_CONFIG_HOME", t.at("home")); ok(within(20, c));
+    let mut c = sys::sh(&line); c.current_dir(&t.0).env("T", t.cmd(&[]).get_program()).env("XDG_CONFIG_HOME", t.at("home")); ok(within(20, c));
     assert_eq!(fs::read_dir(t.at("d")).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), ["d.glass"]);
     assert_eq!(ok(glass!(t, "ls", "d/d.glass")).lines().count(), 51); for i in 0..50 { assert_eq!(ok(glass!(t, "cat", "d/d.glass", format!("{i}.log"))), log(i)) } assert_eq!(ok(glass!(t, "cat", "d/d.glass", "newer.log")), "newer\n");
 }
@@ -173,7 +178,7 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
     for (f, n, shared) in [("huge.glass", 15_000, 1_000_000), ("deep.glass", 60_000, 3190)] {
         put(&t.at(f), long_names(n, shared));
         for cmd in ["verify", "grep", "unpack", "cat"] {
-            let exe = t.cmd(&[]).get_program().to_owned(); let mut c = Command::new("sh"); c.args(["-c", "ulimit -v 1500000; exec \"$@\"", "sh"]).arg(exe).arg(cmd); if cmd == "grep" { c.arg("x"); } c.args([f, "--memory", "60M", "-j", "1"]); if cmd == "cat" { c.arg("x"); }
+            let exe = t.cmd(&[]).get_program().to_owned(); let mut c = if cfg!(target_os = "linux") { let mut c = Command::new("sh"); c.args(["-c", "ulimit -v 1500000; exec \"$@\"", "sh"]).arg(exe); c } else { Command::new(exe) }; c.arg(cmd); if cmd == "grep" { c.arg("x"); } c.args([f, "--memory", "60M", "-j", "1"]); if cmd == "cat" { c.arg("x"); }
             let e = err(within(20, { c.current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")).env("GLASS_STATS", "1"); c }), "memory"); let peak: u64 = e.split("peak ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap(); assert!(peak < 60 << 10, "{cmd} {f}: {peak} kB");
         }
     }
@@ -190,7 +195,8 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
 }
 
 /// A file rewritten while it is packed: the start is read late, after the rest.
-#[test] fn h7_rewritten_while_packing() {
+/// Only Linux: LD_PRELOAD makes reading go wrong
+#[cfg(target_os = "linux")] #[test] fn h7_rewritten_while_packing() {
     let t = Dir::new("h7"); let so = shim(&t); put(&t.at("s/a.log"), log(90_000)); let size = fs::metadata(t.at("s/a.log")).unwrap().len();
     let mut c = t.cmd(&["pack", "s", "-j", "16"].map(OsStr::new)); c.env("LD_PRELOAD", so).env("GLASS_SIZE", size.to_string()).env("GLASS_REWRITE", "1"); let o = within(20, c);
     let got = ok(glass!(t, "cat", "s.glass", "a.log")); assert!(got.starts_with("new\n") && got.ends_with(" ms\n"), "the test did not make a mix"); assert_eq!(o.status.code(), Some(1), "a mix of old and new was stored without a word"); assert!(text(&o.stderr).contains("a.log changed while"), "{}", text(&o.stderr));
@@ -214,35 +220,36 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
 }
 
 /// Only the permissions changed.
-#[test] fn m3_chmod_is_a_change() {
-    let t = Dir::new("m3"); let f = t.at("s/a.sh"); let mode = |m| fs::set_permissions(&f, fs::Permissions::from_mode(m)).unwrap(); put(&f, log(50)); mode(0o644); ok(glass!(t, "pack", "s")); mode(0o750);
+/// Only Unix: Windows has no such permissions
+#[cfg(unix)] #[test] fn m3_chmod_is_a_change() {
+    let t = Dir::new("m3"); let f = t.at("s/a.sh"); let mode = |m| sys::chmod(&f, m).unwrap(); put(&f, log(50)); mode(0o644); ok(glass!(t, "pack", "s")); mode(0o750);
     err(glass!(t, "add", "s.glass", "s/.", "--delete-originals"), "exists"); assert!(f.exists()); let size = fs::metadata(t.at("s.glass")).unwrap().len();
     ok(glass!(t, "add", "s.glass", "s/.", "--force", "--delete-originals")); assert!(!f.exists()); assert!(fs::metadata(t.at("s.glass")).unwrap().len() < size + 400);
-    ok(glass!(t, "unpack", "s.glass", "-o", "o")); assert_eq!(fs::metadata(t.at("o/a.sh")).unwrap().permissions().mode() & 0o777, 0o750); assert_eq!(fs::read_to_string(t.at("o/a.sh")).unwrap(), log(50));
+    ok(glass!(t, "unpack", "s.glass", "-o", "o")); assert_eq!(fs::metadata(t.at("o/a.sh")).unwrap().mode() & 0o777, 0o750); assert_eq!(fs::read_to_string(t.at("o/a.sh")).unwrap(), log(50));
 }
 
 #[test] fn m6_folders_on_the_way() {
-    let t = Dir::new("m6"); put(&t.at("s/a/b/x.log"), "x\n"); put(&t.at("s/a/b/y.txt"), "y\n"); put(&t.at("s/c/z.txt"), "z\n"); let set = |p: &str, m| fs::set_permissions(t.at(p), fs::Permissions::from_mode(m)).unwrap(); set("s/a/b", 0o555); set("s/a", 0o751);
-    for p in ["s/a/b", "s/a"] { assert!(Command::new("touch").args(["-d", "2020-02-02 02:02:02"]).arg(t.at(p)).status().unwrap().success()) } ok(glass!(t, "pack", "s")); ok(glass!(t, "unpack", "s.glass", "*.log", "-o", "o"));
-    let m = |p: &str| { let m = fs::metadata(t.at(p)).unwrap(); (m.permissions().mode() & 0o777, m.modified().unwrap()) }; for p in ["a/b", "a"] { assert_eq!(m(&format!("o/{p}")), m(&format!("s/{p}")), "{p}") } assert!(!t.at("o/c").exists());
+    let t = Dir::new("m6"); put(&t.at("s/a/b/x.log"), "x\n"); put(&t.at("s/a/b/y.txt"), "y\n"); put(&t.at("s/c/z.txt"), "z\n"); let set = |p: &str, m| sys::chmod(t.at(p), m).unwrap(); set("s/a/b", 0o555); set("s/a", 0o751);
+    for p in ["s/a/b", "s/a"] { sys::time(t.at(p), 1_580_608_922, 0) } ok(glass!(t, "pack", "s")); ok(glass!(t, "unpack", "s.glass", "*.log", "-o", "o"));
+    let m = |p: &str| { let m = fs::metadata(t.at(p)).unwrap(); (m.mode() & 0o777, m.modified().unwrap()) }; for p in ["a/b", "a"] { assert_eq!(m(&format!("o/{p}")), m(&format!("s/{p}")), "{p}") } assert!(!t.at("o/c").exists());
     // a folder the archive has no entry for: as mkdir would make it
     ok(glass!(t, "add", "s.glass", "s/c/z.txt", "--at", "p/q")); ok(glass!(t, "unpack", "s.glass", "z.txt", "-o", "o2")); assert_eq!(m("o2/p").0 & 0o700, 0o700); assert_ne!(m("o2/p").0, 0o700);
 }
 
 /// Same size and time as in the archive, other content: the advice has to work.
 #[test] fn m7_advice_for_unseen_changes() {
-    let t = Dir::new("m7"); put(&t.at("s/a.log"), log(99)); ok(glass!(t, "pack", "s")); ok(glass!(t, "unpack", "s.glass", "-o", "o")); let new = log(99).replace("took", "TOOK"); put(&t.at("s/a.log"), &new); assert!(Command::new("touch").arg("-r").arg(t.at("o/a.log")).arg(t.at("s/a.log")).status().unwrap().success());
+    let t = Dir::new("m7"); put(&t.at("s/a.log"), log(99)); ok(glass!(t, "pack", "s")); ok(glass!(t, "unpack", "s.glass", "-o", "o")); let new = log(99).replace("took", "TOOK"); put(&t.at("s/a.log"), &new); sys::time_of(t.at("o/a.log"), t.at("s/a.log"));
     let e = err(glass!(t, "add", "s.glass", "s/.", "--delete-originals"), "changed"); assert!(t.at("s/a.log").exists()); assert!(e.contains("touch s/./a.log") || e.contains("touch s/a.log"), "{e}");
-    assert!(Command::new("touch").arg(t.at("s/a.log")).status().unwrap().success()); ok(glass!(t, "add", "s.glass", "s/.", "--force", "--delete-originals")); assert!(!t.at("s/a.log").exists()); assert_eq!(ok(glass!(t, "cat", "s.glass", "a.log")), new);
+    sys::time_now(t.at("s/a.log")); ok(glass!(t, "add", "s.glass", "s/.", "--force", "--delete-originals")); assert!(!t.at("s/a.log").exists()); assert_eq!(ok(glass!(t, "cat", "s.glass", "a.log")), new);
 }
 
 /// `pack --force` must not replace an archive that has a file by one that lacks it.
 #[test] fn m8_pack_force_keeps_the_better_archive() {
-    let t = Dir::new("m8"); put(&t.at("s/a.log"), log(9)); put(&t.at("s/d/b.log"), log(8)); put(&t.at("s/c.log"), log(7)); ok(glass!(t, "pack", "s")); let all = fs::read(t.at("s.glass")).unwrap(); let set = |p: &str, m| fs::set_permissions(t.at(p), fs::Permissions::from_mode(m)).unwrap();
+    let t = Dir::new("m8"); put(&t.at("s/a.log"), log(9)); put(&t.at("s/d/b.log"), log(8)); put(&t.at("s/c.log"), log(7)); ok(glass!(t, "pack", "s")); let all = fs::read(t.at("s.glass")).unwrap(); let set = |p: &str, m| sys::chmod(t.at(p), m).unwrap();
     let e = err(glass!(t, "pack", "s"), "exists"); assert!(e.contains("glass add s.glass s/."), "{e}");
-    if unsafe { libc::geteuid() } == 0 { return }
+    if !sys::rights() { return }
     for p in ["s/a.log", "s/d"] { set(p, 0); let e = err(glass!(t, "pack", "s", "--force"), "unreadable"); assert!(e.contains(&p[2..]), "{e}"); assert!(fs::read(t.at("s.glass")).unwrap() == all, "{p}: the archive was replaced"); set(p, 0o755) }
-    let so = shim(&t); let mut c = t.cmd(&["pack", "s", "--force"].map(OsStr::new)); c.env("LD_PRELOAD", so).env("GLASS_SIZE", log(9).len().to_string()).env("GLASS_EIO", "100"); err(within(20, c), "unreadable"); assert!(fs::read(t.at("s.glass")).unwrap() == all);
+    #[cfg(target_os = "linux")] { let so = shim(&t); let mut c = t.cmd(&["pack", "s", "--force"].map(OsStr::new)); c.env("LD_PRELOAD", so).env("GLASS_SIZE", log(9).len().to_string()).env("GLASS_EIO", "100"); err(within(20, c), "unreadable"); assert!(fs::read(t.at("s.glass")).unwrap() == all) }
     // a file that the old archive does not have either, and an empty file: nothing is lost by going on; what is no archive stays
     put(&t.at("s/new.log"), "n\n"); set("s/new.log", 0); let o = glass!(t, "pack", "s", "--force"); assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr)); assert_eq!(ok(glass!(t, "ls", "s.glass")), "a.log\nc.log\nd/b.log\n");
     set("s/a.log", 0); put(&t.at("s.glass"), "no archive"); err(glass!(t, "pack", "s", "--force"), "exists"); assert_eq!(fs::read(t.at("s.glass")).unwrap(), b"no archive"); put(&t.at("s.glass"), ""); assert_eq!(glass!(t, "pack", "s", "--force").status.code(), Some(1)); assert_eq!(ok(glass!(t, "ls", "s.glass")), "c.log\nd/b.log\n");
@@ -278,12 +285,13 @@ fn listing_of(p: &Path) -> Vec<String> { fs::read_dir(p).unwrap().map(|e| e.unwr
     ok(glass!(t, "unpack", "s.glass", "-o", "to-empty")); assert_eq!(names(), before); assert_eq!(fs::read_to_string(t.at("empty/a.log")).unwrap(), log(9)); assert!(fs::symlink_metadata(t.at("to-empty")).unwrap().is_symlink()); ok(glass!(t, "unpack", "s.glass", "-o", "new/"));
 }
 
-fn mode_of(p: &Path) -> u32 { fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777 }
-fn set_mode(p: &Path, m: u32) { fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap() }
-fn set_note(p: &Path) { let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap(); assert_eq!(unsafe { libc::setxattr(c.as_ptr(), c"user.note".as_ptr(), b"Anna".as_ptr().cast(), 4, 0) }, 0, "{}", std::io::Error::last_os_error()) }
+fn mode_of(p: &Path) -> u32 { fs::symlink_metadata(p).unwrap().mode() & 0o7777 }
+fn set_mode(p: &Path, m: u32) { sys::chmod(p, m).unwrap() }
+#[cfg(unix)] use sys::note as set_note;
 
 /// `--delete-originals` deletes only what the archive can bring back, and says what it kept.
-#[test] fn m4_replace_keeps_what_the_archive_cannot() {
+/// Only Unix: setuid and attributes of Unix; Windows has its own list, number 9
+#[cfg(unix)] #[test] fn m4_replace_keeps_what_the_archive_cannot() {
     let t = Dir::new("m4"); let s = t.at("s"); let fill = || { for f in ["plain.log", "note.txt", "tool.sh", "one.log", "in/x.log", "shared/y.log"] { put(&s.join(f), format!("{f}\n")) } fs::hard_link(s.join("one.log"), s.join("two.log")).unwrap(); set_note(&s.join("note.txt")); set_mode(&s.join("tool.sh"), 0o4755); set_mode(&s.join("shared"), 0o2755) };
     let check = |o: Output, what: &str| {
         let e = text(&o.stderr); assert_eq!(o.status.code(), Some(1), "{what}: {e}"); for x in ["kept note.txt: it has extended attributes", "kept tool.sh: it has special permission bits", "kept shared: it has special permission bits", "2 of the deleted files were hard links"] { assert!(e.contains(x), "{what}: {e}") }
@@ -297,11 +305,12 @@ fn set_note(p: &Path) { let c = std::ffi::CString::new(p.to_str().unwrap()).unwr
 }
 
 /// An archive gives nobody more than the folder did, and unpacking gives the folder its own permissions back.
-#[test] fn m5_private_folders_stay_private() {
+/// Only Unix: Windows has no such permissions
+#[cfg(unix)] #[test] fn m5_private_folders_stay_private() {
     use std::os::unix::process::CommandExt;
     let t = Dir::new("m5"); let run = |a: &[&str]| { let mut c = t.cmd(&a.iter().map(OsStr::new).collect::<Vec<_>>()); unsafe { c.pre_exec(|| { libc::umask(0o002); Ok(()) }); } ok(within(20, c)) };
     for (m, archive) in [(0o700, 0o600), (0o750, 0o640), (0o755, 0o644), (0o775, 0o664), (0o711, 0o600), (0o500, 0o600), (0o555, 0o644)] {
-        let _ = fs::set_permissions(t.at("s"), fs::Permissions::from_mode(0o755)); put(&t.at("s/a.log"), log(9)); put(&t.at("new.log"), "n\n"); set_mode(&t.at("s"), m);
+        let _ = sys::chmod(t.at("s"), 0o755); put(&t.at("s/a.log"), log(9)); put(&t.at("new.log"), "n\n"); set_mode(&t.at("s"), m);
         run(&["pack", "s", "--force"]); assert_eq!(mode_of(&t.at("s.glass")), archive, "archive of a folder with {m:o}");
         run(&["add", "s.glass", "new.log"]); assert_eq!(mode_of(&t.at("s.glass")), archive);
         for (i, a) in [&["unpack", "s.glass", "-o", "o"][..], &["unpack", "s.glass", "a.log", "-o", "o"]].iter().enumerate() { clean(&t.at("o")); run(a); assert_eq!(mode_of(&t.at("o")), m, "unpacked folder {i}, {m:o}") }
@@ -320,7 +329,7 @@ fn set_note(p: &Path) { let c = std::ffi::CString::new(p.to_str().unwrap()).unwr
     assert_eq!(ok(glass!(t, "query", "s.glass")).matches("id").count(), 3);
 }
 /// What a killed `unpack` leaves: a folder with the mark of glasspack in it (tests/partial.rs has real ones).
-fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs::write(p.join("glass-unpack.txt"), format!("working folder of glass unpack, inode {}\n", std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap()))).unwrap() }
+fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs::write(p.join("glass-unpack.txt"), format!("working folder of glass unpack, inode {}\n", sys::ino(p))).unwrap() }
 #[test] fn r2_what_a_killed_unpack_left_is_not_data() {
     let t = Dir::new("r2"); put(&t.at("s/logs/a.log"), log(500)); ok(glass!(t, "pack", "s"));
     put(&t.at("o/mine.txt"), "mine"); for p in ["o/.glass-partial", "o/x.glass-partial"] { left(&t.at(p), "logs/a.log", "2026-12-22T10:00") }
@@ -332,7 +341,8 @@ fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs
     // files with such a name are the user's
     put(&t.at("f/a.glass-partial"), "x"); ok(glass!(t, "pack", "f")); assert_eq!(ok(glass!(t, "ls", "f.glass")), "a.glass-partial\n");
 }
-#[test] fn r3_a_disk_mounted_below_is_seen_before_the_work() {
+/// Only Linux: only there a user can mount something for one program
+#[cfg(target_os = "linux")] #[test] fn r3_a_disk_mounted_below_is_seen_before_the_work() {
     let t = Dir::new("r3"); put(&t.at("s/logs/a.log"), log(500)); put(&t.at("s/b.txt"), "b"); ok(glass!(t, "pack", "s")); fs::create_dir_all(t.at("o/logs")).unwrap(); put(&t.at("o/mine"), "x");
     let bin = std::env::var("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into());
     let sh = |c: String| { let mut x = Command::new("unshare"); x.args(["-rm", "sh", "-c", &c]).current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")).env("T", &bin); within(20, x) };
@@ -351,16 +361,17 @@ fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs
     assert_eq!(ok(glass!(t, "query", "s.glass", "a.log", "--parse=- job {n} done", "-c")), "2\n"); assert_eq!(ok(glass!(t, "query", "s.glass", "b.csv", "--where=-x < 0", "--select=-x")), "-x\n-3\n"); assert_eq!(ok(glass!(t, "grep", "--", "- job 1", "s.glass")), "a.log:1:- job 1 done\n");
 }
 #[test] fn r5_a_folder_that_cannot_be_read_is_counted() {
-    if unsafe { libc::geteuid() == 0 } { return }
+    if !sys::rights() { return }
     let t = Dir::new("r5"); fs::create_dir_all(t.at("s/empty")).unwrap(); put(&t.at("s/f"), "f"); ok(glass!(t, "pack", "s")); put(&t.at("s/empty/new"), "n");
-    fs::set_permissions(t.at("s/empty"), fs::Permissions::from_mode(0)).unwrap(); let (a, b) = (glass!(t, "verify", "s.glass", "s"), glass!(t, "verify", "s.glass", "s", "--json")); fs::set_permissions(t.at("s/empty"), fs::Permissions::from_mode(0o755)).unwrap();
+    sys::chmod(t.at("s/empty"), 0).unwrap(); let (a, b) = (glass!(t, "verify", "s.glass", "s"), glass!(t, "verify", "s.glass", "s", "--json")); sys::chmod(t.at("s/empty"), 0o755).unwrap();
     assert_eq!(a.status.code(), Some(1)); assert!(text(&a.stdout).contains("cannot read: empty\n") && text(&a.stdout).contains("1 cannot be read"), "{}", text(&a.stdout)); assert!(text(&b.stdout).contains("\"unread\":1"), "{}", text(&b.stdout));
 }
-#[test] fn r6_names_do_not_steer_the_terminal() {
+/// Only Unix: on Windows no file can have such a name
+#[cfg(unix)] #[test] fn r6_names_do_not_steer_the_terminal() {
     let t = Dir::new("r6"); put(&t.at("s/a\x1b[31mred"), log(3000)); put(&t.at("s/b"), "b"); ok(glass!(t, "pack", "s")); fs::remove_file(t.at("s/a\x1b[31mred")).unwrap();
     let mut b = fs::read(t.at("s.glass")).unwrap(); let k = b.len() / 2; for x in &mut b[k..k + 8] { *x ^= 0x55 } put(&t.at("bad.glass"), b); let bin = std::env::var("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into());
     for a in ["verify s.glass s", "verify bad.glass"] {
-        let mut c = Command::new("script"); c.args(["-qc", &format!("'{bin}' {a}"), "/dev/null"]).current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")); let o = text(&within(20, c).stdout); assert!(o.contains("a?[31mred") && !o.contains('\x1b'), "{o:?}");
+        let mut c = sys::script(&format!("'{bin}' {a}")); c.current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")); let o = text(&within(20, c).stdout); assert!(o.contains("a?[31mred") && !o.contains('\x1b'), "{o:?}");
     }
     assert!(text(&glass!(t, "verify", "s.glass", "s").stdout).contains("a\x1b[31mred")); // a pipe gets the name as it is
 }

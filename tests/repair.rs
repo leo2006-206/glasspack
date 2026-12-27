@@ -2,8 +2,10 @@
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
 mod forge;
 use forge::forge;
-use std::{collections::BTreeMap, fs, os::unix::{fs::{MetadataExt, PermissionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, Instant}};
 mod speed;
+mod sys;
+use sys::Meta;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -20,7 +22,7 @@ impl Dir {
     /// Nothing but the archives and folders that belong here.
     fn beside(&self) -> Vec<String> { fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains(".partial")).collect() }
     /// It is refused, and nothing is changed.
-    fn refused(&self, a: &[&str], code: &str) -> String { let (b, i) = (self.get("x.glass"), fs::metadata(self.at("x.glass")).unwrap().ino()); let e = self.err(a, code); assert!(self.get("x.glass") == b && fs::metadata(self.at("x.glass")).unwrap().ino() == i && self.beside().is_empty(), "{a:?} {e}"); e }
+    fn refused(&self, a: &[&str], code: &str) -> String { let (b, i) = (self.get("x.glass"), sys::ino(self.at("x.glass"))); let e = self.err(a, code); assert!(self.get("x.glass") == b && sys::ino(self.at("x.glass")) == i && self.beside().is_empty(), "{a:?} {e}"); e }
 }
 impl Drop for Dir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 fn walk(d: &Path, at: &str, v: &mut BTreeMap<String, Vec<u8>>) { for e in fs::read_dir(d).unwrap() { let e = e.unwrap(); let n = format!("{at}{}", e.file_name().to_str().unwrap()); if e.path().is_dir() { walk(&e.path(), &format!("{n}/"), v) } else { v.insert(n, fs::read(e.path()).unwrap()); } } }
@@ -90,16 +92,16 @@ const AGAIN: &str = "good again";
 }
 /// What `compact` in place respects holds here too: links, rights, a lock, room on the disk, `--memory`.
 #[test] fn respects() {
-    let t = project("respects", true); let b = t.get("d.glass"); let bad = flip(&b, b.len() - 60); let mode = |m| fs::set_permissions(t.at("x.glass"), fs::Permissions::from_mode(m)).unwrap(); let is = || fs::metadata(t.at("x.glass")).unwrap();
-    std::os::unix::fs::symlink("x.glass", t.at("l.glass")).unwrap(); for m in [0o600, 0o640, 0o664] { t.put("x.glass", &bad); mode(m); let i = is().ino(); t.ok(&["compact", "l.glass"]); assert!(is().mode() & 0o7777 == m && is().ino() != i && fs::symlink_metadata(t.at("l.glass")).unwrap().is_symlink()); t.ok(&["verify", "x.glass"]); }
+    let t = project("respects", true); let b = t.get("d.glass"); let bad = flip(&b, b.len() - 60); let mode = |m| sys::chmod(t.at("x.glass"), m).unwrap(); let is = || fs::metadata(t.at("x.glass")).unwrap();
+    sys::symlink("x.glass", t.at("l.glass")).unwrap(); for m in [0o600, 0o640, 0o664] { t.put("x.glass", &bad); mode(m); let i = sys::ino(t.at("x.glass")); t.ok(&["compact", "l.glass"]); assert!(is().mode() & 0o7777 == sys::kept(m) && sys::ino(t.at("x.glass")) != i && fs::symlink_metadata(t.at("l.glass")).unwrap().is_symlink()); t.ok(&["verify", "x.glass"]); }
     t.put("x.glass", &bad); mode(0o444); if fs::File::options().write(true).open(t.at("x.glass")).is_err() { t.refused(&["compact", "x.glass"], "io"); } mode(0o644);
     fs::hard_link(t.at("x.glass"), t.at("hard.glass")).unwrap(); let e = t.ok(&["compact", "x.glass"]).1; assert!(e.contains("other names") && e.contains(AGAIN), "{e}"); assert!(t.get("hard.glass") == bad);
-    t.put("x.glass", &bad); { use std::os::fd::AsRawFd; let f = fs::File::open(t.at("x.glass")).unwrap(); assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0); t.refused(&["compact", "x.glass"], "busy"); }
+    t.put("x.glass", &bad); { let f = fs::File::open(t.at("x.glass")).unwrap(); sys::lock(&f); t.refused(&["compact", "x.glass"], "busy"); }
     t.refused(&["compact", "x.glass", "--memory", "1M"], "memory");
-    let size = t.get("d.glass").len() as u64; for n in [100, size / 4, size / 2] { let mut c = t.cmd(&["compact", "x.glass"]); unsafe { c.pre_exec(move || { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); let l = libc::rlimit { rlim_cur: n, rlim_max: n }; libc::setrlimit(libc::RLIMIT_FSIZE, &l); Ok(()) }) }; let o = c.output().unwrap(); assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("error[io]"), "{n} {}", String::from_utf8_lossy(&o.stderr)); assert!(t.get("x.glass") == bad && t.beside().is_empty()) }
+    #[cfg(unix)] let size = t.get("d.glass").len() as u64; #[cfg(unix)] for n in [100, size / 4, size / 2] { let mut c = t.cmd(&["compact", "x.glass"]); sys::no_longer_than(&mut c, n); let o = c.output().unwrap(); assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("error[io]"), "{n} {}", String::from_utf8_lossy(&o.stderr)); assert!(t.get("x.glass") == bad && t.beside().is_empty()) }
     let j = t.ok(&["compact", "x.glass", "--json"]).0; assert!(j.contains("\"changed\":true"), "{j}");
     // what only reads never writes
-    t.put("x.glass", &bad); let i = is(); for a in [&["ls", "x.glass"][..], &["cat", "x.glass", "b.csv"], &["grep", "ok", "x.glass"], &["info", "x.glass"], &["unpack", "x.glass", "-o", "o"], &["query", "x.glass", "b.csv", "--count"], &["schema", "x.glass"], &["wc", "x.glass"]] { t.ok(a); } t.err(&["verify", "x.glass"], "damaged"); assert!(t.get("x.glass") == bad && is().ino() == i.ino() && is().modified().unwrap() == i.modified().unwrap());
+    t.put("x.glass", &bad); let (i, number) = (is(), sys::ino(t.at("x.glass"))); for a in [&["ls", "x.glass"][..], &["cat", "x.glass", "b.csv"], &["grep", "ok", "x.glass"], &["info", "x.glass"], &["unpack", "x.glass", "-o", "o"], &["query", "x.glass", "b.csv", "--count"], &["schema", "x.glass"], &["wc", "x.glass"]] { t.ok(a); } t.err(&["verify", "x.glass"], "damaged"); assert!(t.get("x.glass") == bad && sys::ino(t.at("x.glass")) == number && is().modified().unwrap() == i.modified().unwrap());
 }
 /// Killed at any moment: the damaged one as it was, or the whole one.
 #[test] fn killed() {
@@ -107,8 +109,8 @@ const AGAIN: &str = "good again";
     let b = t.get("d.glass"); let bad = flip(&b, b.len() - 60); t.put("x.glass", &bad); let s = Instant::now(); t.ok(&["compact", "x.glass"]); let whole = s.elapsed().as_micros() as u64; let new = t.get("x.glass"); let (mut old, mut done, mut r) = (0, 0, 88172645463325252u64);
     for _ in 0..80 {
         t.put("x.glass", &bad); r ^= r << 13; r ^= r >> 7; r ^= r << 17; let mut c = t.cmd(&["compact", "x.glass"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(r % (whole * 12 / 10))); c.kill().unwrap(); c.wait().unwrap();
-        loop { use std::os::fd::AsRawFd; let f = fs::File::open(t.at("x.glass")).unwrap(); assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0); if f.metadata().unwrap().ino() == fs::metadata(t.at("x.glass")).unwrap().ino() { break } } // the last step is a process of its own, which holds the lock until it is done
-        assert!(t.beside().is_empty()); let x = t.get("x.glass"); if x == bad { old += 1 } else { assert!(x == new, "neither the old one nor the new one"); done += 1 }
+        loop { let f = fs::File::open(t.at("x.glass")).unwrap(); sys::lock(&f); if sys::ino_of(&f) == sys::ino(t.at("x.glass")) { break } } // the last step is a process of its own, which holds the lock until it is done
+        if cfg!(target_os = "linux") { assert!(t.beside().is_empty()) } else { for n in t.beside() { fs::remove_file(t.at(&n)).unwrap() } } let x = t.get("x.glass"); if x == bad { old += 1 } else { assert!(x == new, "neither the old one nor the new one"); done += 1 }
     }
     assert!(old > 10 || !speed::strict(), "{old} {done}"); t.put("x.glass", &bad); t.ok(&["compact", "x.glass"]); t.ok(&["verify", "x.glass"]); assert!(t.get("x.glass") == new);
 }

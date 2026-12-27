@@ -1,6 +1,7 @@
 //! Five things that a user missed: damaged archives give back what is good, a crash of `query`, files that are not text are packed, progress, and statistics.
-use std::{collections::{BTreeMap, BTreeSet}, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 
+mod sys;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("must-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
@@ -13,7 +14,7 @@ impl Dir {
     fn err(&self, a: &[&str], code: &str) -> String { let (o, e) = self.ends(a, 2); assert!(e.contains(&format!("error[{code}]")) && o.is_empty(), "{a:?} {o} {e}"); e }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 /// Small numbers that look random.
 struct Dice(u64);
@@ -34,7 +35,7 @@ fn project(t: &Dir) {
     let mut d = Dice(40);
     for i in 0..60 { let s: String = (0..2500).map(|k| format!("{k} {:x} took {} ms\n", d.roll(1 << 60), d.roll(900))).collect(); t.put(&format!("d/s{}/f{i:02}.log", i % 7), s) }
     let big: String = (0..300_000).map(|k| format!("{k},{},{:x}\n", d.roll(1 << 40), d.roll(1 << 50))).collect(); t.put("d/big.csv", big);
-    t.put("d/empty", ""); t.put("d/sub/empty.csv", ""); fs::create_dir(t.at("d/nothing")).unwrap(); std::os::unix::fs::symlink("big.csv", t.at("d/link")).unwrap(); t.ok(&["pack", "d"]);
+    t.put("d/empty", ""); t.put("d/sub/empty.csv", ""); fs::create_dir(t.at("d/nothing")).unwrap(); sys::symlink("big.csv", t.at("d/link")).unwrap(); t.ok(&["pack", "d"]);
 }
 /// Copies the archive with some bytes changed at this part of its length.
 fn hurt(t: &Dir, to: &str, places: &[f64]) { let mut b = fs::read(t.at("d.glass")).unwrap(); for p in places { let k = (b.len() as f64 * p) as usize; for x in &mut b[k..k + 8] { *x ^= 0x55 } } t.put(to, b) }
@@ -97,11 +98,13 @@ fn lost(t: &Dir, a: &str) -> BTreeSet<String> { let o = t.ends(&["verify", a], 2
 /// A name that is taken, or a disk that cannot be written: nothing is left behind, also when files are damaged.
 #[test] fn a_folder_that_cannot_be_written_undoes_all() {
     let t = Dir::new("undo"); project(&t); hurt(&t, "bad.glass", &[0.5]); t.put("in/s1", "in the way"); let was = tree(&t.at("in")); t.err(&["unpack", "bad.glass", "-o", "in"], "exists"); assert!(tree(&t.at("in")) == was);
-    fs::create_dir(t.at("ro")).unwrap(); fs::set_permissions(t.at("ro"), fs::Permissions::from_mode(0o555)).unwrap(); if fs::write(t.at("ro/x"), "").is_err() { t.err(&["unpack", "bad.glass", "-o", "ro/x"], "io"); }
-    // a full disk is no damage: nothing stays
+    fs::create_dir(t.at("ro")).unwrap(); sys::chmod(t.at("ro"), 0o555).unwrap(); if fs::write(t.at("ro/x"), "").is_err() { t.err(&["unpack", "bad.glass", "-o", "ro/x"], "io"); }
+    // a full disk is no damage: nothing stays; only Linux lets a user mount one for a program
+    #[cfg(target_os = "linux")] {
     let sh = |c: &str| { let mut x = t.cmd(&[]); let bin = x.get_program().to_owned(); x = Command::new("unshare"); x.args(["-rm", "sh", "-c", c]).current_dir(&t.0).env("XDG_CONFIG_HOME", t.at("home")).env("T", bin); x.output().unwrap() };
     fs::create_dir(t.at("m")).unwrap(); if !sh("mount -t tmpfs none m").status.success() { eprintln!("no user namespaces here: a full disk was not tested"); return }
     for (size, code) in [("3m", 2), ("100m", 1)] { let o = sh(&format!("mount -t tmpfs -o size={size} none m && \"$T\" unpack bad.glass -o m/o; e=$?; ls -A m; exit $e")); let (o, e, c) = (text(&o.stdout), text(&o.stderr), o.status.code()); assert_eq!(c, Some(code), "{o} {e}"); if code == 2 { assert!(e.contains("No space") && o.is_empty(), "{o} {e}") } else { assert!(o.ends_with("\no\n") && e.contains("damaged"), "{o} {e}") } }
+    }
 }
 /// A file whose own checksum is wrong, though its blocks are right.
 #[test] fn a_wrong_checksum_of_a_file() {
@@ -164,15 +167,15 @@ fn percent(l: &str, what: &str) -> u64 { let r = l.strip_prefix(what).unwrap_or_
         s.spawn(|| { t.put("e/x", "x\n"); t.ok(&["pack", "e"]); went(&[&["add", "e.glass", "d"], &how[..]].concat(), "packed"); });
         s.spawn(|| { let mut c = t.cmd(&[&["pack", "d", "-o", "gone.glass"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap(); drop(c.stderr.take()); assert_eq!(c.wait().unwrap().code(), Some(0)); assert!(fs::read(t.at("gone.glass")).unwrap() == fs::read(t.at("off.glass")).unwrap_or_default() || !t.at("off.glass").exists()) });
         // Ctrl-C in the middle leaves nothing
-        s.spawn(|| { let mut c = t.cmd(&[&["pack", "d", "-o", "int.glass"], &how[..]].concat()).stderr(Stdio::null()).stdout(Stdio::null()).spawn().unwrap(); std::thread::sleep(std::time::Duration::from_millis(3600)); unsafe { libc::kill(c.id() as i32, libc::SIGINT) }; assert!(!c.wait().unwrap().success()); assert!(!t.at("int.glass").exists()) });
+        #[cfg(unix)] s.spawn(|| { let mut c = t.cmd(&[&["pack", "d", "-o", "int.glass"], &how[..]].concat()).stderr(Stdio::null()).stdout(Stdio::null()).spawn().unwrap(); std::thread::sleep(std::time::Duration::from_millis(3600)); sys::interrupt(&c); assert!(!c.wait().unwrap().success()); assert!(!t.at("int.glass").exists()) });
     });
     assert!(t.ends(&["--json", "pack", "d", "-o", "x.glass", "--progress", "bar"], 2).1.contains("ask for different things")); t.ends(&["pack", "d", "-o", "x.glass", "--progress", "loud"], 2); assert!(!t.at("x.glass").exists());
     let s = std::time::Instant::now(); let (_, e) = t.ends(&["pack", "d", "-o", "quick.glass"], 0); assert!(e.is_empty() || s.elapsed().as_secs_f64() > 2.5, "{e}"); // under three seconds: nothing
 }
-#[test] fn progress_as_a_bar() {
-    use std::{io::Read, os::fd::FromRawFd}; let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); std::os::unix::fs::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note
-    let (mut a, mut b) = (0, 0); let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 }; assert_eq!(unsafe { libc::openpty(&mut a, &mut b, std::ptr::null_mut(), std::ptr::null(), &size) }, 0);
-    let (mut master, slave) = unsafe { (fs::File::from_raw_fd(a), Stdio::from_raw_fd(b)) }; let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).env("TERM", "xterm").stderr(slave).stdout(Stdio::null()).spawn().unwrap();
+/// Only Unix: a terminal of Unix, and things in a folder that are no files
+#[cfg(unix)] #[test] fn progress_as_a_bar() {
+    use std::io::Read; let t = Dir::new("bar"); let how = slowly(&t); t.put("d/link-to", ""); sys::symlink("/dev/null", t.at("d/null")).unwrap(); let _ = std::os::unix::net::UnixListener::bind(t.at("d/sock")).unwrap(); // gives a note
+    let (slave, mut master) = sys::terminal(80); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).env("TERM", "xterm").stderr(slave).stdout(Stdio::null()).spawn().unwrap();
     let mut s = vec![]; let _ = master.read_to_end(&mut s); assert_eq!(c.wait().unwrap().code(), Some(1)); let s = text(&s); // ends with an error when the other side is closed
     let (bars, rest) = s.rsplit_once("\r\x1b[K").unwrap(); let v: Vec<&str> = bars.split('\r').filter(|x| !x.is_empty()).collect(); assert!(v.len() > 3, "{s:?}"); for x in &v { let x = x.strip_suffix("\x1b[K").unwrap(); assert!(x.starts_with('[') && x.len() < 80 && x.contains("] packed "), "{x:?}") }
     assert!(rest.starts_with("skipped sock") && !rest.contains('['), "{rest:?}"); // the notes come after it is gone

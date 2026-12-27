@@ -1,6 +1,8 @@
 //! Seven changes of 2026-12-26. `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
-use std::{ffi::OsStr, fs, io::Write, os::unix::fs::{symlink, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{ffi::OsStr, fs, io::Write, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 
+mod sys;
+use sys::symlink;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("choices-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
@@ -17,7 +19,7 @@ impl Dir {
     fn err(&self, a: &[&str], code: &str) -> String { let o = self.run(a); let e = text(&o.stderr); assert_eq!(o.status.code(), Some(2), "{a:?} {} {e}", text(&o.stdout)); assert!(e.contains(&format!("error[{code}]")), "{e}"); e }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 /// Names of all that is in a folder, sorted.
 fn tree(d: &Path) -> Vec<String> {
@@ -88,12 +90,12 @@ fn site(t: &Dir) { let _ = fs::remove_dir_all(t.at("d")); for f in ["a.log", "x.
     let (o, e) = t.both(&["pack", "d", "-o", "j.glass", "--exclude", "tmp", "--json"]); assert!(o.contains("\"excluded\":2,\"excluded_folders\":2}"), "{o}"); assert!(e.contains("**/tmp"), "{e}"); assert!(t.ok(&["pack", "d", "-o", "deep.glass", "--exclude", "deep"]).contains("left out: 1 file, 1 folder")); let (o, e) = t.both(&["pack", "d", "-o", "k.glass", "--exclude=*.nope"]); assert!(o.contains("left out: 0 files") && e.contains("'*.nope' fits nothing"), "{o} {e}"); let o = t.ok(&["pack", "d", "-o", "l.glass"]); assert!(!o.contains("left out"));
     for (x, code) in [("", "name"), ("/", "name"), ("./", "name"), ("a[", "glob")] { t.err(&["pack", "d", "-o", "no.glass", "--exclude", x], code); t.err(&["add", "l.glass", "d/.", "--exclude", x], code); } assert!(!t.at("no.glass").exists());
     // what is left out is not opened, and nothing about it is said; but it is not taken for lost
-    if unsafe { libc::geteuid() } != 0 { fs::set_permissions(t.at("d/tmp"), fs::Permissions::from_mode(0)).unwrap(); fs::set_permissions(t.at("d/x.tmp"), fs::Permissions::from_mode(0)).unwrap(); assert_eq!(t.run(&["pack", "d", "-o", "m.glass"]).status.code(), Some(1)); let (o, e) = t.both(&["pack", "d", "-o", "n.glass", "--exclude", "/tmp", "--exclude", "x.tmp"]); assert_eq!(e, ""); assert!(o.contains("left out: 1 file, 1 folder (1 not looked into)"), "{o}"); for (f, m) in [("d/tmp", 0o755), ("d/x.tmp", 0o644)] { fs::set_permissions(t.at(f), fs::Permissions::from_mode(m)).unwrap() } }
+    if sys::rights() { sys::chmod(t.at("d/tmp"), 0).unwrap(); sys::chmod(t.at("d/x.tmp"), 0).unwrap(); assert_eq!(t.run(&["pack", "d", "-o", "m.glass"]).status.code(), Some(1)); let (o, e) = t.both(&["pack", "d", "-o", "n.glass", "--exclude", "/tmp", "--exclude", "x.tmp"]); assert_eq!(e, ""); assert!(o.contains("left out: 1 file, 1 folder (1 not looked into)"), "{o}"); for (f, m) in [("d/tmp", 0o755), ("d/x.tmp", 0o644)] { sys::chmod(t.at(f), m).unwrap() } }
     let (_, e) = t.both(&["pack", "d", "-o", "l.glass", "--force", "--exclude", "a.log"]); assert_eq!(e, "--exclude a.log is the one at the top, and others of that name went in; for every one: --exclude '**/a.log'\n"); fs::remove_file(t.at("d/web/a.log")).unwrap(); let (_, e) = t.both(&["pack", "d", "-o", "l.glass", "--force", "--exclude", "**/a.log"]); assert!(e.contains("web/a.log was only in the archive that was replaced"), "{e}");
     // the archive in the folder is none of the files, and the standard input is never read for nothing
     let (o, _) = t.both(&["pack", "d", "-o", "d/in.glass", "--force", "--exclude", "e"]); assert!(o.contains("left out: 1 file, 1 folder")); let (o, _) = t.both(&["add", "d/in.glass", "d/.", "--exclude", "*.glass"]); assert!(o.contains("left out: 0 files"), "{o}");
     let mut c = t.cmd(&["pack", "-", "--name", "s/x.log", "-o", "s.glass", "--exclude", "*.log"]).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let _ = c.stdin.take().unwrap().write_all(b"x"); let o = c.wait_with_output().unwrap(); assert!(o.status.code() == Some(2) && text(&o.stderr).contains("nothing was read")); assert!(!t.at("s.glass").exists());
-    assert!(t.err(&["pack", "d", "-o", "l.glass", "--exclude", "it's"], "exists").contains("glass add l.glass d/. --exclude='it'\\''s'"));
+    let e = t.err(&["pack", "d", "-o", "l.glass", "--exclude", "it's"], "exists"); assert!(e.contains(if cfg!(windows) { "glass add l.glass d/. --exclude=" } else { "glass add l.glass d/. --exclude='it'\\''s'" }), "{e}"); // each shell has its own way to write that
 }
 #[test] fn exclude_and_add() {
     let t = Dir::new("exclude-add"); site(&t); t.ok(&["pack", "d", "--exclude", "*.tmp"]); t.put("d/new.log", "n"); let before = t.ok(&["ls", "d.glass"]);

@@ -90,9 +90,9 @@ fn coders(p: &[u8]) -> Vec<u8> { cut(p).1.iter().filter(|s| s.0 != s.1.len()).ma
 }
 /// `o`, which ends with the last of these blocks, with an index behind them.
 fn finished(o: Vec<u8>, w: glasspack::format::IndexWriter, format: u8, blocks: &[glasspack::format::Block], b: &glasspack::backend::Backend) -> Vec<u8> {
-    use std::{io::Read, os::unix::fs::FileExt, sync::atomic::{AtomicU32, Ordering::Relaxed}}; static N: AtomicU32 = AtomicU32::new(0); let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("finished-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    std::fs::write(&p, &o).unwrap(); let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&p).unwrap(); let _ = std::fs::remove_file(&p); f.write_all_at(&[format], 6).unwrap();
-    let (at, foot) = w.close(&f, glasspack::format::Close { format, blocks, backends: &[glasspack::format::Named::of(b)], by: b, at: o.len() as u64, old: None }).unwrap(); f.write_all_at(&foot, at).unwrap(); let mut v = vec![]; f.read_to_end(&mut v).unwrap(); v
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed}; use glasspack::os::At; static N: AtomicU32 = AtomicU32::new(0); let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("finished-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+    std::fs::write(&p, &o).unwrap(); let f = std::fs::OpenOptions::new().read(true).write(true).open(&p).unwrap(); f.write_all_at(&[format], 6).unwrap();
+    let (at, foot) = w.close(&f, glasspack::format::Close { format, blocks, backends: &[glasspack::format::Named::of(b)], by: b, at: o.len() as u64, old: None }).unwrap(); f.write_all_at(&foot, at).unwrap(); drop(f); let v = std::fs::read(&p).unwrap(); std::fs::remove_file(&p).unwrap(); v
 }
 /// An archive with one file in one block, and a right checksum for whatever is in it.
 fn made(block: &[u8], raw: &[u8], class: Class) -> Vec<u8> {

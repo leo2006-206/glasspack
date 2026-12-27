@@ -1,7 +1,9 @@
 //! What the UX review of 2026-12-22 found (docs/UX.md): small slips must give an error or a note, never a plausible wrong number.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one from before the fixes each of them fails.
-use std::{ffi::OsStr, fs, io::Read, os::unix::fs::{symlink, MetadataExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
+use std::{ffi::OsStr, fs, io::Read, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
 mod speed;
+mod sys;
+use sys::{symlink, Meta};
 
 struct Dir(PathBuf);
 impl Dir {
@@ -13,7 +15,7 @@ impl Dir {
     fn run(&self, args: &[&OsStr]) -> Output { within(20, self.cmd(args)) }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 /// Runs a command; kills it and fails after `secs` seconds.
 fn within(secs: u64, mut c: Command) -> Output {
     let mut p = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let secs = secs * speed::slack() as u64; let end = Instant::now() + Duration::from_secs(secs);
@@ -123,8 +125,8 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
 
 // Three open points of a review.
 
-fn mode(p: &Path, m: u32) { fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap() }
-fn root() -> bool { unsafe { libc::geteuid() == 0 } }
+fn mode(p: &Path, m: u32) { sys::chmod(p, m).unwrap() }
+fn root() -> bool { !sys::rights() } // or a system on which permissions stop nobody
 /// Everything in a folder: names, kinds, permissions, times and contents.
 fn state(p: &Path) -> Vec<(String, u32, i64, i64, Vec<u8>)> {
     let (mut v, mut todo) = (vec![], vec![p.to_path_buf()]);
@@ -169,12 +171,12 @@ fn state(p: &Path) -> Vec<(String, u32, i64, i64, Vec<u8>)> {
     bad(&["*.csv", "--sort", "id"], "columns"); bad(&["a.csv", "--sort", "id, ms"], "column"); bad(&["a.csv", "--count-by", "host", "--sort", "ms"], "column"); assert!(bad(&["a.csv", "--sort", "Ms"], "no-column").contains("did you mean ms")); bad(&["a.csv", "--count-by", "host", "-c"], "usage"); bad(&["a.csv", "--count-by", "host", "--select", "id"], "usage");
 }
 /// What a killed `unpack` leaves: a folder with the mark of glasspack in it (tests/partial.rs has real ones).
-fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs::write(p.join("glass-unpack.txt"), format!("working folder of glass unpack, inode {}\n", std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap()))).unwrap() }
+fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs::write(p.join("glass-unpack.txt"), format!("working folder of glass unpack, inode {}\n", sys::ino(p))).unwrap() }
 #[test] fn unpack_into_a_folder() {
     let t = project("into"); mode(&t.at("d/logs"), 0o750); symlink("ev.jsonl", t.at("d/link")).unwrap(); fs::create_dir_all(t.at("d/x/y")).unwrap(); put(&t.at("d/x/y/z.txt"), "z"); mode(&t.at("d/x/y"), 0o555); ok(glass!(t, "pack", "d", "--force")); let all = state(&t.at("d"));
     // a folder with other files: they stay, everything else comes back as it was
     put(&t.at("o/mine.txt"), "mine"); put(&t.at("o/data/mine.csv"), "a"); mode(&t.at("o/data"), 0o700); ok(glass!(t, "unpack", "d.glass", "-o", "o")); let now = state(&t.at("o"));
-    for x in &all { if x.0 != "data" { assert!(now.contains(x), "{}", x.0) } } assert_eq!(now.len(), all.len() + 2); assert_eq!(fs::metadata(t.at("o/data")).unwrap().mode() & 0o777, 0o700); assert_eq!(fs::read(t.at("o/mine.txt")).unwrap(), b"mine");
+    for x in &all { if x.0 != "data" { assert!(now.contains(x), "{}", x.0) } } assert_eq!(now.len(), all.len() + 2); assert!(cfg!(windows) || fs::metadata(t.at("o/data")).unwrap().mode() & 0o777 == 0o700); assert_eq!(fs::read(t.at("o/mine.txt")).unwrap(), b"mine");
     // anything in the way: nothing is changed at all
     let same = |o: Output, want: &str| { let e = err(o, "exists"); assert!(e.contains(want), "{e}"); assert!(state(&t.at("o")) == now) };
     same(glass!(t, "unpack", "d.glass", "-o", "o"), "6 files in o would be overwritten"); fs::rename(t.at("d.glass"), t.at("o.glass")).unwrap(); same(glass!(t, "unpack", "o.glass"), "-o o"); same(glass!(t, "unpack", "o.glass", "link", "-o", "o"), "1 file in o would be overwritten, so nothing was unpacked: link");

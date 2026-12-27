@@ -1,6 +1,8 @@
 //! What the bug review of 2026-12-24 found. `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
+#![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
 use std::{fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 mod speed;
+mod sys;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -16,17 +18,18 @@ impl Dir {
     fn err(&self, a: &[&str], code: &str) -> String { let o = self.run(a); let e = text(&o.stderr); assert_eq!(o.status.code(), Some(2), "{a:?} {} {e}", text(&o.stdout)); assert!(e.contains(&format!("error[{code}]")), "{e}"); e }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 
 /// With `--force` the archive took the place of a file that it was meant to hold.
 #[test] fn force_spares_the_files_to_be_packed() {
-    let t = Dir::new("force"); t.put("d/1.txt", "one\n"); t.put("d/in/2.txt", "precious\n"); std::os::unix::fs::symlink("nowhere", t.at("d/lnk")).unwrap();
+    let t = Dir::new("force"); t.put("d/1.txt", "one\n"); t.put("d/in/2.txt", "precious\n"); sys::symlink("nowhere", t.at("d/lnk")).unwrap();
     for o in ["d/in/2.txt", "d/lnk"] { for f in [&[][..], &["--force"]] { let e = t.err(&[&["pack", "d", "-o", o], f].concat(), "exists"); assert!(!e.contains("--force"), "{e}") } } assert_eq!(fs::read(t.at("d/in/2.txt")).unwrap(), b"precious\n");
     fs::remove_file(t.at("d/lnk")).unwrap(); for f in [&[][..], &["--force"]] { t.ok(&[&["pack", "d", "-o", "d/x.glass"], f].concat()); assert_eq!(t.ok(&["ls", "d/x.glass"]), "1.txt\nin/2.txt\n") }
     fs::copy(t.at("d/x.glass"), t.at("d/old.glass")).unwrap(); fs::hard_link(t.at("d/old.glass"), t.at("same")).unwrap(); t.ok(&["pack", "d", "-o", "same", "--force"]); assert!(t.ok(&["ls", "same"]).contains("old.glass"));
 }
-#[test] fn names_with_a_backslash() {
+/// Only Unix: on Windows no name can hold one, and such an archive is a case of `only_windows.rs`
+#[cfg(unix)] #[test] fn names_with_a_backslash() {
     let t = Dir::new("backslash"); t.put("d/b\\c.txt", "A\n"); t.put("d/bc.txt", "B\n"); t.put("d/end\\", "C\n"); t.put("d/x[1]\\*", "D\n"); t.ok(&["pack", "d"]);
     for n in ["b\\c.txt", "end\\", "x[1]\\*", "/b\\c.txt"] { assert_eq!(t.ok(&["ls", "d.glass", n]), format!("{}\n", n.trim_start_matches('/'))) }
     t.ok(&["unpack", "d.glass", "b\\c.txt", "-o", "o"]); assert_eq!(fs::read(t.at("o/b\\c.txt")).unwrap(), b"A\n"); assert!(!t.at("o/bc.txt").exists());
@@ -71,7 +74,8 @@ fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
     assert_eq!(t.ok(&["query", "d.glass", "bad.jsonl", "--count"]), "2\n");
 }
 /// A full disk behind stdout is an error like any other, and messages that cannot be written change nothing.
-#[test] fn output_that_cannot_be_written() {
+/// Only Linux: /dev/full; Windows has a test of its own with an output that is only open for reading
+#[cfg(target_os = "linux")] #[test] fn output_that_cannot_be_written() {
     let t = Dir::new("full"); t.put("d/a.csv", "a,b\n1,2\n"); t.ok(&["pack", "d"]); let full = || fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     for a in [&["pack", "d", "-o", "2.glass"][..], &["add", "d.glass", "d/."], &["unpack", "d.glass", "-o", "o"], &["verify", "d.glass"], &["verify", "d.glass", "d"], &["ls", "d.glass"], &["cat", "d.glass", "a.csv"], &["grep", "1", "d.glass"], &["query", "d.glass"], &["info", "d.glass"], &["help"], &["help", "--all"], &["schema", "d.glass"]] {
         let o = t.cmd(a).stdout(full()).output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a:?} {}", text(&o.stderr)); assert!(text(&o.stderr).starts_with("error[io]"));
@@ -86,15 +90,16 @@ fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 }
 /// What a message tells to type must work when pasted.
 #[test] fn advice() {
-    let t = Dir::new("advice"); t.put("my logs/f", "1\n"); std::os::unix::fs::symlink("f", t.at("my logs/lnk")).unwrap(); t.put("v/a.log", "1\n"); t.put("v/sub/a.log", "2\n"); t.ok(&["pack", "my logs"]); t.ok(&["pack", "v"]); fs::create_dir(t.at("x.glass")).unwrap();
+    let t = Dir::new("advice"); t.put("my logs/f", "1\n"); sys::symlink("f", t.at("my logs/lnk")).unwrap(); t.put("v/a.log", "1\n"); t.put("v/sub/a.log", "2\n"); t.ok(&["pack", "my logs"]); t.ok(&["pack", "v"]); fs::create_dir(t.at("x.glass")).unwrap();
     assert!(t.err(&["add", "my logs.glass", "my logs"], "which").contains("glass add 'my logs.glass' 'my logs/.' "));
     assert!(!t.err(&["cat", "my logs.glass", "lnk"], "no-file").contains("did you mean lnk")); assert!(!t.err(&["ls", "x.glass"], "not-glass").contains("did you mean")); assert!(!t.err(&["ls", "v.glass", "date=1/*.csv"], "no-match").contains("--where"));
     fs::remove_file(t.at("v/a.log")).unwrap(); let h = t.ok(&["help", "verify"]); assert!(h.contains("ARCHIVE /NAME")); t.ok(&["unpack", "v.glass", "/a.log", "-o", "v"]); assert_eq!(fs::read(t.at("v/a.log")).unwrap(), b"1\n");
     fs::rename(t.at("v"), t.at("v.glass-deleting")).unwrap(); for a in ["v", "v/"] { assert!(t.err(&["pack", a], "io").contains("mv v.glass-deleting v && glass add v.glass v/. --delete-originals")) }
 }
 /// The system may allow fewer threads than asked for.
-#[test] fn few_threads() {
-    if unsafe { libc::geteuid() } == 0 { return } // no limit holds for root
+/// Only Linux: no other system has such a limit for one program
+#[cfg(target_os = "linux")] #[test] fn few_threads() {
+    if !sys::rights() { return } // no limit holds for root
     use std::os::unix::process::CommandExt; let t = Dir::new("threads"); t.put("d/a.csv", (0..300_000).map(|i| format!("{},{i}\n", i as u64 * 7919 % 1003)).collect::<String>()); t.put("e/b.txt", "new\n");
     for a in [&["pack", "d"][..], &["add", "d.glass", "e/."], &["verify", "d.glass"], &["unpack", "d.glass", "-o", "o"], &["cat", "d.glass", "a.csv"], &["grep", "9", "d.glass", "-c"]] {
         // this user has more than one already, so not one can be started
@@ -140,8 +145,9 @@ impl Dir {
 }
 
 /// On a disk where README and readme are the same name, unpack wrote one over the other and said that all was well.
-#[test] fn names_that_are_one_on_this_disk() {
-    let t = Dir::new("case"); t.shim(); t.put("a/README", "upper, and long\n"); t.put("a/readme", "low\n"); t.put("b/Sub/x", "1\n"); t.put("b/sub/y", "2\n"); t.put("c/f", "3\n"); std::os::unix::fs::symlink("f", t.at("c/F")).unwrap(); t.put("ok/A/x", "4\n"); t.put("ok/B", "5\n");
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn names_that_are_one_on_this_disk() {
+    let t = Dir::new("case"); t.shim(); t.put("a/README", "upper, and long\n"); t.put("a/readme", "low\n"); t.put("b/Sub/x", "1\n"); t.put("b/sub/y", "2\n"); t.put("c/f", "3\n"); sys::symlink("f", t.at("c/F")).unwrap(); t.put("ok/A/x", "4\n"); t.put("ok/B", "5\n");
     for (d, n) in [("a", 1), ("b", 1), ("c", 1), ("ok", 0)] {
         t.ok(&["pack", d]); let a = format!("{d}.glass"); t.put(&format!("there-{d}/keep"), "k\n");
         for j in ["1", "8"] { for o in [format!("new-{d}"), format!("there-{d}")] { // a new folder, and one that has files
@@ -153,7 +159,8 @@ impl Dir {
     }
 }
 /// `--delete-originals` deleted the originals although another archive had been put in the place of the one it had compared.
-#[test] fn replace_looks_again_at_the_archive() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn replace_looks_again_at_the_archive() {
     let t = Dir::new("swapped"); t.shim(); t.put("o/z", "other\n"); t.ok(&["pack", "o", "-o", "other.glass"]);
     for (env, a) in [("T_MOVED", &["pack", "d", "--delete-originals"][..]), ("T_MOVED", &["pack", "d", "-o", "d/in.glass", "--delete-originals"]), ("T_GONE", &["add", "d.glass", "d/.", "--delete-originals"])] {
         clean(&t.at("d")); t.put("d/a", "precious\n"); t.put("d/b", "too\n"); let _ = fs::remove_file(t.at("d.glass")); if a[0] == "add" { t.ok(&["pack", "o", "-o", "d.glass"]); }
@@ -164,24 +171,27 @@ impl Dir {
     clean(&t.at("d")); t.put("d/a", "1\n"); t.ok(&["pack", "d", "-o", "d/in.glass", "--delete-originals"]); assert!(!t.at("d/a").exists()); assert_eq!(t.ok(&["cat", "d/in.glass", "a"]), "1\n");
 }
 /// A file with two names, changed after the comparison but with its old time, was deleted with the change.
-#[test] fn replace_sees_a_change_of_a_hard_link() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn replace_sees_a_change_of_a_hard_link() {
     let t = Dir::new("hard"); t.shim(); let make = || { clean(&t.at("d")); let _ = fs::remove_file(t.at("d.glass")); t.put("d/a", "a\n"); fs::hard_link(t.at("d/a"), t.at("d/b")).unwrap(); fs::hard_link(t.at("d/a"), t.at("d/c")).unwrap(); };
     make(); let r = t.with(&[("T_MOVED", "cp -p d/a m; echo X > d/a; touch -r m d/a")], &["pack", "d", "--delete-originals"]); assert_eq!(r.status.code(), Some(1)); for f in ["a", "b", "c"] { assert_eq!(fs::read(t.at("d").join(f)).unwrap(), b"X\n") }
     make(); t.ok(&["pack", "d", "--delete-originals"]); assert!(!t.at("d").exists()); // without a change all three names go
 }
 /// `pack link/ --delete-originals` deleted the folder behind the link; without the slash it was refused.
 #[test] fn replace_does_not_follow_a_link() {
-    let t = Dir::new("link"); t.put("real/f", "1\n"); std::os::unix::fs::symlink("real", t.at("ln")).unwrap(); for l in ["ln", "ln/", "ln//", "ln/.", "ln/./"] { t.err(&["pack", l, "-o", "x.glass", "--delete-originals"], "link"); } assert!(t.at("real/f").exists()); t.ok(&["pack", "ln/", "-o", "x.glass"]);
+    let t = Dir::new("link"); t.put("real/f", "1\n"); sys::symlink("real", t.at("ln")).unwrap(); for l in ["ln", "ln/", "ln//", "ln/.", "ln/./"] { t.err(&["pack", l, "-o", "x.glass", "--delete-originals"], "link"); } assert!(t.at("real/f").exists()); t.ok(&["pack", "ln/", "-o", "x.glass"]);
 }
 /// Folders that `add --delete-originals` could not delete stayed without a word, exit code 0; and when the packed folder was made again meanwhile, nothing said which files had been kept, or where.
-#[test] fn replace_says_what_stays() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn replace_says_what_stays() {
     let t = Dir::new("stays"); t.shim(); t.put("o/z", "1\n"); t.ok(&["pack", "o"]); t.put("d/in/a", "1\n"); let r = t.with(&[("T_GONE", "echo new > d/in/new")], &["add", "o.glass", "d", "--delete-originals"]);
     let e = text(&r.stderr); assert_eq!(r.status.code(), Some(1), "{e}"); assert!(e.contains("d/in: something new"), "{e}"); assert_eq!(e.matches("kept").count(), 1, "{e}"); assert!(t.at("d/in/new").exists() && !t.at("d/in/a").exists());
     t.put("p/a", "1\n"); t.put("p/b", "2\n"); let r = t.with(&[("T_GONE", "mkdir p; echo again > p/new; echo changed > p.glass-deleting/b")], &["pack", "p", "--delete-originals"]);
     let e = text(&r.stderr); assert_eq!(r.status.code(), Some(1), "{e}"); assert!(e.contains("kept b: it changed") && e.contains("is now in") && e.contains("p.glass-deleting"), "{e}"); assert_eq!(fs::read(t.at("p.glass-deleting/b")).unwrap(), b"changed\n");
 }
 /// An archive to which an `add` was just being finished was called unfinished, exit code 2.
-#[test] fn an_add_that_ends_while_we_look() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn an_add_that_ends_while_we_look() {
     let t = Dir::new("ends"); t.shim(); t.put("d/a", "1\n"); t.put("e/b", "2\n"); t.ok(&["pack", "d", "-o", "x"]); t.ok(&["add", "x", "e/."]); let all = fs::read(t.at("x")).unwrap(); t.put("rest", &all[all.len() - 56..]);
     for a in [&["verify", "x"][..], &["ls", "x"], &["cat", "x", "b"], &["grep", "2", "x"]] {
         t.put("x", &all[..all.len() - 56]); let r = t.with(&[("T_LOCK", "cat rest >> x")], a); assert_eq!((r.status.code(), text(&r.stderr)), (Some(0), String::new()), "{a:?}"); assert!(a[0] != "ls" || r.stdout == b"a\nb\n");
@@ -189,12 +199,14 @@ impl Dir {
     t.put("x", &all[..all.len() - 56]); t.err(&["verify", "x"], "unfinished"); // and one that really was cut off still is
 }
 /// A file whose size the system gives as 0 (in /proc, or in a cloud folder) was stored empty without a word.
-#[test] fn files_that_hide_their_size() {
+/// Only Linux: /proc
+#[cfg(target_os = "linux")] #[test] fn files_that_hide_their_size() {
     let t = Dir::new("sizeless"); let r = t.run(&["pack", "/proc/self/fdinfo", "-o", "x.glass"]); let e = text(&r.stderr); assert_eq!(r.status.code(), Some(1), "{e}"); assert!(e.contains("0 has something in it"), "{e}");
     t.put("d/empty", ""); t.put("d/full", "1\n"); t.ok(&["pack", "d"]); // a file that is really empty is nothing special
 }
 /// The archive could not get its name on disks without hard links (FAT, cloud folders); what a killed run left blocked the next; a long name failed with --force.
-#[test] fn odd_disks_for_the_archive() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn odd_disks_for_the_archive() {
     let t = Dir::new("odd-disk"); t.shim(); t.put("d/a", "1\n"); let long = format!("{}.glass", "n".repeat(246)); let none = ("T_NOTMP", "1");
     for (i, env) in [&[none, ("T_NOLINK", "1")][..], &[none], &[]].into_iter().enumerate() { for name in [format!("x{i}.glass"), long.clone()] {
         let _ = fs::remove_file(t.at(&name)); for f in [&[][..], &["--force"], &["--force"]] { let r = t.with(env, &[&["pack", "d", "-o", &name], f].concat()); assert_eq!(r.status.code(), Some(0), "{env:?} {f:?} {}", text(&r.stderr)); assert_eq!(t.ok(&["cat", &name, "a"]), "1\n") }
@@ -227,9 +239,9 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 }
 /// Long targets of links, and messages about things left out, were in no plan: with a limit of 250M it took 467M.
 #[test] fn memory_of_links_and_messages() {
-    let t = Dir::new("mem-odd"); fs::create_dir_all(t.at("links")).unwrap(); let deep = format!("pipes/{}", vec!["d".repeat(200); 4].join("/")); fs::create_dir_all(t.at(&deep)).unwrap(); let long = "x/".repeat(1900);
-    for i in 0..60_000 { std::os::unix::fs::symlink(format!("{i}/{long}"), t.at("links").join(i.to_string())).unwrap() }
-    let _here = HERE.lock(); std::env::set_current_dir(t.at(&deep)).unwrap(); for i in 0..90_000 { let n = std::ffi::CString::new(i.to_string()).unwrap(); assert_eq!(unsafe { libc::mkfifo(n.as_ptr(), 0o600) }, 0) } std::env::set_current_dir("/").unwrap();
+    let t = Dir::new("mem-odd"); fs::create_dir_all(t.at("links")).unwrap(); let deep = format!("pipes/{}", vec!["d".repeat(200); 4].join("/")); fs::create_dir_all(t.at(&deep)).unwrap(); let long = "x/".repeat(if cfg!(target_os = "linux") { 1900 } else { 450 }); // no longer ones elsewhere
+    for i in 0..60_000 { sys::symlink(format!("{i}/{long}"), t.at("links").join(i.to_string())).unwrap() }
+    let _here = HERE.lock(); std::env::set_current_dir(t.at(&deep)).unwrap(); for i in 0..90_000 { if !sys::fifo(i.to_string()) { break } } std::env::set_current_dir("/").unwrap();
     for d in ["links", "pipes"] { let (mb, o) = peak(&t, &["pack", d, "--memory", "210M", "-j", "4"]); let e = text(&o.stderr); assert!(mb > 1. && mb < 210., "{d}: {mb} MB under a limit of 210M"); if o.status.code() == Some(2) { assert!(e.contains("error[memory]"), "{:.300}", e) } let (mb, o) = peak(&t, &["pack", d, "--memory", "1500M", "-o", "big.glass", "--force"]); assert!(mb < 1500. && o.status.code() < Some(2)) }
 }
 /// The error named a limit that did not work either: a dozen tries for a folder with many files.
@@ -361,10 +373,10 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 // ---- time, and archives that somebody made by hand ----------------------------------------------------------------------
 /// `unpack -o` took an empty folder away and put a new one in its place: owner, permissions and access list were lost, and it failed where the folder around it may not be written to.
 #[test] fn an_empty_folder_stays() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt}; let t = Dir::new("empty-folder"); t.put("d/a", "1\n"); t.put("d/in/b", "2\n"); t.ok(&["pack", "d"]); fs::create_dir_all(t.at("top/mine")).unwrap();
-    let mode = |p: &str, m| fs::set_permissions(t.at(p), fs::Permissions::from_mode(m)).unwrap(); mode("top/mine", 0o3775); let before = fs::metadata(t.at("top/mine")).unwrap(); mode("top", 0o555);
-    t.ok(&["unpack", "d.glass", "-o", "top/mine"]); let now = fs::metadata(t.at("top/mine")).unwrap(); mode("top", 0o755); assert_eq!((now.ino(), now.mode()), (before.ino(), before.mode())); assert_eq!(fs::read(t.at("top/mine/in/b")).unwrap(), b"2\n"); assert_eq!(fs::read_dir(t.at("top/mine")).unwrap().count(), 2);
-    fs::rename(t.at("d"), t.at("old")).unwrap(); fs::create_dir(t.at("d")).unwrap(); let before = fs::metadata(t.at("d")).unwrap().ino(); t.ok(&["unpack", "d.glass"]); assert_eq!(fs::metadata(t.at("d")).unwrap().ino(), before); // also without -o
+    use sys::{ino, Meta}; let t = Dir::new("empty-folder"); t.put("d/a", "1\n"); t.put("d/in/b", "2\n"); t.ok(&["pack", "d"]); fs::create_dir_all(t.at("top/mine")).unwrap();
+    let mode = |p: &str, m| sys::chmod(t.at(p), m).unwrap(); mode("top/mine", 0o3775); let before = (ino(t.at("top/mine")), fs::metadata(t.at("top/mine")).unwrap().mode()); mode("top", 0o555);
+    t.ok(&["unpack", "d.glass", "-o", "top/mine"]); let now = (ino(t.at("top/mine")), fs::metadata(t.at("top/mine")).unwrap().mode()); mode("top", 0o755); assert_eq!(now, before); assert_eq!(fs::read(t.at("top/mine/in/b")).unwrap(), b"2\n"); assert_eq!(fs::read_dir(t.at("top/mine")).unwrap().count(), 2);
+    fs::rename(t.at("d"), t.at("old")).unwrap(); fs::create_dir(t.at("d")).unwrap(); let before = ino(t.at("d")); t.ok(&["unpack", "d.glass"]); assert_eq!(ino(t.at("d")), before); // also without -o
 }
 /// `schema` kept the columns of all groups of files in no memory limit.
 #[test] fn memory_of_many_groups() {
@@ -413,10 +425,11 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
     let t = Dir::new("empty-piece"); t.put("x.glass", include_bytes!("empty-piece.glass")); for a in [&["query", "x.glass", "--where", "a=1", "--count"][..], &["query", "x.glass"], &["query", "x.glass", "--json", "--sort", "a"], &["schema", "x.glass"], &["grep", "1", "x.glass"], &["verify", "x.glass"]] { let r = t.run(a); assert!(r.status.code().is_some_and(|c| c < 3) && !text(&r.stderr).contains("panicked"), "{a:?}: {}", text(&r.stderr)) }
 }
 /// `ls -l` sent the target of a link to the terminal as it is: an archive could change the terminal's colours or title.
-#[test] fn no_control_characters_on_a_terminal() {
-    use std::os::fd::FromRawFd; let t = Dir::new("terminal"); fs::create_dir(t.at("d")).unwrap(); std::os::unix::fs::symlink("\x1b[31mred", t.at("d/l")).unwrap(); t.put("d/n\x1b[31m", ""); t.ok(&["pack", "d"]);
+/// Only Unix: on Windows no file can have such a name
+#[cfg(unix)] #[test] fn no_control_characters_on_a_terminal() {
+    let t = Dir::new("terminal"); fs::create_dir(t.at("d")).unwrap(); sys::symlink("\x1b[31mred", t.at("d/l")).unwrap(); t.put("d/n\x1b[31m", ""); t.ok(&["pack", "d"]);
     for a in [&["ls", "-l", "d.glass"][..], &["ls", "d.glass"]] {
-        let (mut m, mut s) = (0, 0); assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0); let (mut m, s) = unsafe { (fs::File::from_raw_fd(m), fs::File::from_raw_fd(s)) };
+        let (s, mut m) = sys::terminal(0);
         assert!(t.cmd(a).stdout(s).status().unwrap().success()); let mut b = [0; 4000]; let n = std::io::Read::read(&mut m, &mut b).unwrap(); let o = text(&b[..n]); assert!(o.contains("n?[31m") && !o.contains('\x1b') && (a.len() < 3 || o.contains("-> ?[31mred")), "{o:?}");
     }
 }
@@ -453,13 +466,13 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 
 /// `pack --force` put the archive in the place of any file, though the help spoke of "an existing archive".
 #[test] fn force_replaces_only_archives() {
-    use std::os::unix::fs::{symlink, FileTypeExt, PermissionsExt}; let t = Dir::new("force-any"); t.put("d/a", "1\n"); t.ok(&["pack", "d"]); let whole = fs::read(t.at("d.glass")).unwrap(); let no = |o: &str| { let e = t.err(&["pack", "d", "-o", o, "--force"], "exists"); assert!(e.contains(o) && e.contains("-o"), "{e}"); e };
+    use sys::symlink; let t = Dir::new("force-any"); t.put("d/a", "1\n"); t.ok(&["pack", "d"]); let whole = fs::read(t.at("d.glass")).unwrap(); let no = |o: &str| { let e = t.err(&["pack", "d", "-o", o, "--force"], "exists"); assert!(e.contains(o) && e.contains("-o"), "{e}"); e };
     for (n, b) in [("notes.txt", &b"mine\n"[..]), ("short", b"\x89tf"), ("x.glass", b"no archive, only called so\n"), ("late", &[b"mine\n", &b"0".repeat(60)[..], b"tfs-end\n"].concat())] { t.put(n, b); no(n); assert_eq!(fs::read(t.at(n)).unwrap(), b, "{n}"); let e = t.err(&["pack", "d", "-o", n], "exists"); assert!(!e.contains("--force"), "{e}") }
     symlink("notes.txt", t.at("l1")).unwrap(); symlink("nowhere", t.at("l2")).unwrap(); symlink("d.glass", t.at("l3")).unwrap(); assert!(!no("l1").contains("leads to")); no("l2"); assert!(no("l3").contains("d.glass")); for l in ["l1", "l2", "l3"] { assert!(fs::symlink_metadata(t.at(l)).unwrap().is_symlink()) } assert_eq!(fs::read(t.at("d.glass")).unwrap(), whole);
-    assert!(Command::new("mkfifo").arg(t.at("pipe")).status().unwrap().success()); no("pipe"); assert!(fs::symlink_metadata(t.at("pipe")).unwrap().file_type().is_fifo()); t.err(&["pack", "d", "-o", "/dev/null", "--force"], "exists"); assert!(fs::metadata("/dev/null").unwrap().file_type().is_char_device());
+    #[cfg(unix)] { use std::os::unix::fs::FileTypeExt; sys::fifo(t.at("pipe")); no("pipe"); assert!(fs::symlink_metadata(t.at("pipe")).unwrap().file_type().is_fifo()); t.err(&["pack", "d", "-o", "/dev/null", "--force"], "exists"); assert!(fs::metadata("/dev/null").unwrap().file_type().is_char_device()) }
     // archives, whole or damaged, and an empty file may go
     let (mut head, mut end) = (whole.clone(), whole.clone()); head[0] = b'x'; let n = end.len(); end[n - 1] = b'x'; for (n, b) in [("ok", &whole[..]), ("head", &head), ("end", &end), ("half", &whole[..whole.len() / 2]), ("empty", b"")] { t.put(n, b); t.ok(&["pack", "d", "-o", n, "--force"]); assert_eq!(fs::read(t.at(n)).unwrap(), whole, "{n}") }
-    t.put("dark", "mine\n"); fs::set_permissions(t.at("dark"), fs::Permissions::from_mode(0)).unwrap(); if fs::read(t.at("dark")).is_err() { assert!(no("dark").contains("cannot be read")) }
+    t.put("dark", "mine\n"); sys::chmod(t.at("dark"), 0).unwrap(); if fs::read(t.at("dark")).is_err() { assert!(no("dark").contains("cannot be read")) }
 }
 /// Options that count for nothing beside others were taken without a word.
 #[test] fn options_are_not_ignored_in_silence() {
@@ -473,12 +486,13 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
     for a in [&["--count"][..], &["--count", "--all"], &["--count", "--header", "no", "--json"], &["--count", "--where", "x > 1"], &["--count-by", "x", "-m", "1", "--sort", "x"], &["--sort", "x", "--skip", "1", "-m", "1"], &["--parse", "{a},{b}", "--count"], &["--parse", "{a},{b}", "--select", "a", "--all"]] { t.ok(&[&q, a].concat()); } t.ok(&["help", "--all"]); t.ok(&["help", "grep"]);
 }
 /// Owner and group of a file are not in the archive: `--delete-originals` deleted the file, and they were lost without a word.
-#[test] fn replace_tells_that_the_group_is_lost() {
-    use std::os::unix::fs::{chown, lchown, MetadataExt, PermissionsExt}; let t = Dir::new("group"); t.put("d/a", "1\n"); let own = fs::metadata(t.at("d/a")).unwrap().gid(); let gid = |p: &str| fs::symlink_metadata(t.at(p)).unwrap().gid();
-    t.put("mine/a", "1\n"); t.put("mine/in/b", "2\n"); std::os::unix::fs::symlink("a", t.at("mine/l")).unwrap(); t.ok(&["pack", "mine", "--delete-originals"]); assert!(!t.at("mine").exists()); // the user's own: all goes, as before
+/// Only Unix: groups
+#[cfg(unix)] #[test] fn replace_tells_that_the_group_is_lost() {
+    use std::os::unix::fs::{chown, lchown, MetadataExt}; let t = Dir::new("group"); t.put("d/a", "1\n"); let own = fs::metadata(t.at("d/a")).unwrap().gid(); let gid = |p: &str| fs::symlink_metadata(t.at(p)).unwrap().gid();
+    t.put("mine/a", "1\n"); t.put("mine/in/b", "2\n"); sys::symlink("a", t.at("mine/l")).unwrap(); t.ok(&["pack", "mine", "--delete-originals"]); assert!(!t.at("mine").exists()); // the user's own: all goes, as before
     let mut g = [0; 64]; let n = unsafe { libc::getgroups(64, g.as_mut_ptr()) }; let Some(&other) = g[..n.max(0) as usize].iter().find(|&&g| g != own && chown(t.at("d/a"), None, Some(g)).is_ok()) else { eprintln!("no second group here: only the first part was tested"); return };
-    let mode = |p: &str, m| fs::set_permissions(t.at(p), fs::Permissions::from_mode(m)).unwrap(); let give = |p: &str| lchown(t.at(p), None, Some(other)).unwrap(); let kept = |a: &[&str], n: usize| { let r = t.run(a); let e = text(&r.stderr); assert_eq!(r.status.code(), Some(1), "{e}"); assert!(e.contains("its group is") && e.contains(&format!("{n} w")) && e.contains("owner or group"), "{e}"); e };
-    for f in ["d/b", "d/c/x", "d/e/y"] { t.put(f, "2\n") } for l in ["l", "m"] { std::os::unix::fs::symlink("a", t.at("d").join(l)).unwrap() } for f in ["d/l", "d/c"] { give(f) }
+    let mode = |p: &str, m| sys::chmod(t.at(p), m).unwrap(); let give = |p: &str| lchown(t.at(p), None, Some(other)).unwrap(); let kept = |a: &[&str], n: usize| { let r = t.run(a); let e = text(&r.stderr); assert_eq!(r.status.code(), Some(1), "{e}"); assert!(e.contains("its group is") && e.contains(&format!("{n} w")) && e.contains("owner or group"), "{e}"); e };
+    for f in ["d/b", "d/c/x", "d/e/y"] { t.put(f, "2\n") } for l in ["l", "m"] { sys::symlink("a", t.at("d").join(l)).unwrap() } for f in ["d/l", "d/c"] { give(f) }
     let e = kept(&["pack", "d", "--delete-originals"], 3); assert!(e.contains("kept a:") && e.contains("kept c:") && e.contains("kept l:"), "{e}"); for (f, there) in [("a", true), ("b", false), ("c", true), ("c/x", false), ("e", false), ("l", true), ("m", false)] { assert_eq!(fs::symlink_metadata(t.at("d").join(f)).is_ok(), there, "{f}") } assert_eq!((gid("d/a"), gid("d/c"), gid("d/l")), (other, other, other));
     t.put("one", "1\n"); t.put("two", "2\n"); give("one"); kept(&["add", "d.glass", "one", "two", "--delete-originals"], 1); assert!(t.at("one").exists() && !t.at("two").exists()); kept(&["add", "d.glass", "one", "--delete-originals"], 1); // also when it is in the archive already
     t.put("f/x", "1\n"); t.put("f/y", "2\n"); give("f/x"); kept(&["add", "d.glass", "f/.", "--delete-originals"], 1); assert!(t.at("f/x").exists() && !t.at("f/y").exists());
@@ -489,20 +503,23 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 }
 
 /// The same for a file of another owner, played here: being root is not needed to test it.
-#[test] fn replace_keeps_the_file_of_another_owner() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn replace_keeps_the_file_of_another_owner() {
     let t = Dir::new("owner"); t.shim(); for f in ["his", "mine", "in/mine"] { t.put(&format!("d/{f}"), "1\n") }
     let r = t.with(&[("T_OWNER", "/his")], &["pack", "d", "--delete-originals"]); let e = text(&r.stderr); assert_eq!(r.status.code(), Some(1)); assert!(e.contains("kept his: its owner is") && !e.contains("group is") && e.contains("1 was kept for the owner"), "{e}"); assert!(t.at("d/his").exists() && !t.at("d/mine").exists() && !t.at("d/in").exists());
     t.ok(&["add", "d.glass", "d/.", "--delete-originals"]); assert!(t.at("d").exists() && !t.at("d/his").exists()); // now it is ours
 }
 /// With `--force`, what got the archive's name while glasspack was packing was replaced too.
-#[test] fn force_looks_again_before_it_replaces() {
+/// Only Linux: LD_PRELOAD plays the moment or the disk
+#[cfg(target_os = "linux")] #[test] fn force_looks_again_before_it_replaces() {
     let t = Dir::new("force-late"); t.shim(); t.put("d/a", "1\n"); t.ok(&["pack", "d"]);
     for more in [&[][..], &[("T_NOTMP", "1")]] { let r = t.with(&[&[("T_SYNC", "rm -f d.glass; echo mine > d.glass")], more].concat(), &["pack", "d", "--force"]); assert_eq!(r.status.code(), Some(2)); assert!(text(&r.stderr).contains("error[exists]")); assert_eq!(fs::read(t.at("d.glass")).unwrap(), b"mine\n"); assert!(!fs::read_dir(&t.0).unwrap().any(|e| text(e.unwrap().file_name().as_encoded_bytes()).contains("partial"))); fs::remove_file(t.at("d.glass")).unwrap() }
 }
 
 // ---- open: each fails today -----------------------------------------------------------------
 /// With a closed stdout nothing is printed, and the exit code was 0.
-#[test] #[ignore = "accepted: very rare"] fn closed_output() {
+/// Only Unix: Windows has no such state.
+#[cfg(unix)] #[test] #[ignore = "accepted: very rare"] fn closed_output() {
     let t = Dir::new("closed"); t.put("d/a", "1\n"); t.ok(&["pack", "d"]);
     let mut c = t.cmd(&["cat", "d.glass", "a"]); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::close(1); Ok(()) }) }; assert_eq!(c.status().unwrap().code(), Some(2));
 }

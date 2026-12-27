@@ -1,7 +1,10 @@
 //! The commands of step 1 of INTERFACE.md: files and the standard input as archives, `head`, `tail`, `slice`, `wc`, no limit unless asked for, tables, `A.glass:FILE`.
 //! What GNU has too is compared with GNU `head`, `tail`, `wc` and `sed -n`.
-use std::{fs::{self, File}, io::{Read, Write}, os::unix::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, PermissionsExt}, process::{CommandExt, ExitStatusExt}}, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+#![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
+use std::{fs::{self, File}, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 
+mod sys;
+use sys::Meta;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("commands-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
@@ -24,7 +27,7 @@ impl Dir {
     fn none(&self, a: &[&str]) -> String { let o = self.run(a); assert_eq!(o.status.code(), Some(1), "{a:?} {}", text(&o.stderr)); text(&o.stdout) }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 fn failed(o: Output, a: &[&str], code: &str) -> String { let e = text(&o.stderr); assert_eq!(o.status.code(), Some(2), "{a:?} {:.300} {e}", text(&o.stdout)); assert!(e.contains(&format!("error[{code}]")), "{a:?} {e}"); assert!(o.stdout.is_empty(), "{a:?}"); e }
 fn same(a: &[u8], b: &[u8], what: &str) { if a != b { let i = a.iter().zip(b).position(|x| x.0 != x.1).unwrap_or(a.len().min(b.len())); let near = |x: &[u8]| text(&x[i.saturating_sub(40).min(x.len())..(i + 40).min(x.len())]); panic!("{what}: {} and {} bytes, first different at {i}: {:?} {:?}", a.len(), b.len(), near(a), near(b)) } }
@@ -44,7 +47,8 @@ fn odd_files(t: &Dir) -> Vec<String> {
     for (n, b) in &v { t.put(&format!("d/{n}"), b) } v.into_iter().map(|x| x.0).collect()
 }
 
-#[test] fn like_gnu() {
+/// Only Linux: against the programs of GNU
+#[cfg(target_os = "linux")] #[test] fn like_gnu() {
     let t = Dir::new("gnu"); let names = odd_files(&t); t.ok(&["pack", "d"]); let all: Vec<&str> = names.iter().map(|n| &n[..]).collect();
     let (few, big): (Vec<&str>, Vec<&str>) = all.iter().partition(|n| !matches!(**n, "big.log" | "long.txt" | "sub/again.log" | "mid.log"));
     let ours = |cmd: &str, files: &[&str], opt: &[&str], more: &[&str]| t.bytes(&[&[cmd, "d.glass"], files, opt, more].concat());
@@ -78,14 +82,14 @@ fn odd_files(t: &Dir) -> Vec<String> {
     hurt(n / 10, n / 10 + 9); assert!(t.ok(&["slice", "d.glass", "a.log", "-L", &format!("{mid}:{mid}")]).starts_with(&format!("{} ", mid - 1)));
 }
 #[test] fn json_and_errors_of_the_line_commands() {
-    let t = Dir::new("lines"); t.put("d/a.log", "a\nb\nc"); t.put("d/b.log", ""); t.put("d/in/c.log", b"\xff 1\n2\n"); t.put("d/x[1].log", "literal\n"); t.put("d/x1.log", "one\n"); t.put("d/12:30.log", "half past\n"); std::os::unix::fs::symlink("a.log", t.at("d/l")).unwrap(); t.ok(&["pack", "d"]);
+    let half = if cfg!(windows) { "12.30.log" } else { "12:30.log" }; let t = Dir::new("lines"); t.put("d/a.log", "a\nb\nc"); t.put("d/b.log", ""); t.put("d/in/c.log", b"\xff 1\n2\n"); t.put("d/x[1].log", "literal\n"); t.put("d/x1.log", "one\n"); t.put(&format!("d/{half}"), "half past\n"); sys::symlink("a.log", t.at("d/l")).unwrap(); t.ok(&["pack", "d"]);
     assert_eq!(t.ok(&["tail", "d.glass", "a.log", "b.log", "in/c.log", "-n", "2", "--json"]), "{\"file\":\"a.log\",\"line\":2,\"text\":\"b\"}\n{\"file\":\"a.log\",\"line\":3,\"text\":\"c\"}\n{\"file\":\"in/c.log\",\"line\":1,\"text\":\"\u{fffd} 1\",\"text_base64\":\"/yAx\"}\n{\"file\":\"in/c.log\",\"line\":2,\"text\":\"2\"}\n");
     assert_eq!(t.ok(&["head", "d.glass", "a.log", "--json", "-n1"]), "{\"file\":\"a.log\",\"line\":1,\"text\":\"a\"}\n"); assert_eq!(t.ok(&["slice", "d.glass", "a.log", "a.log", "--json", "-L", "3"]), "{\"file\":\"a.log\",\"line\":3,\"text\":\"c\"}\n".repeat(2));
     assert_eq!(t.ok(&["wc", "d.glass", "a.log", "in/c.log", "--json"]), "{\"file\":\"a.log\",\"lines\":2,\"words\":3,\"bytes\":5}\n{\"file\":\"in/c.log\",\"lines\":2,\"words\":2,\"bytes\":6}\n{\"files\":2,\"lines\":4,\"words\":5,\"bytes\":11}\n"); assert_eq!(t.ok(&["wc", "d.glass", "a.log", "--json", "--fast"]), "{\"file\":\"a.log\",\"lines\":2,\"bytes\":5}\n");
     // a name wins over a pattern
     assert_eq!(t.ok(&["head", "d.glass", "x[1].log"]), "literal\n"); assert_eq!(t.ok(&["wc", "d.glass", "x[1].log"]), "1 1 8 x[1].log\n"); assert_eq!(t.ok(&["head", "d.glass", "x[12].log"]), "one\n");
     for c in ["head", "tail", "slice", "cat"] { let more = if c == "slice" { &["-L", "1"][..] } else { &[] }; let r = |x: &[&str], code: &str| t.err(&[&[c, "d.glass"], x, more].concat(), code);
-        let e = r(&[], "which"); assert!(e.contains("6 files") && e.contains("12:30.log, a.log, b.log, ...") && e.contains(&format!("glass {c} d.glass 12:30.log")), "{e}");
+        let e = r(&[], "which"); assert!(e.contains("6 files") && e.contains(&format!("{half}, a.log, b.log, ...")) && e.contains(&format!("glass {c} d.glass {half}")), "{e}");
         let all = |x: &str| t.ok(&[&[c, "d.glass", x], more].concat()); assert_eq!(all("in"), all("in/**")); assert!(r(&["l"], "no-file").contains("a link to a.log")); assert!(r(&["b.lgo"], "no-file").contains("did you mean b.log?")); r(&["*.csv"], "no-match"); r(&["a.log", "*.csv"], "no-match"); }
     for a in [&["head", "d.glass", "a.log", "-n", "x"][..], &["head", "d.glass", "a.log", "-n", "++2"], &["tail", "d.glass", "a.log", "-n", ""], &["slice", "d.glass", "a.log"]] { t.err(a, "usage"); } t.err(&["slice", "d.glass", "a.log", "-L", "5:2"], "lines");
     assert!(t.err(&["wc", "-w", "d.glass"], "usage").contains("--fast")); assert!(t.err(&["tail", "-f", "d.glass"], "usage").contains("does not grow"));
@@ -94,7 +98,8 @@ fn odd_files(t: &Dir) -> Vec<String> {
 }
 
 /// `A.glass:FILE`
-#[test] fn an_archive_and_a_file_in_one_word() {
+/// Only Unix: files with a colon in their names; without them, and with `C:`, in `only_windows.rs`
+#[cfg(unix)] #[test] fn an_archive_and_a_file_in_one_word() {
     let t = Dir::new("colon"); t.put("d/a.csv", "id,k\n1,x\n2,y\n"); t.put("d/12:30.log", "half past\n"); t.put("d/old.glass:x", "odd\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "d.glass:a.csv.glass"]); fs::create_dir(t.at("e")).unwrap(); t.ok(&["pack", "d", "-o", "e/09:15.glass"]);
     for (a, want) in [(&["cat", "d.glass:a.csv"][..], "id,k\n1,x\n2,y\n"), (&["cat", "d.glass:12:30.log"], "half past\n"), (&["cat", "d.glass", "12:30.log"], "half past\n"), (&["cat", "e/09:15.glass:12:30.log"], "half past\n"), (&["cat", "d.glass:old.glass:x"], "odd\n"), (&["cat", "d.glass:a.csv", "12:30.log"], "id,k\n1,x\n2,y\nhalf past\n"), (&["cat", "d.glass:*.log"], "half past\n"),
         (&["head", "d.glass:a.csv", "-n1"], "id,k\n"), (&["tail", "d.glass:a.csv", "-n1"], "2,y\n"), (&["slice", "d.glass:a.csv", "-L2"], "1,x\n"), (&["wc", "d.glass:a.csv"], " 3  3 13 a.csv\n"), (&["grep", "y", "d.glass:a.csv"], "a.csv:3:2,y\n"), (&["query", "d.glass:a.csv", "--where", "id = 2"], "id,k\n2,y\n"), (&["ls", "d.glass:a.csv"], "a.csv\n"),
@@ -104,22 +109,22 @@ fn odd_files(t: &Dir) -> Vec<String> {
 }
 
 #[test] fn one_file_as_an_archive() {
-    let t = Dir::new("file"); t.put("logs/app.log", "one\ntwo"); fs::set_permissions(t.at("logs/app.log"), fs::Permissions::from_mode(0o640)).unwrap(); Command::new("touch").args(["-d", "2020-02-03 04:05:06.123456789"]).arg(t.at("logs/app.log")).status().unwrap();
-    assert!(t.ok(&["pack", "logs/app.log"]).starts_with("logs/app.log.glass: 1 file, 7B")); assert_eq!(fs::metadata(t.at("logs/app.log.glass")).unwrap().mode() & 0o007, 0, "the archive gives others more than the file did");
+    let t = Dir::new("file"); t.put("logs/app.log", "one\ntwo"); sys::chmod(t.at("logs/app.log"), 0o640).unwrap(); sys::time(t.at("logs/app.log"), 1_580_702_706, 123_456_789);
+    assert!(t.ok(&["pack", "logs/app.log"]).starts_with("logs/app.log.glass: 1 file, 7B")); assert!(cfg!(windows) || fs::metadata(t.at("logs/app.log.glass")).unwrap().mode() & 0o007 == 0, "the archive gives others more than the file did");
     for c in [&["cat"][..], &["head"], &["tail"], &["slice", "-L", ":"]] { assert_eq!(t.ok(&[c, &["logs/app.log.glass"]].concat()), "one\ntwo", "{c:?}") } assert_eq!(t.ok(&["wc", "logs/app.log.glass"]), "1 2 7 app.log\n");
     // and back
     let e = t.err(&["pack", "logs/app.log"], "exists"); assert!(e.contains("glass add logs/app.log.glass logs/app.log"), "{e}"); t.ok(&["pack", "logs/app.log", "--force"]); assert_eq!(t.ok(&["unpack", "logs/app.log.glass", "--json"]), "{\"folder\":\".\",\"file\":\"app.log\",\"files\":1,\"bytes\":7}\n");
     let (a, b) = (fs::metadata(t.at("app.log")).unwrap(), fs::metadata(t.at("logs/app.log")).unwrap()); assert_eq!((a.mode(), a.mtime(), a.mtime_nsec(), a.len()), (b.mode(), b.mtime(), b.mtime_nsec(), b.len())); assert_eq!(t.names(), ["app.log", "logs"]);
-    t.put("app.log", "mine"); assert!(t.err(&["unpack", "logs/app.log.glass"], "exists").contains("-o FOLDER")); assert_eq!(fs::read(t.at("app.log")).unwrap(), b"mine"); fs::remove_file(t.at("app.log")).unwrap(); fs::create_dir(t.at("app.log")).unwrap(); t.err(&["unpack", "logs/app.log.glass"], "exists"); fs::remove_dir(t.at("app.log")).unwrap(); std::os::unix::fs::symlink("nowhere", t.at("app.log")).unwrap(); t.err(&["unpack", "logs/app.log.glass"], "exists"); assert!(!t.at("nowhere").exists()); fs::remove_file(t.at("app.log")).unwrap();
+    t.put("app.log", "mine"); assert!(t.err(&["unpack", "logs/app.log.glass"], "exists").contains("-o FOLDER")); assert_eq!(fs::read(t.at("app.log")).unwrap(), b"mine"); fs::remove_file(t.at("app.log")).unwrap(); fs::create_dir(t.at("app.log")).unwrap(); t.err(&["unpack", "logs/app.log.glass"], "exists"); fs::remove_dir(t.at("app.log")).unwrap(); sys::symlink("nowhere", t.at("app.log")).unwrap(); t.err(&["unpack", "logs/app.log.glass"], "exists"); assert!(!t.at("nowhere").exists()); fs::remove_file(t.at("app.log")).unwrap();
     // with -o, and under every other name, a folder as before
     t.ok(&["unpack", "logs/app.log.glass", "-o", "o"]); assert_eq!(fs::read(t.at("o/app.log")).unwrap(), b"one\ntwo"); fs::copy(t.at("logs/app.log.glass"), t.at("other.glass")).unwrap(); t.ok(&["unpack", "other.glass"]); assert!(t.at("other/app.log").is_file());
     t.put("two", "2"); t.ok(&["add", "logs/app.log.glass", "two"]); t.ok(&["unpack", "logs/app.log.glass"]); assert!(t.at("app.log/two").is_file() && t.at("app.log/app.log").is_file());
     // what cannot be one
-    t.err(&["pack", "nope.log"], "io"); std::os::unix::fs::symlink("logs/app.log", t.at("now.log")).unwrap(); let e = t.err(&["pack", "now.log"], "link"); assert!(e.contains("-o now.log.glass"), "{e}"); assert!(t.err(&["pack", "/dev/null"], "not-a-file").contains("glass pack -")); assert!(!t.at("now.log.glass").exists());
-    if unsafe { libc::geteuid() } != 0 { fs::set_permissions(t.at("two"), fs::Permissions::from_mode(0)).unwrap(); t.err(&["pack", "two"], "io"); assert!(!t.at("two.glass").exists()) }
+    t.err(&["pack", "nope.log"], "io"); sys::symlink("logs/app.log", t.at("now.log")).unwrap(); let e = t.err(&["pack", "now.log"], "link"); assert!(e.contains("-o now.log.glass"), "{e}"); if cfg!(unix) { assert!(t.err(&["pack", "/dev/null"], "not-a-file").contains("glass pack -")) } assert!(!t.at("now.log.glass").exists());
+    if sys::rights() { sys::chmod(t.at("two"), 0).unwrap(); t.err(&["pack", "two"], "io"); assert!(!t.at("two.glass").exists()) }
 }
 #[test] fn several_inputs() {
-    let t = Dir::new("several"); t.put("a/x.log", "ax\n"); t.put("a/in/y", "y\n"); t.put("b/x.log", "bx\n"); t.put("z.csv", "1\n"); std::os::unix::fs::symlink("z.csv", t.at("l")).unwrap();
+    let t = Dir::new("several"); t.put("a/x.log", "ax\n"); t.put("a/in/y", "y\n"); t.put("b/x.log", "bx\n"); t.put("z.csv", "1\n"); sys::symlink("z.csv", t.at("l")).unwrap();
     t.ok(&["pack", "a", "b/x.log", "z.csv", "l", "-o", "m.glass"]); assert_eq!(t.ok(&["ls", "m.glass"]), "a/in/y\na/x.log\nl\nx.log\nz.csv\n"); t.ok(&["unpack", "m.glass"]); assert_eq!(fs::read(t.at("m/a/x.log")).unwrap(), b"ax\n"); assert_eq!(fs::read_link(t.at("m/l")).unwrap(), Path::new("z.csv"));
     t.ok(&["pack", "a/.", "z.csv", "-o", "n.glass"]); assert_eq!(t.ok(&["ls", "n.glass"]), "in/y\nx.log\nz.csv\n");
     // it is the same as adding them
@@ -133,7 +138,7 @@ fn odd_files(t: &Dir) -> Vec<String> {
     let t = Dir::new("replace"); t.put("a.log", "a\n"); t.put("b.log", "b\n"); t.put("dir/c.log", "c\n"); t.put("keep/d.log", "d\n");
     assert!(t.ok(&["pack", "a.log", "--delete-originals"]).contains("then deleted 1 file")); assert!(!t.at("a.log").exists()); t.ok(&["unpack", "a.log.glass"]); assert_eq!(fs::read(t.at("a.log")).unwrap(), b"a\n");
     t.ok(&["pack", "a.log", "b.log", "dir", "keep/d.log", "-o", "all.glass", "--delete-originals"]); assert_eq!(t.names(), ["a.log.glass", "all.glass", "keep"]); assert_eq!(fs::read_dir(t.at("keep")).unwrap().count(), 0); assert_eq!(t.ok(&["cat", "all.glass", "a.log", "b.log", "d.log", "dir/c.log"]), "a\nb\nd\nc\n");
-    t.put("s", "x"); fs::set_permissions(t.at("s"), fs::Permissions::from_mode(0o4755)).unwrap(); let o = t.run(&["pack", "s", "--delete-originals"]); assert_eq!(o.status.code(), Some(1)); assert!(t.at("s").exists() && text(&o.stderr).contains("special permission"));
+    t.put("s", "x"); if cfg!(unix) { sys::chmod(t.at("s"), 0o4755).unwrap(); let o = t.run(&["pack", "s", "--delete-originals"]); assert_eq!(o.status.code(), Some(1)); assert!(t.at("s").exists() && text(&o.stderr).contains("special permission")) }
     for a in [&["pack", "-", "-o", "q.glass", "--delete-originals"][..], &["pack", "s", "-", "-o", "q.glass", "--delete-originals"], &["add", "s.glass", "-", "--delete-originals"], &["pack", "s", "--delete-originals", "--force"]] { t.err(a, "usage"); } assert!(t.at("s").exists() && !t.at("q.glass").exists());
 }
 
@@ -156,18 +161,19 @@ fn odd_files(t: &Dir) -> Vec<String> {
     assert_eq!(t.names(), before);
 }
 /// An input that ends with an error gives no archive, and a full disk neither; what was there stays as it was.
-#[test] fn an_input_or_a_disk_that_fails() {
+/// Only Unix: a limit on the size of files plays the full disk, and a signal ends who writes for nobody
+#[cfg(unix)] #[test] fn an_input_or_a_disk_that_fails() {
     let t = Dir::new("fails"); t.put("f", "f\n"); t.ok(&["pack", "f", "-o", "a.glass"]); let (before, old) = (t.names(), fs::read(t.at("a.glass")).unwrap()); let left = || { assert_eq!(t.names(), before); assert_eq!(fs::read(t.at("a.glass")).unwrap(), old) };
     for a in [&["pack", "-", "-o", "q.glass"][..], &["pack", "f", "-", "-o", "q.glass"], &["pack", "-", "-o", "a.glass", "--force"], &["add", "a.glass", "-"]] {
         for i in [File::open(t.at("home")).unwrap(), File::options().append(true).open(t.at("f")).unwrap()] { assert!(failed(t.cmd(a).stdin(i).output().unwrap(), a, "io").contains("standard input")); left() } // a folder; and one that is only open for writing
-        let mut c = t.cmd(a); c.stdin(File::open("/dev/zero").unwrap()); unsafe { c.pre_exec(|| { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); let l = libc::rlimit { rlim_cur: 20 << 20, rlim_max: 20 << 20 }; libc::setrlimit(libc::RLIMIT_FSIZE, &l); Ok(()) }) }; // endless, and no more than 20 MB may be written
+        let mut c = t.cmd(a); c.stdin(File::open("/dev/zero").unwrap()); sys::no_longer_than(&mut c, 20 << 20); // endless, and no more than 20 MB may be written
         assert!(failed(c.output().unwrap(), a, "io").contains("nothing was packed")); left();
     }
     // the results of all commands on a full disk, and with nobody at the end of the pipe
     let many: String = (0..100_000).map(|i| format!("{i},{}\n", i * 7)).collect(); t.put("d/a.csv", &many); t.put("d/b.csv", &many[..5000]); t.ok(&["pack", "d"]);
     for a in [&["head", "d.glass:a.csv", "-n", "90000"][..], &["tail", "d.glass", "*", "-n", "90000"], &["slice", "d.glass:a.csv", "-L", "2:"], &["wc", "d.glass"], &["wc", "d.glass", "--json"], &["grep", "1", "d.glass"], &["query", "d.glass"], &["query", "d.glass", "--format", "table"], &["head", "d.glass:a.csv", "--json"]] {
-        let o = t.cmd(a).stdout(File::options().write(true).open("/dev/full").unwrap()).output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a:?}"); assert!(text(&o.stderr).contains("No space left"), "{a:?}");
-        let mut c = t.cmd(a).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); drop(c.stdout.take()); let s = c.wait().unwrap(); let mut e = String::new(); c.stderr.take().unwrap().read_to_string(&mut e).unwrap(); assert!(s.signal() == Some(libc::SIGPIPE) && e.is_empty(), "{a:?} {s} {e}");
+        if cfg!(target_os = "linux") { let o = t.cmd(a).stdout(File::options().write(true).open("/dev/full").unwrap()).output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a:?}"); assert!(text(&o.stderr).contains("No space left"), "{a:?}") }
+        let mut c = t.cmd(a).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); drop(c.stdout.take()); let s = c.wait().unwrap(); let mut e = String::new(); c.stderr.take().unwrap().read_to_string(&mut e).unwrap(); assert!(std::os::unix::process::ExitStatusExt::signal(&s) == Some(libc::SIGPIPE) && e.is_empty(), "{a:?} {s} {e}");
     }
 }
 
@@ -221,19 +227,23 @@ fn odd_files(t: &Dir) -> Vec<String> {
     // CSV of JSON files, asked for by name, needs columns
     t.put("j/a.jsonl", "{\"a\":1}\n"); t.ok(&["pack", "j"]); t.err(&["query", "j.glass", "--format", "csv"], "columns"); assert_eq!(t.ok(&["query", "j.glass", "--format", "csv", "--select", "a"]), "a\n1\n"); assert_eq!(t.ok(&["query", "j.glass", "--format", "csv", "--count-by", "a"]), "a,count\n1,1\n"); assert_eq!(t.ok(&["query", "j.glass"]), "{\"a\":1}\n"); t.put("l/a.log", "took 5 ms\n"); t.ok(&["pack", "l"]); assert_eq!(t.ok(&["query", "l.glass", "--parse", "took {ms} ms", "--format", "csv"]), "ms\n5\n");
     // links are named
-    t.put("real", "r\n"); std::os::unix::fs::symlink("real", t.at("latest")).unwrap(); assert!(t.notes(&["pack", "latest", "1.log", "-o", "x.glass"]).contains("latest is a link and went in as a link, without what is in real")); assert!(t.notes(&["add", "1.log.glass", "latest"]).contains("latest is a link"));
+    t.put("real", "r\n"); sys::symlink("real", t.at("latest")).unwrap(); assert!(t.notes(&["pack", "latest", "1.log", "-o", "x.glass"]).contains("latest is a link and went in as a link, without what is in real")); assert!(t.notes(&["add", "1.log.glass", "latest"]).contains("latest is a link"));
     // a file where a folder should come
     t.put("app.log", "a\n"); t.ok(&["pack", "app.log"]); t.ok(&["add", "app.log.glass", "real"]); assert!(t.err(&["unpack", "app.log.glass"], "exists").contains("not a folder"));
     // advice that works when it is pasted
-    let fix = |a: &[&str]| { let e = t.err(a, "exists"); let c = e.split("what is new to it: glass ").nth(1).unwrap().split("   to pack").next().unwrap().to_string(); let o = Command::new("sh").arg("-c").arg(format!("echo new | '{}' {c}", Path::new(t.cmd(&[]).get_program()).display())).current_dir(&t.0).output().unwrap(); assert!(o.status.success(), "{c}: {}", text(&o.stderr)) };
+    let fix = |a: &[&str]| { let e = t.err(a, "exists"); let c = e.split("what is new to it: glass ").nth(1).unwrap().split("   to pack").next().unwrap().to_string(); let o = sys::sh(&format!("echo new | '{}' {c}", Path::new(t.cmd(&[]).get_program()).display())).current_dir(&t.0).output().unwrap(); assert!(o.status.success(), "{c}: {}", text(&o.stderr)) };
     t.put("app.log", "a\nb\n"); fix(&["pack", "app.log"]); assert_eq!(t.ok(&["cat", "app.log.glass:app.log"]), "a\nb\n"); assert!(t.fed(&["pack", "-", "-o", "s.glass"], b"hi\n").status.success()); fix(&["pack", "-", "-o", "s.glass"]); assert_eq!(t.ok(&["cat", "s.glass"]), "new\n"); t.put("-dash", "d\n"); t.ok(&["pack", "--", "-dash"]); fix(&["pack", "--", "-dash"]);
     assert!(t.err(&["cat", "s.glass", "s.glass:f"], "no-file").contains("s.glass f")); assert!(t.err(&["grep", "-o", "a", "s.glass"], "usage").contains("| grep -o")); for c in ["slice", "cat"] { t.err(&[c, "s.glass", "--lines", ""], "lines"); } assert_eq!(t.ok(&["head", "s.glass", "-n", "+3"]), "new\n");
     t.put("rp/a", "1"); t.put("rp/b", "2"); let o = t.run(&["pack", "rp", "rp/a", "-o", "rp.glass", "--delete-originals"]); assert!(o.status.success() && !t.at("rp").exists(), "{}", text(&o.stderr)); failed(t.fed(&["pack", "-", "-o", "q.glass", "--name", &format!("{}b", "a/".repeat(3000))], b"x"), &[], "name");
 }
 
-/// Every command shows itself in the help, and names that are not UTF-8 work.
-#[test] fn help_and_odd_names() {
+/// Every command shows itself in the help; and below, names that are not UTF-8 work.
+#[test] fn the_help_of_every_command() {
     let t = Dir::new("help"); let h = t.ok(&["help", "--all"]); for w in ["pack", "add", "append", "head", "tail", "slice", "wc", "--name", "--format", "--fast", "A.glass:FILE", "- for the standard input", "pipefail"] { assert!(h.contains(w), "{w}") } for c in ["head", "tail", "slice", "wc", "append", "pack"] { assert!(t.ok(&["help", c]).contains("Usage"), "{c}") }
+}
+/// Only Linux: names that are no text. Other disks refuse them.
+#[cfg(target_os = "linux")] #[test] fn odd_names() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt}; let t = Dir::new("odd-names");
     let n = std::ffi::OsString::from_vec(b"caf\xe9.log".to_vec()); t.put("d/b", "b\n"); fs::write(t.at("d").join(&n), "x\n").unwrap(); t.ok(&["pack", "d"]); let o = t.cmd(&["wc", "d.glass"]).arg(&n).output().unwrap(); assert_eq!(o.stdout, b"1 1 2 caf\xe9.log\n"); let o = t.cmd(&["head"]).arg(std::ffi::OsString::from_vec([b"d.glass:", n.as_bytes()].concat())).output().unwrap(); assert_eq!(o.stdout, b"x\n");
     assert!(Command::new(t.cmd(&[]).get_program()).arg("pack").arg(&n).current_dir(t.at("d")).status().unwrap().success()); assert!(t.at("d").join(std::ffi::OsString::from_vec(b"caf\xe9.log.glass".to_vec())).exists());
 }

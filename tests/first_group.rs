@@ -1,7 +1,8 @@
 //! What a user meets when something goes wrong: answers that are true, advice that can be run, shortcuts, and examples.
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
-use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 
+mod sys;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("first-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
@@ -14,7 +15,7 @@ impl Dir {
     fn ok(&self, a: &[&str]) -> String { self.ends(a, 0).0 }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 fn program() -> std::ffi::OsString { std::env::var_os("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into()) }
 /// `d/` and `d.glass`: app.log of 100 lines, old/app.log of 2, web/ with access.log and t.csv, t.csv, users.jsonl, empty.txt, -dash.txt; `one.glass` with app.log alone.
@@ -39,8 +40,7 @@ fn project(name: &str) -> Dir {
 
 /// What `pack` and `add` count is what the archive holds.
 #[test] fn files_that_cannot_be_read_are_not_counted() {
-    let t = project("unread"); let shut = |f: &str| fs::set_permissions(t.at(f), fs::Permissions::from_mode(0)).unwrap(); if unsafe { geteuid() } == 0 { return }
-    extern "C" { fn geteuid() -> u32; }
+    let t = project("unread"); let shut = |f: &str| sys::chmod(t.at(f), 0).unwrap(); if !sys::rights() { return }
     shut("d/app.log"); shut("d/t.csv"); let (o, e) = t.ends(&["pack", "d", "-o", "x.glass"], 1); assert!(o.starts_with("x.glass: 6 files, ") && o.ends_with("; 2 files could not be read and are not in it\n"), "{o}"); assert!(e.contains("skipped app.log: ") && e.contains("--exclude"), "{e}");
     assert_eq!(t.ok(&["ls", "x.glass"]).lines().count(), 6); let size: u64 = t.ok(&["wc", "--fast", "x.glass"]).lines().last().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
     let (o, _) = t.ends(&["pack", "d", "-o", "y.glass", "--json"], 1); assert!(o.contains(&format!("\"files\":6,\"bytes\":{size},")) && o.contains("\"skipped_or_changed\":2,\"unreadable\":2}"), "{o}");
@@ -101,7 +101,7 @@ impl Dir {
         if run.is_empty() { return } let o = self.shell(run); assert!(o.status.success(), "{run} {}", text(&o.stderr));
     }
     /// In a shell in which `glass` is this program.
-    fn shell(&self, line: &str) -> Output { let mut c = Command::new("bash"); c.args(["-c", &format!("glass() {{ \"$GLASS_PROGRAM\" \"$@\"; }}; {line}")]).env("GLASS_PROGRAM", program()).env("XDG_CONFIG_HOME", self.at("home")).current_dir(&self.0).stdin(Stdio::null()); c.output().unwrap() }
+    fn shell(&self, line: &str) -> Output { let mut c = sys::bash(&format!("glass() {{ \"$GLASS_PROGRAM\" \"$@\"; }}; {line}")); c.env("GLASS_PROGRAM", program()).env("XDG_CONFIG_HOME", self.at("home")).current_dir(&self.0).stdin(Stdio::null()); c.output().unwrap() }
 }
 
 /// Words and options that do not exist lead to the one that was meant, or to nothing.
@@ -179,7 +179,7 @@ impl Dir {
 
 /// A folder stands for all files in it, as '<folder>/**' does; but the name of a file comes first.
 #[test] fn folders_by_name() {
-    let t = project("folders"); t.put("f/a/x", "x\n"); t.put("f/a/b/y", "y\n"); t.put("f/a.b", "z\n"); t.put("f/b/a", "file\n"); t.put("f/s p/[1]/q", "q\n"); fs::create_dir_all(t.at("f/none/in")).unwrap(); std::os::unix::fs::symlink("a", t.at("f/link")).unwrap(); t.ok(&["pack", "f"]);
+    let t = project("folders"); t.put("f/a/x", "x\n"); t.put("f/a/b/y", "y\n"); t.put("f/a.b", "z\n"); t.put("f/b/a", "file\n"); t.put("f/s p/[1]/q", "q\n"); fs::create_dir_all(t.at("f/none/in")).unwrap(); sys::symlink("a", t.at("f/link")).unwrap(); t.ok(&["pack", "f"]);
     for (c, o) in [("cat", &[][..]), ("cat", &["-L", "1"]), ("head", &[]), ("tail", &["-1"]), ("slice", &["-L", "1"]), ("wc", &[]), ("wc", &["-l"]), ("cat", &["--json"])] {
         let r = |f: &[&str]| t.ok(&[&[c, "f.glass"], f, o].concat()); for f in ["a", "a/", "./a", "/a", "a//"] { assert_eq!(r(&[f]), r(&["a/**"]), "{c} {f}") } assert_eq!(r(&["a/b"]), r(&["a/b/y"])); assert_eq!(r(&["b", "a"]), r(&["b/a", "a/**"])); assert_eq!(r(&["s p/[1]"]), r(&["s p/[1]/q"])); assert_eq!(t.ok(&[&[c, "f.glass:a"], o].concat()), r(&["a"]));
         assert!(t.ends(&[&[c, "f.glass", "none"], o].concat(), 2).1.contains("the folder none holds no files")); assert!(t.ends(&[&[c, "f.glass", "link"], o].concat(), 2).1.contains("link is a link to a")); t.ends(&[&[c, "f.glass", "a.b/"], o].concat(), 2);

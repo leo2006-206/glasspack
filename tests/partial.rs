@@ -1,7 +1,9 @@
 //! The working folder of `unpack`: only what glasspack can prove to be its own left-over is deleted, however it is called.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
-use std::{collections::BTreeMap, fs, os::unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt}, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, time::{Duration, Instant}};
 
+mod sys;
+use sys::{go_on, pause, symlink, Meta};
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("partial-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
@@ -20,7 +22,7 @@ impl Dir {
     fn stopped(&self, a: &[&str], p: &str) -> Child {
         for _ in 0..50 {
             let mut c = self.cmd(a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); let files = self.at(p).join("files");
-            while c.try_wait().unwrap().is_none() { if fs::read_dir(&files).is_ok_and(|mut d| d.next().is_some()) { signal(&c, libc::SIGSTOP); std::thread::sleep(Duration::from_millis(5)); if files.exists() { return c } signal(&c, libc::SIGCONT) } }
+            while c.try_wait().unwrap().is_none() { if fs::read_dir(&files).is_ok_and(|mut d| d.next().is_some()) { pause(&c); std::thread::sleep(Duration::from_millis(5)); if files.exists() { return c } go_on(&c) } }
             clean(&self.at(a.last().unwrap())); // it was too quick
         }
         panic!("{a:?} was never seen at work in {p}")
@@ -29,13 +31,12 @@ impl Dir {
     fn killed(&self, a: &[&str], p: &str) { let mut c = self.stopped(a, p); c.kill().unwrap(); c.wait().unwrap(); }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
-fn signal(c: &Child, s: i32) { unsafe { libc::kill(c.id() as i32, s); } }
 /// Everything below a folder: permissions, time, inode, content.
 fn state(p: &Path) -> BTreeMap<PathBuf, (u32, i64, i64, u64, Vec<u8>)> {
     let mut v = BTreeMap::new(); let mut todo = vec![p.to_path_buf()];
-    while let Some(d) = todo.pop() { let m = fs::symlink_metadata(&d).unwrap(); let b = if m.is_dir() { todo.extend(fs::read_dir(&d).unwrap().map(|e| e.unwrap().path())); vec![] } else { fs::read(&d).unwrap_or_default() }; v.insert(d, (m.mode(), m.mtime(), m.mtime_nsec(), m.ino(), b)); } v
+    while let Some(d) = todo.pop() { let m = fs::symlink_metadata(&d).unwrap(); let ino = sys::ino(&d); let b = if m.is_dir() { todo.extend(fs::read_dir(&d).unwrap().map(|e| e.unwrap().path())); vec![] } else { fs::read(&d).unwrap_or_default() }; v.insert(d, (m.mode(), m.mtime(), m.mtime_nsec(), ino, b)); } v
 }
 
 /// A folder of the user's that has the name of the working folder was deleted with all that was in it.
@@ -45,7 +46,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
 #[test] fn a_folder_of_the_user_stays() {
     let t = Dir::new("mine"); t.put("d/a.log", "one\n"); t.put("d/in/b.log", "two\n"); t.ok(&["pack", "d"]);
     for (old, dest) in [("o/.glass-partial", "o"), ("new.glass-partial", "new"), ("far/new.glass-partial", "far/new/")] {
-        t.put(&format!("{old}/precious.txt"), "mine\n"); t.put(&format!("{old}/files/deep/x"), "mine too\n"); t.put(&format!("{old}-2/also"), "mine\n"); fs::set_permissions(t.at(old), fs::Permissions::from_mode(0o750)).unwrap();
+        t.put(&format!("{old}/precious.txt"), "mine\n"); t.put(&format!("{old}/files/deep/x"), "mine too\n"); t.put(&format!("{old}-2/also"), "mine\n"); sys::chmod(t.at(old), 0o750).unwrap();
         let before = (state(&t.at(old)), state(&t.at(&format!("{old}-2")))); let e = t.notes(&["unpack", "d.glass", "-o", dest]); assert!(e.contains(&format!("{old} stays as it is")) && e.contains(".glass-partial-2 stays"), "{e}");
         assert!(before == (state(&t.at(old)), state(&t.at(&format!("{old}-2"))))); assert_eq!(fs::read(t.at(dest).join("in/b.log")).unwrap(), b"two\n"); assert!(!t.at(&format!("{old}-3")).exists());
     }
@@ -58,9 +59,9 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
 #[test] fn what_only_looks_like_a_left_over() {
     let t = Dir::new("alike"); t.put("d/a", "1\n"); t.ok(&["pack", "d"]); t.large(); t.put("k/mine", "m"); t.killed(&["unpack", "s.glass", "-o", "k"], "k/.glass-partial");
     t.put("away/x", "far\n"); t.put("file/.glass-partial", "a file\n"); fs::create_dir_all(t.at("empty/.glass-partial")).unwrap(); fs::create_dir(t.at("link")).unwrap(); symlink("../away", t.at("link/.glass-partial")).unwrap();
-    assert!(Command::new("cp").args(["-a", "k", "copy"]).current_dir(&t.0).status().unwrap().success()); t.put("text/.glass-partial/glass-unpack.txt", "working folder of glass unpack, inode 1\n"); fs::create_dir_all(t.at("pipe/.glass-partial")).unwrap(); assert!(Command::new("mkfifo").arg(t.at("pipe/.glass-partial/glass-unpack.txt")).status().unwrap().success());
+    sys::copy_all(&t.at("k"), &t.at("copy")); t.put("text/.glass-partial/glass-unpack.txt", "working folder of glass unpack, inode 1\n"); fs::create_dir_all(t.at("pipe/.glass-partial")).unwrap(); let pipe = sys::fifo(t.at("pipe/.glass-partial/glass-unpack.txt"));
     for d in ["file", "empty", "link", "copy", "text"] { let p = t.at(d).join(".glass-partial"); let before = state(&p); t.ok(&["unpack", "d.glass", "-o", d]); assert!(before == state(&p), "{d}"); assert_eq!(fs::read(t.at(d).join("a")).unwrap(), b"1\n"); }
-    t.ok(&["unpack", "d.glass", "-o", "pipe"]); assert!(t.at("pipe/.glass-partial/glass-unpack.txt").exists()); assert_eq!(fs::read(t.at("away/x")).unwrap(), b"far\n");
+    t.ok(&["unpack", "d.glass", "-o", "pipe"]); assert!(!pipe || t.at("pipe/.glass-partial/glass-unpack.txt").exists()); assert_eq!(fs::read(t.at("away/x")).unwrap(), b"far\n");
 }
 /// What a killed run left is removed by the next one; but nothing that somebody put beside it.
 #[test] fn a_left_over_of_ours_goes() {
@@ -95,7 +96,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
         if dest != "n" { t.put(&format!("{dest}/mine"), "m\n") } if dest == "m" { t.put("m/.glass-partial/precious", "mine\n") } // here both have to take another name
         let mut c = t.stopped(&["unpack", "s.glass", "-o", dest], p); let was = t.names(p);
         for a in ["e.glass", "d.glass", "s.glass"] { let e = t.err(&["unpack", a, "-o", dest], "busy"); assert!(e.contains("wait until it is done"), "{e}"); } assert_eq!(t.names(p), was);
-        signal(&c, libc::SIGCONT); assert!(c.wait().unwrap().success()); let v = t.run(&["verify", "s.glass", dest, "--json"]); assert!(text(&v.stdout).lines().last().unwrap().contains("\"changed\":0"), "{}", text(&v.stdout)); assert!(!t.at(p).exists());
+        go_on(&c); assert!(c.wait().unwrap().success()); let v = t.run(&["verify", "s.glass", dest, "--json"]); assert!(text(&v.stdout).lines().last().unwrap().contains("\"changed\":0"), "{}", text(&v.stdout)); assert!(!t.at(p).exists());
         if dest != "n" { assert_eq!(fs::read(t.at(dest).join("mine")).unwrap(), b"m\n") }
     }
     assert_eq!(fs::read(t.at("m/.glass-partial/precious")).unwrap(), b"mine\n");
@@ -127,7 +128,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
 }
 /// A folder that its owner cannot write to, and long names: the working folder must not be in the way of them.
 #[test] fn odd_folders() {
-    let t = Dir::new("odd"); t.put("d/a", "1\n"); fs::set_permissions(t.at("d"), fs::Permissions::from_mode(0o555)).unwrap(); t.ok(&["pack", "d"]); t.ok(&["unpack", "d.glass", "-o", "new"]); assert_eq!(fs::metadata(t.at("new")).unwrap().mode() & 0o777, 0o555); assert!(!t.at("new.glass-partial").exists());
+    let t = Dir::new("odd"); t.put("d/a", "1\n"); sys::chmod(t.at("d"), 0o555).unwrap(); t.ok(&["pack", "d"]); t.ok(&["unpack", "d.glass", "-o", "new"]); assert_eq!(fs::metadata(t.at("new")).unwrap().mode() & 0o777, if cfg!(windows) { 0o755 } else { 0o555 }); assert!(!t.at("new.glass-partial").exists());
     let long = "n".repeat(255); t.ok(&["unpack", "d.glass", "-o", &long]); assert_eq!(fs::read(t.at(&long).join("a")).unwrap(), b"1\n"); assert!(t.names("").iter().all(|n| !n.contains("partial")));
-    fs::DirBuilder::new().mode(0o555).create(t.at("shut")).unwrap(); if unsafe { libc::geteuid() } != 0 { let e = t.err(&["unpack", "d.glass", "-o", "shut/x"], "io"); assert!(e.contains("shut/x.glass-partial"), "{e}") }
+    fs::create_dir(t.at("shut")).unwrap(); sys::chmod(t.at("shut"), 0o555).unwrap(); if sys::rights() { let e = t.err(&["unpack", "d.glass", "-o", "shut/x"], "io"); assert!(e.contains("shut/x.glass-partial"), "{e}") }
 }

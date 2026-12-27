@@ -1,5 +1,7 @@
 //! What packing and reading really take, libsais included, beside what `memory` promises. Alone in its file: it measures the whole process.
 //! It stands here and not beside the coder, for glasspack has its own way to ask the system for memory and to give it back (`mem.rs`).
+//! Only Linux tells the highest memory anew after a while. What the reader takes is counted on every system by `text_hostile.rs`, what the program takes by the tests with `--memory`.
+#![cfg(target_os = "linux")]
 use glasspack::text::{self, memory};
 
 #[global_allocator]
@@ -14,7 +16,6 @@ fn reset() -> usize {
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
     peak()
 }
-#[cfg(target_os = "linux")]
 #[test]
 fn promise() {
     let mut x = 88172645463325252u64;

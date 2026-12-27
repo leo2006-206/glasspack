@@ -1,7 +1,9 @@
 //! What the two reviews of 2026-12-26 found. `GLASS_BIN=/path/to/other/glass` runs them
 //! on another build: on the one before, each fails.
-use std::{ffi::{OsStr, OsString}, fs, io::Write, os::unix::ffi::OsStringExt, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+#![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
+use std::{ffi::{OsStr, OsString}, fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 
+mod sys;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("review2-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
@@ -19,10 +21,10 @@ impl Dir {
     /// Fails with exit code 2 and this code; returns what it says.
     fn err(&self, a: &[&str], code: &str) -> String { let o = self.run(a); let e = text(&o.stderr); assert_eq!(o.status.code(), Some(2), "{a:?} {} {e}", text(&o.stdout)); assert!(e.contains(&format!("error[{code}]")), "{e}"); e }
     /// The same on a terminal.
-    fn screen(&self, line: &str) -> String { let c = self.cmd::<&str>(&[]); let exe = c.get_program().to_str().unwrap().to_string(); text(&Command::new("script").args(["-qec", &line.replace("glass ", &format!("'{exe}' ")), "/dev/null"]).current_dir(&self.0).stdin(Stdio::null()).output().unwrap().stdout) }
+    #[cfg(unix)] fn screen(&self, line: &str) -> String { let c = self.cmd::<&str>(&[]); let exe = c.get_program().to_str().unwrap().to_string(); text(&sys::script(&line.replace("glass ", &format!("'{exe}' "))).current_dir(&self.0).stdin(Stdio::null()).output().unwrap().stdout) }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 const MARK: &str = "\u{feff}";
 
@@ -59,7 +61,8 @@ const MARK: &str = "\u{feff}";
 /// An archive that was made by hand: its index says 6 lines of a file with 5. `query` panicked, `verify` said ok.
 #[test] fn more_lines_than_there_are() {
     let t = Dir::new("lines"); let b64 = "iXRmcw0KAwoBAgADKUciigEAACi1L/0gRwUBAMAtAQUsAQEAAQAIYTt4LGIsYwpJLkkuSS4CAOBstDotKLUv/SCKzQAAUAABAAIAAQAOuQMFAPUiXxAgJnPBQUKACAQEAQH9AwABAQAAAQEFAAUFdC5jc3YAAQEDAAICtAMAAgLZAgAFBay1+rINAAQEjjdJMgAEBIYT5qsAAQEAAAABAS4AAA0NCFbZAgNmP5KNQ7muswAICAQGenN0ZDo5AF4AAAAAAAAAYAAAAAAAAAA0AAAAAAAAAN8xY3h3YFxpdGZzLWVuZAo=";
-    let mut c = Command::new("base64").arg("-d").stdin(Stdio::piped()).stdout(fs::File::create(t.at("h.glass")).unwrap()).spawn().unwrap(); c.stdin.take().unwrap().write_all(b64.as_bytes()).unwrap(); assert!(c.wait().unwrap().success());
+    let of = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|&x| x == c).unwrap_or(0) as u32; let end = b64.trim_end_matches('=').len() * 3 / 4;
+    let mut b: Vec<u8> = b64.as_bytes().chunks(4).flat_map(|c| (c.iter().fold(0, |x, &c| x << 6 | of(c)) << 8).to_be_bytes().into_iter().take(3).collect::<Vec<u8>>()).collect(); b.truncate(end); t.put("h.glass", b);
     t.err(&["query", "h.glass"], "damaged"); t.err(&["verify", "h.glass"], "damaged"); t.put("d/t.csv", t.run(&["cat", "h.glass"]).stdout); t.err(&["verify", "h.glass", "d"], "damaged");
 }
 /// Only the first mark of a file is none of its text.
@@ -74,7 +77,7 @@ const MARK: &str = "\u{feff}";
     let every = |g: &[&str], want: &[&str]| {
         let list = |s: String| { let mut v: Vec<String> = s.lines().map(|l| l.to_string()).collect(); v.sort(); v }; let with = |a: &[&str]| t.ok(&[a, g].concat()); let mut want: Vec<String> = want.iter().map(|s| s.to_string()).collect(); want.sort();
         assert_eq!(list(with(&["ls", "d.glass"])), want, "ls {g:?}"); assert_eq!(list(with(&["grep", "-l", "ms", "d.glass"])), want, "grep {g:?}"); let q = with(&["query", "d.glass", "--select", "_file"]); assert_eq!(list(q.strip_prefix("_file\n").unwrap().into()), want, "query {g:?}");
-        assert!(with(&["schema", "d.glass"]).contains(&format!("csv: {} file", want.len())), "schema {g:?}"); let _ = fs::remove_dir_all(t.at("o")); t.ok(&[&["unpack", "d.glass"], g, &["-o", "o"]].concat()); let found = text(&Command::new("find").args([".", "-type", "f", "-printf", "%P\\n"]).current_dir(t.at("o")).output().unwrap().stdout); assert_eq!(list(found), want, "unpack {g:?}");
+        assert!(with(&["schema", "d.glass"]).contains(&format!("csv: {} file", want.len())), "schema {g:?}"); let _ = fs::remove_dir_all(t.at("o")); t.ok(&[&["unpack", "d.glass"], g, &["-o", "o"]].concat()); assert_eq!(sys::files(&t.at("o")), want, "unpack {g:?}");
     };
     every(&["t.csv"], &["t.csv"]); every(&["/t.csv"], &["t.csv"]); every(&["./t.csv"], &["t.csv"]); every(&["web/t.csv"], &["web/t.csv"]); every(&["web"], &["web/t.csv", "web/in/t.csv"]); every(&["web/"], &["web/t.csv", "web/in/t.csv"]); every(&["web", "t.csv"], &["t.csv", "web/t.csv", "web/in/t.csv"]);
     every(&["**/t.csv"], &["t.csv", "web/t.csv", "web/in/t.csv", "old/web/t.csv"]); every(&["x.csv"], &["old/x.csv"]); every(&["in"], &["web/in/t.csv"]); every(&["t.csv", "o*"], &["t.csv", "old/web/t.csv", "old/x.csv"]); every(&["*.csv"], &["t.csv", "web/t.csv", "web/in/t.csv", "old/web/t.csv", "old/x.csv"]);
@@ -82,8 +85,9 @@ const MARK: &str = "\u{feff}";
     // as `cat`, `wc` and `rm` do it
     assert_eq!(t.ok(&["wc", "--fast", "d.glass", "t.csv"]).split_whitespace().last(), Some("t.csv")); t.ok(&["rm", "d.glass", "web"]); every(&["web"], &["old/web/t.csv"]); assert_eq!(t.ok(&["ls", "d.glass", "t.csv"]), "t.csv\n");
 }
-#[test] fn names_that_are_not_utf8() {
-    let t = Dir::new("latin"); let name = OsString::from_vec(b"caf\xe9.txt".to_vec()); fs::create_dir(t.at("d")).unwrap(); fs::write(t.at("d").join(&name), "hello 5\n").unwrap(); t.put("d/b.txt", "hello 6\n"); t.ok(&["pack", "d"]); let n = &name[..];
+/// Only Linux: other disks refuse such names
+#[cfg(target_os = "linux")] #[test] fn names_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStringExt; let t = Dir::new("latin"); let name = OsString::from_vec(b"caf\xe9.txt".to_vec()); fs::create_dir(t.at("d")).unwrap(); fs::write(t.at("d").join(&name), "hello 5\n").unwrap(); t.put("d/b.txt", "hello 6\n"); t.ok(&["pack", "d"]); let n = &name[..];
     for a in [&["grep", "hello", "d.glass"][..], &["ls", "d.glass"], &["schema", "d.glass"], &["query", "--parse", "hello {n}", "d.glass"], &["unpack", "-o", "o", "d.glass"]] { let mut v: Vec<&OsStr> = a.iter().map(OsStr::new).collect(); v.push(n); let o = t.run(&v); assert_eq!(o.status.code(), Some(0), "{a:?} {}", text(&o.stderr)); assert!(!text(&o.stdout).contains("6\n") && !text(&o.stdout).contains("b.txt"), "{a:?}") }
     assert_eq!(fs::read_dir(t.at("o")).unwrap().count(), 1); let no = OsString::from_vec(b"x\xe9".to_vec()); let o = t.run(&[OsStr::new("ls"), OsStr::new("d.glass"), &no]); assert!(o.status.code() == Some(2) && text(&o.stderr).contains("no-match")); assert_eq!(t.run(&["ls", "d.glass", "caf?.txt"]).stdout, b"caf\xe9.txt\n");
 }
@@ -147,7 +151,7 @@ const MARK: &str = "\u{feff}";
     let t = Dir::new("advice"); t.put("d/a.csv", "ms\n1\n"); t.put("d/b.csv", "ms\n2\n"); t.ok(&["pack", "d"]); t.put("locked.glass", fs::read(t.at("d.glass")).unwrap()); let fix = |a: &[&str]| { let o = t.run(a); assert_eq!(o.status.code(), Some(2), "{a:?}"); text(&o.stderr).split("fix: ").nth(1).unwrap_or("").trim_end().to_string() };
     for w in ["restore", "rename", "mv", "move", "recover", "replace", "untar"] { let f = fix(&[w, "d.glass", "a.csv"]); assert!(!f.contains("mean") && f.contains("glass "), "{w}: {f}") } assert!(fix(&["l", "d.glass"]).contains("glass ls ")); assert!(fix(&["-tf", "d.glass"]).contains("glass ls ")); assert!(!fix(&["-y", "d.glass"]).contains("help d.glass"));
     let f = fix(&["query", "d.glass", "a.csv", "ms > 0"]); assert!(f.ends_with("glass query d.glass a.csv --where 'ms > 0'"), "{f}"); let f = fix(&["query", "d.glass", "select(.ms > 0)"]); assert!(f.ends_with("--where '.ms > 0'"), "{f}"); assert!(!fix(&["query", "d.glass", "map(.ms) = ("]).contains("--where 'map"));
-    assert!(fix(&["grep", "x", "d.glass", "locked.glass"]).contains("another archive")); assert!(fix(&["grep", "-o", "x", "d.glass"]).contains("glass cat ARCHIVE '*' | grep -o")); fs::set_permissions(t.at("locked.glass"), std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap(); if fs::File::open(t.at("locked.glass")).is_err() { assert_eq!(fix(&["ls", "locked.glass"]), "") }
+    assert!(fix(&["grep", "x", "d.glass", "locked.glass"]).contains("another archive")); assert!(fix(&["grep", "-o", "x", "d.glass"]).contains("glass cat ARCHIVE '*' | grep -o")); sys::chmod(t.at("locked.glass"), 0).unwrap(); if fs::File::open(t.at("locked.glass")).is_err() { assert_eq!(fix(&["ls", "locked.glass"]), "") }
     for a in [&["pack", "d", "-o", "x.glass", "-j", "-1"][..], &["grep", "ms", "d.glass", "--threads", "0"], &["cat", "d.glass", "a.csv", "-j0"]] { assert!(t.err(a, "usage").contains("a number from 1"), "{a:?}") } for a in [&["ls", "d.glass"][..], &["info", "d.glass"], &["wc", "--fast", "d.glass"]] { t.err(&[a, &["--memory", "1K"]].concat(), "memory"); t.ok(&[a, &["--memory", "10M"]].concat()); }
 }
 /// Fewer threads than allowed are worth a note only if more would have had something to do.
@@ -155,16 +159,19 @@ const MARK: &str = "\u{feff}";
     let t = Dir::new("threads"); t.put("d/a.csv", "ms\n1\n2\n"); t.ok(&["pack", "d", "--small"]); for a in [&["query", "d.glass", "--sort", "ms"][..], &["schema", "d.glass"], &["verify", "d.glass"], &["cat", "d.glass"]] { let (_, e) = t.both(&[a, &["-j", "900", "--memory", "3G"]].concat()); assert_eq!(e, "", "{a:?}") }
 }
 /// Names of files can hold what a terminal takes for commands.
-#[test] fn names_on_a_terminal() {
-    if Command::new("script").arg("--version").output().is_err() { return } let t = Dir::new("tty"); t.put("d/\u{1b}]0;TITLE\u{7}a.txt", "hit\nnot\n"); t.put("d/b", "x\n"); t.ok(&["pack", "d"]);
+/// Only Unix: on Windows no file can have such a name
+#[cfg(unix)] #[test] fn names_on_a_terminal() {
+    if Command::new("script").arg("--version").stdin(Stdio::null()).output().is_err() { return } let t = Dir::new("tty"); t.put("d/\u{1b}]0;TITLE\u{7}a.txt", "hit\nnot\n"); t.put("d/b", "x\n"); t.ok(&["pack", "d"]);
     for a in ["glass grep hit d.glass", "glass grep -c hit d.glass", "glass grep -l hit d.glass", "glass cat d.glass", "glass grep -C1 hit d.glass"] { let s = t.screen(a); assert!(s.contains("?]0;TITLE?a.txt") && !s.contains('\u{1b}'), "{a}: {s:?}") } assert!(t.ok(&["grep", "hit", "d.glass"]).contains('\u{1b}')); // in a pipe as it is
 }
-#[test] fn a_closed_input() {
+/// Only Unix: a shell that closes it
+#[cfg(unix)] #[test] fn a_closed_input() {
     let t = Dir::new("closed"); let exe = t.cmd::<&str>(&[]).get_program().to_str().unwrap().to_string(); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); let size = fs::metadata(t.at("d.glass")).unwrap().len();
-    for a in ["pack - --name a -o a.glass", "add d.glass - --name a"] { let o = Command::new("sh").arg("-c").arg(format!("'{exe}' {a} <&-")).current_dir(&t.0).output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a}"); assert!(text(&o.stderr).contains("cannot be read")) } assert!(!t.at("a.glass").exists()); assert_eq!(fs::metadata(t.at("d.glass")).unwrap().len(), size);
+    for a in ["pack - --name a -o a.glass", "add d.glass - --name a"] { let o = sys::sh(&format!("'{exe}' {a} <&-")).current_dir(&t.0).output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a}"); assert!(text(&o.stderr).contains("cannot be read")) } assert!(!t.at("a.glass").exists()); assert_eq!(fs::metadata(t.at("d.glass")).unwrap().len(), size);
     t.ok(&["pack", "-", "--name", "a", "-o", "a.glass"]); assert_eq!(t.ok(&["wc", "--fast", "a.glass"]).split_whitespace().next(), Some("0")); // an empty one is none that is closed
 }
-#[test] fn nothing_to_add() {
-    let t = Dir::new("nothing"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); assert!(Command::new("mkfifo").arg(t.at("pipe")).status().unwrap().success()); let old = fs::read(t.at("d.glass")).unwrap();
+/// Only Unix: a pipe with a name
+#[cfg(unix)] #[test] fn nothing_to_add() {
+    let t = Dir::new("nothing"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); sys::fifo(t.at("pipe")); let old = fs::read(t.at("d.glass")).unwrap();
     for a in [&["add", "d.glass", "pipe"][..], &["add", "d.glass", "pipe", "--at", "new"]] { let o = t.run(a); assert_eq!(o.status.code(), Some(1)); assert!(text(&o.stderr).contains("skipped pipe")); assert!(fs::read(t.at("d.glass")).unwrap() == old, "{a:?}") }
 }

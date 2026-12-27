@@ -1,5 +1,7 @@
 //! Adding, replacing the originals, other backends, the config file. Through the program.
-use std::{ffi::OsStr, fs, io::Write, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}}}, path::{Path, PathBuf}, process::{Command, Output}};
+use std::{ffi::OsStr, fs, io::Write, path::{Path, PathBuf}, process::{Command, Output}};
+mod sys;
+use sys::{same, symlink, Meta};
 
 struct Dir(PathBuf);
 impl Dir {
@@ -13,10 +15,7 @@ macro_rules! glass { ($d:expr, $($a:expr),*) => { $d.run(&[$(AsRef::<OsStr>::as_
 fn ok(o: Output) -> String { assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).into_owned() }
 fn err(o: Output, code: &str) -> String { let e = String::from_utf8_lossy(&o.stderr).into_owned(); assert_eq!(o.status.code(), Some(2), "{e}"); assert!(e.contains(&format!("error[{code}]")), "{e}"); e }
 fn put(p: &Path, b: impl AsRef<[u8]>) { fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, b).unwrap() }
-fn listing(p: &Path) -> String {
-    let o = Command::new("bash").args(["-c", "find . -mindepth 1 \\( -type d -printf '%P d %m %T@\\n' -o -printf '%P %y %m %s %T@ %l\\n' \\) | sort"]).current_dir(p).output().unwrap(); String::from_utf8_lossy(&o.stdout).into_owned()
-}
-fn same(a: &Path, b: &Path) { assert_eq!(listing(a), listing(b)); let o = Command::new("diff").args(["-r", "--no-dereference"]).arg(a).arg(b).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout)) }
+fn listing(p: &Path) -> String { String::from_utf8_lossy(&sys::listing(p)).into_owned() }
 fn log(from: u64, to: u64) -> String { (from..to).map(|i| format!("2026-12-22T10:{:02}:{:02} [{}] request {i} took {} ms\n", i / 60 % 60, i % 60, ["INFO", "WARN"][(i * 7 % 11 == 0) as usize], i * 7919 % 977)).collect() }
 fn csv(seed: u64, n: u64) -> String { let mut s = "id,ms,host\n".to_string(); s.extend((0..n).map(|i| format!("{i},{},h{}\n", (i ^ seed).wrapping_mul(0x9E3779B97F4A7C15) >> 50, i % 5))); s }
 fn noise(n: usize) -> Vec<u8> { let mut x = 88172645463325252u64; (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 24) as u8 }).collect() }
@@ -39,7 +38,7 @@ fn grows(name: &str, backend: &str) {
         // searching uses the lines the index gives, so compare with grep on the files
         for p in ["took 97 ms", "WARN", "^y", "h3$", "x 2"] {
             let mut a: Vec<String> = ok(glass!(t, "grep", p, "src.glass", "--all")).lines().map(str::to_string).collect();
-            let o = Command::new("grep").args(["-rnE", "--exclude=bin", "--exclude=now", p, "."]).current_dir(&s).output().unwrap(); let mut b: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l[2..].to_string()).collect();
+            let mut b = sys::grep(p, &s, &["bin", "now"]);
             a.sort(); b.sort(); assert!(a == b, "{p}: {} and {} lines", a.len(), b.len());
         }
         assert_eq!(ok(glass!(t, "cat", "src.glass", "app.log", "--lines", "90001:90002")), log(90_000, 90_002)); assert_eq!(ok(glass!(t, "query", "src.glass", "b*/copy.csv", "--where", "id = 7", "--count")).trim(), round.to_string());
@@ -59,15 +58,15 @@ fn grows(name: &str, backend: &str) {
     put(&t.at("x/new.log"), "n 1\n"); put(&t.at("x/dir/in.log"), "i 1\n"); put(&t.at("y/new.log"), "other\n");
     ok(glass!(t, "add", "src.glass", "x/new.log", "x/dir/")); ok(glass!(t, "add", "src.glass", "y/new.log", "--at", "./p/q/")); ok(glass!(t, "add", "src.glass", "x/.", "--at", "all"));
     assert_eq!(ok(glass!(t, "ls", "src.glass")), "a.log\nall/dir/in.log\nall/new.log\nd/b.log\ndir/in.log\nnew.log\np/q/new.log\n");
-    ok(glass!(t, "unpack", "src.glass", "-o", "out")); assert_eq!(fs::metadata(t.at("out/p/q")).unwrap().permissions().mode() & 0o777, 0o755);
+    ok(glass!(t, "unpack", "src.glass", "-o", "out")); assert_eq!(fs::metadata(t.at("out/p/q")).unwrap().mode() & 0o777, 0o755);
     let all = fs::read(t.at("src.glass")).unwrap();
     assert!(err(glass!(t, "add", "src.glass", "src"), "which").contains("src/.")); err(glass!(t, "add", "src.glass", "y/new.log"), "exists"); err(glass!(t, "add", "src.glass", "x/new.log", "y/new.log", "--at", "z"), "repeated");
     err(glass!(t, "add", "src.glass", "nope"), "io"); err(glass!(t, "add", "src.glass", "x/new.log", "--at", "../up"), "name"); err(glass!(t, "add", "src.glass", "x/new.log", "--at", "a.log"), "conflict"); err(glass!(t, "add", "src.glass", "x/new.log", "--at", "a.log", "--force"), "conflict");
     put(&t.at("z/d"), "a file\n"); err(glass!(t, "add", "src.glass", "z/d", "--force"), "conflict"); put(&t.at("z/p"), "a file\n"); err(glass!(t, "add", "src.glass", "z/p", "--force"), "conflict");
     err(glass!(t, "add", "src.glass", "x/new.log", "--at", "m", "--memory", "20M"), "memory");
-    let f = fs::File::open(t.at("src.glass")).unwrap(); unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }; err(glass!(t, "add", "src.glass", "y/new.log", "--at", "w"), "busy"); drop(f);
-    if unsafe { libc::geteuid() } != 0 { // a new version that cannot be read must not push out the old one
-        put(&t.at("src/a.log"), log(0, 90)); put(&t.at("src/more.log"), log(0, 99)); fs::set_permissions(t.at("src/a.log"), fs::Permissions::from_mode(0)).unwrap();
+    let f = fs::File::open(t.at("src.glass")).unwrap(); sys::lock(&f); err(glass!(t, "add", "src.glass", "y/new.log", "--at", "w"), "busy"); drop(f);
+    if sys::rights() { // a new version that cannot be read must not push out the old one
+        put(&t.at("src/a.log"), log(0, 90)); put(&t.at("src/more.log"), log(0, 99)); sys::chmod(t.at("src/a.log"), 0).unwrap();
         err(glass!(t, "add", "src.glass", "src/.", "--force"), "unreadable"); assert_eq!(ok(glass!(t, "cat", "src.glass", "a.log")), log(0, 50));
     }
     assert!(fs::read(t.at("src.glass")).unwrap() == all, "a refused add changed the archive");
@@ -98,7 +97,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
         err(glass!(t, "verify", "src.glass"), "unfinished");
         if i % 5 == 0 { assert_eq!(ok(glass!(t, "cat", "src.glass", "a.log")), log(0, 30_000)); err(glass!(t, "add", "src.glass", "src/.", "inner.glass"), "unfinished"); assert!(fs::read(t.at("src.glass")).unwrap() == new[..cut]); ok(glass!(t, "add", "src.glass", "src/.", "inner.glass", "--drop-unfinished")); assert!(fs::read(t.at("src.glass")).unwrap() == new, "the second try gave another archive") }
     }
-    let f = fs::File::open(t.at("src.glass")).unwrap(); unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+    let f = fs::File::open(t.at("src.glass")).unwrap(); sys::lock(&f);
     fs::OpenOptions::new().append(true).open(t.at("src.glass")).unwrap().write_all(b"more").unwrap(); let o = glass!(t, "verify", "src.glass"); assert_eq!(o.status.code(), Some(0)); assert!(String::from_utf8_lossy(&o.stderr).contains("another glasspack is changing"));
 }
 
@@ -108,17 +107,17 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     ok(glass!(t, "unpack", "src.glass")); assert_eq!(listing(&s), want);
     assert_eq!(glass!(t, "pack", "src", "--delete-originals", "--force").status.code(), Some(2)); err(glass!(t, "pack", "src", "--delete-originals"), "exists"); assert_eq!(listing(&s), want);
     // something that could not be packed: nothing goes
-    assert!(Command::new("mkfifo").arg(s.join("pipe")).status().unwrap().success()); let o = glass!(t, "pack", "src", "-o", "2.glass", "--delete-originals"); assert_eq!(o.status.code(), Some(1)); assert!(s.join("d/e/b.csv").exists()); fs::remove_file(s.join("pipe")).unwrap();
+    if sys::fifo(s.join("pipe")) { let o = glass!(t, "pack", "src", "-o", "2.glass", "--delete-originals"); assert_eq!(o.status.code(), Some(1)); assert!(s.join("d/e/b.csv").exists()); fs::remove_file(s.join("pipe")).unwrap() }
     // a link to the folder; and what an interrupted run leaves
     symlink("src", t.at("ln")).unwrap(); err(glass!(t, "pack", "ln", "--delete-originals"), "link"); fs::rename(&s, t.at("src.glass-deleting")).unwrap(); assert!(err(glass!(t, "pack", "src"), "io").contains("mv src.glass-deleting src")); fs::rename(t.at("src.glass-deleting"), &s).unwrap();
     // add: new and unchanged files go, the folder itself stays
     put(&s.join("new.log"), log(7, 700)); ok(glass!(t, "add", "src.glass", "src/.", "--force", "--delete-originals")); assert_eq!(fs::read_dir(&s).unwrap().count(), 0);
     ok(glass!(t, "unpack", "src.glass", "-o", "again")); assert_eq!(fs::read_to_string(t.at("again/new.log")).unwrap(), log(7, 700)); assert_eq!(fs::read_to_string(t.at("again/d/hard.log")).unwrap(), log(0, 5000));
     // same size and time as in the archive, other content: add takes it for unchanged, but it must not be deleted
-    put(&s.join("a.log"), log(0, 5000).replace("INFO", "OOPS")); assert!(Command::new("touch").arg("-r").arg(t.at("again/a.log")).arg(s.join("a.log")).status().unwrap().success());
+    put(&s.join("a.log"), log(0, 5000).replace("INFO", "OOPS")); sys::time_of(t.at("again/a.log"), s.join("a.log"));
     put(&s.join("z.log"), "z\n"); err(glass!(t, "add", "src.glass", "src/.", "--delete-originals"), "changed"); assert!(s.join("a.log").exists() && s.join("z.log").exists());
     // a folder nobody may delete from: everything is still there
-    if unsafe { libc::geteuid() } != 0 { fs::remove_file(s.join("a.log")).unwrap(); put(&t.at("ro/f.log"), "f\n"); fs::set_permissions(t.at("ro"), fs::Permissions::from_mode(0o555)).unwrap(); let o = glass!(t, "pack", "ro", "--delete-originals"); assert_eq!(o.status.code(), Some(1)); assert!(t.at("ro/f.log").exists()); fs::set_permissions(t.at("ro"), fs::Permissions::from_mode(0o755)).unwrap() }
+    if sys::rights() { fs::remove_file(s.join("a.log")).unwrap(); put(&t.at("ro/f.log"), "f\n"); sys::chmod(t.at("ro"), 0o555).unwrap(); let o = glass!(t, "pack", "ro", "--delete-originals"); assert_eq!(o.status.code(), Some(1)); assert!(t.at("ro/f.log").exists()); sys::chmod(t.at("ro"), 0o755).unwrap() }
 }
 
 #[test] fn commands_and_config() {
@@ -146,5 +145,4 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
         let h = xxhash_rust::xxh3::xxh3_64(&b[at..n - 16]); b[n - 16..n - 8].copy_from_slice(&h.to_le_bytes()); fs::write(t.at("bad.glass"), &b).unwrap();
         for o in [glass!(t, "verify", "bad.glass", "-j", "2"), glass!(t, "grep", "took 9", "bad.glass", "-c", "-j", "2"), glass!(t, "add", "bad.glass", "src/f5.log", "--at", "x", "-j", "2")] { let e = String::from_utf8_lossy(&o.stderr).into_owned(); assert!(matches!(o.status.code(), Some(0..=2)) && !e.contains("panicked"), "round {round}: {:?} {e}", o.status) }
     }
-    let _ = OsStr::from_bytes(b"");
 }

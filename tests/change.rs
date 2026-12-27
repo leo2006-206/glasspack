@@ -1,7 +1,9 @@
 //! `rm`, `compact`, `merge`: against a model, killed, without room on the disk, side by side, with damaged and made-up archives; and each point of INTERFACE.md, "Learned from the reviews".
 //! A longer random run, and one with files of many blocks: CHANGE_SEED=7 CHANGE_STEPS=2000 CHANGE_SIZE=20 cargo test --test change random_0
-use std::{collections::BTreeMap, fs::{self, File}, io::Read, os::unix::{fs::{MetadataExt, PermissionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant, SystemTime}};
+use std::{collections::BTreeMap, fs::{self, File}, io::Read, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant, SystemTime}};
 mod speed;
+mod sys;
+use sys::Meta;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -41,7 +43,7 @@ fn copy(from: &Path, to: &Path, over: bool) {
     for e in fs::read_dir(from).unwrap() {
         let p = e.unwrap().path(); let q = to.join(p.file_name().unwrap()); let m = fs::symlink_metadata(&p).unwrap(); if m.is_dir() { copy(&p, &q, over); continue }
         if fs::symlink_metadata(&q).is_ok() { if !over { continue } fs::remove_file(&q).unwrap() }
-        if m.is_symlink() { std::os::unix::fs::symlink(fs::read_link(&p).unwrap(), &q).unwrap(); continue } fs::copy(&p, &q).unwrap(); File::options().write(true).open(&q).unwrap().set_modified(m.modified().unwrap()).unwrap();
+        if m.is_symlink() { sys::symlink(fs::read_link(&p).unwrap(), &q).unwrap(); continue } fs::copy(&p, &q).unwrap(); File::options().write(true).open(&q).unwrap().set_modified(m.modified().unwrap()).unwrap();
     }
 }
 /// The archive holds what the model holds, and answers as it does.
@@ -81,9 +83,9 @@ fn random(seed: u64, steps: u64) {
             if end != "csv" && end != "bin" && d.roll(3) == 0 && !b.is_empty() { b.truncate(b.len() - (d.roll(20) as usize).min(b.len())) } // no line end
             let copy = end == "log" && d.roll(6) == 0 && !pool.is_empty(); if copy { b = d.of(pool).clone() } else if end == "log" { pool.push(b.clone()); if pool.len() > 12 { pool.remove(0); } }
             let folder = *d.of(&["", "", "web/", "web/deep/", "da ta/", "x[1]/"]); let name = format!("{folder}{}{}.{end}", d.of(&["f", "g[1]", "h", "ü-", "-m"]), if d.roll(4) == 0 { d.roll(6) } else { *n }); let name = if folder.is_empty() { name.trim_start_matches('-').to_string() } else { name };
-            t.put(&format!("in/{name}"), &b); let f = File::options().write(true).open(t.at("in").join(&name)).unwrap(); f.set_modified(SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000 + *n, 5)).unwrap(); f.set_permissions(fs::Permissions::from_mode(*d.of(&[0o644, 0o600, 0o755]))).unwrap();
+            t.put(&format!("in/{name}"), &b); let f = File::options().write(true).open(t.at("in").join(&name)).unwrap(); f.set_modified(SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000 + *n, 5)).unwrap(); sys::chmod(t.at("in").join(&name), *d.of(&[0o644, 0o600, 0o755])).unwrap();
         }
-        if d.roll(4) == 0 { *n += 1; std::os::unix::fs::symlink(format!("to-{n}"), t.at("in").join(format!("link{n}"))).unwrap() } if d.roll(5) == 0 { *n += 1; fs::create_dir(t.at("in").join(format!("empty{n}"))).unwrap() }
+        if d.roll(4) == 0 { *n += 1; sys::symlink(format!("to-{n}"), t.at("in").join(format!("link{n}"))).unwrap() } if d.roll(5) == 0 { *n += 1; fs::create_dir(t.at("in").join(format!("empty{n}"))).unwrap() }
     };
     let backends = ["zstd:9", "zstd:1", "xz:1", "lz4", "store", "cmd:gzip -1", "zstd:17", "xz:6", "small"];
     // a run that may have too little memory: then nothing has changed, and it is done again with more
@@ -172,12 +174,13 @@ fn seed(n: u64) -> u64 { std::env::var("CHANGE_SEED").ok().and_then(|s| s.parse:
     t.put("old.glass", [&b"\x89tfs\r\n\x02\n"[..], &good[8..good.len() - 9]].concat()); for a in [&["ls", "old.glass"][..], &["rm", "old.glass", "a"], &["compact", "old.glass"], &["merge", "old.glass", "e.glass", "-o", "o.glass"], &["add", "old.glass", "n.txt"]] { assert!(t.err(a, "format").contains("format 2")) } // another version of the format
 }
 /// `compact` keeps permissions, follows a link, refuses what is write-protected (I-7); keeps attributes; and does nothing if there is nothing to gain.
-#[test] fn compact_keeps_what_the_file_is() {
-    let t = Dir::new("file"); let mut d = Dice(3); t.put("d/a.log", log(&mut d, 5000)); t.put("d/b.log", log(&mut d, 5000)); t.ok(&["pack", "d", "-o", "real/d.glass"].map(|x| { if x == "pack" { fs::create_dir_all(t.at("real")).unwrap() } x })); std::os::unix::fs::symlink("real/d.glass", t.at("l.glass")).unwrap();
-    let mode = |m| fs::set_permissions(t.at("real/d.glass"), fs::Permissions::from_mode(m)).unwrap(); let is = || fs::metadata(t.at("real/d.glass")).unwrap();
-    let inode = is().ino(); let was = is().modified().unwrap(); assert!(t.ok(&["compact", "l.glass"]).contains("nothing to gain")); assert!(is().ino() == inode && is().modified().unwrap() == was);
+/// Only Unix: permissions and owner; what Windows keeps stands in `only_windows.rs`
+#[cfg(unix)] #[test] fn compact_keeps_what_the_file_is() {
+    let t = Dir::new("file"); let mut d = Dice(3); t.put("d/a.log", log(&mut d, 5000)); t.put("d/b.log", log(&mut d, 5000)); t.ok(&["pack", "d", "-o", "real/d.glass"].map(|x| { if x == "pack" { fs::create_dir_all(t.at("real")).unwrap() } x })); sys::symlink("real/d.glass", t.at("l.glass")).unwrap();
+    let mode = |m| sys::chmod(t.at("real/d.glass"), m).unwrap(); let is = || fs::metadata(t.at("real/d.glass")).unwrap();
+    let inode = sys::ino(t.at("real/d.glass")); let was = is().modified().unwrap(); assert!(t.ok(&["compact", "l.glass"]).contains("nothing to gain")); assert!(sys::ino(t.at("real/d.glass")) == inode && is().modified().unwrap() == was);
     let attr = Command::new("setfattr").args(["-n", "user.note", "-v", "mine"]).arg(t.at("real/d.glass")).status().is_ok_and(|s| s.success());
-    for (m, gone) in [(0o600, "a.log"), (0o640, "b.log"), (0o664, "x")] { if gone == "x" { t.put("x", "x\n"); t.put("y", "y\n"); t.ok(&["add", "l.glass", "x", "y"]); } mode(m); t.ok(&["rm", "l.glass", gone]); let i = is().ino(); t.ok(&["compact", "l.glass"]); assert_eq!(is().mode() & 0o7777, m); assert_ne!(is().ino(), i); assert!(fs::symlink_metadata(t.at("l.glass")).unwrap().is_symlink()); t.ok(&["verify", "l.glass"]); assert!(is().uid() == fs::metadata(t.at("x")).map_or(is().uid(), |m| m.uid())) }
+    for (m, gone) in [(0o600, "a.log"), (0o640, "b.log"), (0o664, "x")] { if gone == "x" { t.put("x", "x\n"); t.put("y", "y\n"); t.ok(&["add", "l.glass", "x", "y"]); } mode(m); t.ok(&["rm", "l.glass", gone]); let i = sys::ino(t.at("real/d.glass")); t.ok(&["compact", "l.glass"]); assert_eq!(is().mode() & 0o7777, m); assert_ne!(sys::ino(t.at("real/d.glass")), i); assert!(fs::symlink_metadata(t.at("l.glass")).unwrap().is_symlink()); t.ok(&["verify", "l.glass"]); assert!(is().uid() == fs::metadata(t.at("x")).map_or(is().uid(), |m| m.uid())) }
     if attr { assert!(text(&Command::new("getfattr").args(["-d"]).arg(t.at("real/d.glass")).output().unwrap().stdout).contains("user.note=\"mine\"")) }
     t.ok(&["add", "l.glass", "x"]); mode(0o444); if File::options().write(true).open(t.at("real/d.glass")).is_err() { t.err(&["compact", "l.glass"], "io"); t.err(&["rm", "l.glass", "x"], "io"); t.ok(&["compact", "l.glass", "-o", "c.glass"]); assert_eq!(fs::metadata(t.at("c.glass")).unwrap().mode() & 0o7777, 0o644 & 0o600 | 0o044) } mode(0o644);
     t.ok(&["rm", "l.glass", "x"]); fs::hard_link(t.at("real/d.glass"), t.at("hard.glass")).unwrap(); let old = t.get("hard.glass"); let o = t.run(&["compact", "l.glass"]); assert!(o.status.success() && text(&o.stderr).contains("other names")); assert!(t.get("hard.glass") == old);
@@ -197,9 +200,9 @@ fn seed(n: u64) -> u64 { std::env::var("CHANGE_SEED").ok().and_then(|s| s.parse:
 }
 /// `o`, which ends with the last of these blocks, with an index behind them.
 fn finished(o: Vec<u8>, w: glasspack::format::IndexWriter, format: u8, blocks: &[glasspack::format::Block], b: &glasspack::backend::Backend) -> Vec<u8> {
-    use std::{io::Read, os::unix::fs::FileExt, sync::atomic::{AtomicU32, Ordering::Relaxed}}; static N: AtomicU32 = AtomicU32::new(0); let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("finished-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    std::fs::write(&p, &o).unwrap(); let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&p).unwrap(); let _ = std::fs::remove_file(&p); f.write_all_at(&[format], 6).unwrap();
-    let (at, foot) = w.close(&f, glasspack::format::Close { format, blocks, backends: &[glasspack::format::Named::of(b)], by: b, at: o.len() as u64, old: None }).unwrap(); f.write_all_at(&foot, at).unwrap(); let mut v = vec![]; f.read_to_end(&mut v).unwrap(); v
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed}; use glasspack::os::At; static N: AtomicU32 = AtomicU32::new(0); let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("finished-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+    std::fs::write(&p, &o).unwrap(); let f = std::fs::OpenOptions::new().read(true).write(true).open(&p).unwrap(); f.write_all_at(&[format], 6).unwrap();
+    let (at, foot) = w.close(&f, glasspack::format::Close { format, blocks, backends: &[glasspack::format::Named::of(b)], by: b, at: o.len() as u64, old: None }).unwrap(); f.write_all_at(&foot, at).unwrap(); drop(f); let v = std::fs::read(&p).unwrap(); std::fs::remove_file(&p).unwrap(); v
 }
 /// An archive that names the same block many times: `compact` and `merge` made of 100 KB a file of 20 MB (I-9). And one whose pieces do not fit its lines.
 #[test] fn made_up_archives() {
@@ -229,11 +232,11 @@ fn finished(o: Vec<u8>, w: glasspack::format::IndexWriter, format: u8, blocks: &
     t.ok(&["merge", "c.glass", "e.glass", "-o", "ce.glass", "--prefix", "one", "--prefix", "two/2/"]); assert_eq!(t.ls("ce.glass"), ["one/deep/x", "one/same.log", "two/2/deep"]); t.ok(&["unpack", "ce.glass"]); assert_eq!(fs::read(t.at("ce/two/2/deep")).unwrap(), b"a file\n");
     for a in [&["--prefix", "x"][..], &["--prefix", "x", "--prefix", "y", "--prefix", "z"]] { assert!(t.err(&[&["merge", "c.glass", "e.glass", "-o", "o.glass"], a].concat(), "usage").contains("once for each archive")) } for p in ["/x", "../x"] { t.err(&["merge", "c.glass", "-o", "o.glass", "--prefix", p], "name"); }
     // the rules of `pack -o`
-    assert!(t.err(&["merge", "a.glass", "b.glass", "-o", "ab.glass"], "exists").contains("--force")); t.err(&["merge", "a.glass", "b.glass", "-o", "a.glass", "--force"], "exists"); std::os::unix::fs::symlink("a.glass", t.at("la.glass")).unwrap(); fs::hard_link(t.at("a.glass"), t.at("ha.glass")).unwrap(); for o in ["la.glass", "ha.glass"] { t.err(&["merge", "a.glass", "b.glass", "-o", o, "--force"], "exists"); }
+    assert!(t.err(&["merge", "a.glass", "b.glass", "-o", "ab.glass"], "exists").contains("--force")); t.err(&["merge", "a.glass", "b.glass", "-o", "a.glass", "--force"], "exists"); sys::symlink("a.glass", t.at("la.glass")).unwrap(); fs::hard_link(t.at("a.glass"), t.at("ha.glass")).unwrap(); for o in ["la.glass", "ha.glass"] { t.err(&["merge", "a.glass", "b.glass", "-o", o, "--force"], "exists"); }
     t.put("text", "no archive\n"); t.err(&["merge", "a.glass", "b.glass", "-o", "text", "--force"], "exists"); t.err(&["merge", "a.glass", "text", "-o", "o.glass"], "not-glass"); t.err(&["merge", "a.glass", "b.glass"], "usage"); t.ok(&["merge", "a.glass", "b.glass", "-o", "ab.glass", "--force"]); let one = t.get("ab.glass");
     for j in ["1", "3", "16", "32"] { t.ok(&["merge", "a.glass", "b.glass", "-o", "j.glass", "--force", "-j", j]); assert!(t.get("j.glass") == one, "-j {j}") } for (n, b) in ["a", "b", "c", "e"].iter().zip(inputs) { assert!(t.get(&format!("{n}.glass")) == b, "{n}.glass was touched") }
     // nobody may read more than of each input; and a folder that was private stays so
-    fs::set_permissions(t.at("a"), fs::Permissions::from_mode(0o700)).unwrap(); t.ok(&["pack", "a", "--force"]); t.ok(&["merge", "e.glass", "a.glass", "-o", "p.glass"]); assert_eq!(fs::metadata(t.at("p.glass")).unwrap().mode() & 0o077, 0); t.ok(&["unpack", "p.glass"]); assert_eq!(fs::metadata(t.at("p")).unwrap().mode() & 0o777, 0o700);
+    if cfg!(unix) { sys::chmod(t.at("a"), 0o700).unwrap(); t.ok(&["pack", "a", "--force"]); t.ok(&["merge", "e.glass", "a.glass", "-o", "p.glass"]); assert_eq!(fs::metadata(t.at("p.glass")).unwrap().mode() & 0o077, 0); t.ok(&["unpack", "p.glass"]); assert_eq!(fs::metadata(t.at("p")).unwrap().mode() & 0o777, 0o700) }
     // files of one size and one CRC-32 with different content are not the same
     let (x, y) = twins(); assert!(crc32fast::hash(&x) == crc32fast::hash(&y) && x != y && x.len() == y.len()); t.put("t1/f", &x); t.put("t2/f", &y); t.put("t2/g", &x); t.ok(&["pack", "t1"]); t.ok(&["pack", "t2"]); t.err(&["merge", "t1.glass", "t2.glass", "-o", "o.glass"], "conflict"); t.ok(&["rm", "t2.glass", "g"]); t.ok(&["merge", "t1.glass", "t2.glass", "-o", "t.glass", "--prefix", "1", "--prefix", "2"]); assert!(t.run(&["cat", "t.glass", "1/f"]).stdout == x && t.run(&["cat", "t.glass", "2/f"]).stdout == y);
 }
@@ -265,11 +268,12 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) { let o = t.cmd(a).env("GLASS_STAT
     for a in [&["rm", "d.glass", "2.log"][..], &["compact", "d.glass"], &["merge", "d.glass", "e.glass", "-o", "p.glass"]] { let was = t.get("d.glass"); t.err(&[a, &["--memory", "5M"]].concat(), "memory"); assert!(t.get("d.glass") == was && !t.at("p.glass").exists()) }
 }
 /// Without room on the disk (here: a limit on the size of files) everything stays as it was.
-#[test] fn full_disk() {
+/// Only Unix: a limit on the size of files plays the full disk
+#[cfg(unix)] #[test] fn full_disk() {
     let t = Dir::new("full"); let mut d = Dice(61); t.put("d/a.bin", noise(&mut d, 3_000_000)); t.put("d/b.bin", noise(&mut d, 3_000_000)); t.put("e/c.bin", noise(&mut d, 3_000_000)); t.ok(&["pack", "d"]); t.ok(&["pack", "e"]); t.ok(&["rm", "d.glass", "a.bin"]); let (was, names) = (t.get("d.glass"), t.names());
     for a in [&["compact", "d.glass"][..], &["compact", "d.glass", "-o", "o.glass"], &["merge", "d.glass", "e.glass", "-o", "o.glass"], &["rm", "d.glass", "b.bin"], &["add", "d.glass", "e"]] { for n in [1 << 20, 2_999_999, 3_000_050, was.len() as u64 + 9] {
         if a[0] != "rm" && a[0] != "add" && n as usize > 3_000_200 || a[0] == "merge" && n > 1 << 22 { continue }
-        let mut c = t.cmd(a); unsafe { c.pre_exec(move || { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); let l = libc::rlimit { rlim_cur: n, rlim_max: n }; libc::setrlimit(libc::RLIMIT_FSIZE, &l); Ok(()) }) }; let o = c.output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a:?} {n} {}", text(&o.stderr)); assert!(text(&o.stderr).contains("error[io]"), "{}", text(&o.stderr)); assert!(t.get("d.glass") == was, "{a:?} {n}"); assert_eq!(t.names(), names);
+        let mut c = t.cmd(a); sys::no_longer_than(&mut c, n); let o = c.output().unwrap(); assert_eq!(o.status.code(), Some(2), "{a:?} {n} {}", text(&o.stderr)); assert!(text(&o.stderr).contains("error[io]"), "{}", text(&o.stderr)); assert!(t.get("d.glass") == was, "{a:?} {n}"); assert_eq!(t.names(), names);
     } } t.ok(&["compact", "d.glass"]); assert!(t.run(&["cat", "d.glass", "b.bin"]).stdout == t.get("d/b.bin"));
 }
 /// Killed at any moment, the archive is the old one or the new one, and the same command finishes the work.
@@ -278,7 +282,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) { let o = t.cmd(a).env("GLASS_STAT
     for a in [&["compact", "d.glass"][..], &["rm", "d.glass", "2.log", "s"], &["add", "d.glass", "e"], &["merge", "d.glass", "e.glass", "-o", "m.glass", "--force"]] {
         t.put("d.glass", &old); let s = Instant::now(); t.ok(a); let whole = s.elapsed().as_micros() as u64; let (new, list_new, target) = if a[0] == "merge" { (t.get("m.glass"), t.ls("m.glass"), "m.glass") } else { (t.get("d.glass"), t.ls("d.glass"), "d.glass") }; let (was, before) = if a[0] == "merge" { (&small, t.at("e.glass").exists().then(|| t.ls("e.glass")).unwrap()) } else { (&old, list.clone()) }; let (mut n, mut done) = (0, 0);
         for _ in 0..40 {
-            t.put("d.glass", &old); t.put("m.glass", &small); let mut c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(d.roll(whole * 11 / 10))); c.kill().unwrap(); n += !c.wait().unwrap().success() as u32; if a[0] == "compact" { let s = Instant::now(); let left = || t.names().iter().any(|n| n.contains(".partial-")); while left() && s.elapsed() < Duration::from_secs(2) * speed::slack() { std::thread::sleep(Duration::from_millis(1)) } assert!(!left(), "{:?}", t.names()) } // the last step of compact is a process of its own
+            t.put("d.glass", &old); t.put("m.glass", &small); let mut c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(d.roll(whole * 11 / 10))); c.kill().unwrap(); n += !c.wait().unwrap().success() as u32; if a[0] == "compact" && cfg!(target_os = "linux") { let s = Instant::now(); let left = || t.names().iter().any(|n| n.contains(".partial-")); while left() && s.elapsed() < Duration::from_secs(2) * speed::slack() { std::thread::sleep(Duration::from_millis(1)) } assert!(!left(), "{:?}", t.names()) } // the last step of compact is a process of its own; other systems have no nameless files, and a killed run may leave one with a name
             let b = t.get(target); let ls = t.ls(target); if a[0] == "compact" || a[0] == "merge" { assert!(&b == was || b == new, "{a:?}: neither the old one nor the new one") } else { assert!(b.starts_with(&old)) } if ls == list_new && &b != was { done += 1 } else { assert_eq!(ls, before, "{a:?}") }
             for f in ["0.log", "3.log"] { if target == "d.glass" { assert!(t.run(&["cat", "d.glass", f]).stdout == t.get(&format!("d/{f}"))) } } if a[0] == "add" && ls != list_new { if b.len() > old.len() { t.err(a, "unfinished"); assert!(t.get(target) == b) } t.ok(&[a, &["--drop-unfinished"]].concat()); assert_eq!(t.ls("d.glass"), list_new); t.ok(&["verify", "d.glass"]); }
             for x in t.names() { if x.contains(".partial-") { fs::remove_file(t.at(&x)).unwrap() } } // a name for the moment before the last step, where the archive is replaced
@@ -302,11 +306,11 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) { let o = t.cmd(a).env("GLASS_STAT
     let t = Dir::new("readers"); let mut d = Dice(91); for i in 0..4 { t.put(&format!("d/{i}.log"), log(&mut d, 200_000)) } t.put("x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["rm", "d.glass", "0.log"]);
     let all: Vec<u8> = (1..4).flat_map(|i| t.get(&format!("d/{i}.log"))).collect(); let mut readers: Vec<_> = (0..2).map(|_| t.cmd(&["cat", "d.glass", "*.log"]).stdout(Stdio::piped()).spawn().unwrap()).collect(); let mut first = vec![vec![0u8; 1000]; 2]; for (r, b) in readers.iter_mut().zip(&mut first) { r.stdout.as_mut().unwrap().read_exact(b).unwrap() }
     t.ok(&["compact", "d.glass"]); t.ok(&["rm", "d.glass", "2.log"]); t.ok(&["compact", "d.glass"]); for (mut r, mut b) in readers.into_iter().zip(first) { r.stdout.take().unwrap().read_to_end(&mut b).unwrap(); assert!(r.wait().unwrap().success() && b == all) }
-    let f = File::open(t.at("d.glass")).unwrap(); let lock = |how| unsafe { use std::os::fd::AsRawFd; assert_eq!(libc::flock(f.as_raw_fd(), how), 0) }; let was = t.get("d.glass");
-    lock(libc::LOCK_EX); for a in [&["add", "d.glass", "x"][..], &["rm", "d.glass", "1.log"], &["compact", "d.glass"], &["merge", "d.glass", "-o", "o.glass"], &["pack", "d", "--force"]] { assert!(t.err(a, "busy").contains("wait until it is done")); assert!(t.get("d.glass") == was) } t.ok(&["ls", "d.glass"]);
-    lock(libc::LOCK_SH); for a in [&["add", "d.glass", "x"][..], &["rm", "d.glass", "1.log"], &["compact", "d.glass"]] { t.err(a, "busy"); } t.ok(&["merge", "d.glass", "-o", "o.glass"]); t.ok(&["compact", "d.glass", "-o", "p.glass"]); assert_eq!(t.ls("p.glass"), t.ls("d.glass")); // others may read it too
+    let f = File::open(t.at("d.glass")).unwrap(); let was = t.get("d.glass");
+    sys::lock(&f); for a in [&["add", "d.glass", "x"][..], &["rm", "d.glass", "1.log"], &["compact", "d.glass"], &["merge", "d.glass", "-o", "o.glass"], &["pack", "d", "--force"]] { assert!(t.err(a, "busy").contains("wait until it is done")); assert!(t.get("d.glass") == was) } t.ok(&["ls", "d.glass"]);
+    sys::lock_shared(&f); for a in [&["add", "d.glass", "x"][..], &["rm", "d.glass", "1.log"], &["compact", "d.glass"]] { t.err(a, "busy"); } t.ok(&["merge", "d.glass", "-o", "o.glass"]); t.ok(&["compact", "d.glass", "-o", "p.glass"]); assert_eq!(t.ls("p.glass"), t.ls("d.glass")); // others may read it too
     drop(f); // the archive is replaced while a command waits for the lock: it must take the one that has the name then
-    for (a, gone, there) in [(&["add", "d.glass", "x"][..], "", "x"), (&["rm", "d.glass", "1.log"], "1.log", "3.log")] { let f = File::open(t.at("d.glass")).unwrap(); let lock = |how| unsafe { use std::os::fd::AsRawFd; assert_eq!(libc::flock(f.as_raw_fd(), how), 0) }; t.put("next.glass", &was); lock(libc::LOCK_EX); let c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(60)); fs::rename(t.at("next.glass"), t.at("d.glass")).unwrap(); lock(libc::LOCK_UN); let o = c.wait_with_output().unwrap(); assert!(o.status.success(), "{}", text(&o.stderr)); let l = t.ls("d.glass"); assert!(l.contains(&there.to_string()) && !l.contains(&gone.to_string()), "{l:?}"); t.ok(&["verify", "d.glass"]); }
+    for (a, gone, there) in [(&["add", "d.glass", "x"][..], "", "x"), (&["rm", "d.glass", "1.log"], "1.log", "3.log")] { let f = File::open(t.at("d.glass")).unwrap(); t.put("next.glass", &was); sys::lock(&f); let c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(60)); fs::rename(t.at("next.glass"), t.at("d.glass")).unwrap(); sys::unlock(&f); let o = c.wait_with_output().unwrap(); assert!(o.status.success(), "{}", text(&o.stderr)); let l = t.ls("d.glass"); assert!(l.contains(&there.to_string()) && !l.contains(&gone.to_string()), "{l:?}"); t.ok(&["verify", "d.glass"]); }
 }
 /// `--json`, and advice that can be pasted.
 #[test] fn words() {
@@ -348,14 +352,14 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     for i in 0..4 { t.put(&format!("m/{i}.log"), log(&mut d, 60_000)) } let b = ["zstd:9", "xz:6", "zstd:19"]; for (i, b) in b.iter().enumerate() { t.ok(&["pack", "m", "-o", &format!("m{i}.glass"), "--backend", b]); }
     let merge = |m: &str| t.run(&["merge", "m0.glass", "m1.glass", "m2.glass", "-o", "m.glass", "--force", "--memory", m]); let o = merge("200M"); assert_eq!(o.status.code(), Some(2)); let e = text(&o.stderr); let m = e.split("--memory ").nth(1).unwrap().split(' ').next().unwrap(); let o = merge(m); assert!(o.status.success(), "{e} then {}", text(&o.stderr));
     // a link that has only another time
-    let when = |s: &str| assert!(Command::new("touch").args(["-h", "-d", s]).arg(t.at("l/k")).status().unwrap().success()); fs::create_dir(t.at("l")).unwrap(); std::os::unix::fs::symlink("nowhere", t.at("l/k")).unwrap(); when("2001-01-01"); t.ok(&["pack", "l"]);
-    when("2011-01-01"); t.err(&["add", "l.glass", "l/."], "exists"); t.ok(&["add", "l.glass", "l/.", "--force"]); t.ok(&["unpack", "l.glass", "-o", "out"]); let time = |p: &str| fs::symlink_metadata(t.at(p)).unwrap().mtime(); assert_eq!(time("out/k"), time("l/k"));
+    let when = |s: i64| sys::time(t.at("l/k"), s, 0); fs::create_dir(t.at("l")).unwrap(); sys::symlink("nowhere", t.at("l/k")).unwrap(); when(978_307_200); /* 2001 */ t.ok(&["pack", "l"]);
+    when(1_293_840_000); /* 2011 */ t.err(&["add", "l.glass", "l/."], "exists"); t.ok(&["add", "l.glass", "l/.", "--force"]); t.ok(&["unpack", "l.glass", "-o", "out"]); let time = |p: &str| fs::symlink_metadata(t.at(p)).unwrap().mtime(); assert_eq!(time("out/k"), time("l/k"));
 }
 /// What a `compact` killed in its last moment left is deleted by the next one only if a mark proves that it is ours; everything else of such a name stays.
 #[test] fn left_overs() {
-    use std::os::{fd::AsRawFd, unix::fs::MetadataExt}; let t = Dir::new("left"); let mut d = Dice(101); for i in 0..3 { t.put(&format!("d/{i}.log"), log(&mut d, 20_000)) } t.ok(&["pack", "d"]); let old = t.get("d.glass");
-    let mark = |f: &str, name: &str, add: u64| { let f = File::open(t.at(f)).unwrap(); let m = f.metadata().unwrap(); let v = format!("inode {}, {} bytes, time {}.{:09}, named {name}", m.ino(), m.size() + add, m.mtime(), m.mtime_nsec()); unsafe { libc::fsetxattr(f.as_raw_fd(), c"user.glass.compact".as_ptr(), v.as_ptr().cast(), v.len(), 0) == 0 } };
-    for x in ["d.glass.partial-7", "d.glass.partial-8", "d.glass.partial-9", "d.glass.partial-10-1", "d.glass.partial-11", "d.glass.partial-mine", "d.glass.partial", "e.glass.partial-7"] { t.put(x, &old) } fs::create_dir(t.at("d.glass.partial-12")).unwrap(); std::os::unix::fs::symlink("d.glass.partial-9", t.at("d.glass.partial-13")).unwrap();
+    let t = Dir::new("left"); let mut d = Dice(101); for i in 0..3 { t.put(&format!("d/{i}.log"), log(&mut d, 20_000)) } t.ok(&["pack", "d"]); let old = t.get("d.glass");
+    let mark = |f: &str, name: &str, add: u64| { let f = File::options().read(true).write(true).open(t.at(f)).unwrap(); let m = f.metadata().unwrap(); let v = format!("inode {}, {} bytes, time {}.{:09}, named {name}", sys::ino_of(&f), m.len() + add, m.mtime(), m.mtime_nsec()); sys::mark(&f, v.as_bytes()) };
+    for x in ["d.glass.partial-7", "d.glass.partial-8", "d.glass.partial-9", "d.glass.partial-10-1", "d.glass.partial-11", "d.glass.partial-mine", "d.glass.partial", "e.glass.partial-7"] { t.put(x, &old) } fs::create_dir(t.at("d.glass.partial-12")).unwrap(); sys::symlink("d.glass.partial-9", t.at("d.glass.partial-13")).unwrap();
     if !mark("d.glass.partial-7", "d.glass.partial-7", 0) { return eprintln!("no attributes here: not tested") }
     mark("d.glass.partial-8", "d.glass.partial-7", 0); mark("d.glass.partial-9", "d.glass.partial-9", 1); mark("d.glass.partial-10-1", "d.glass.partial-10-1", 0); mark("e.glass.partial-7", "e.glass.partial-7", 0); mark("d.glass", "d.glass", 0); let names = t.names();
     let o = t.run(&["compact", "d.glass", "-o", "o.glass"]); assert!(o.status.success() && text(&o.stderr).matches("one without -o deletes it").count() == 2, "{}", text(&o.stderr)); fs::remove_file(t.at("o.glass")).unwrap(); assert_eq!(t.names(), names);
@@ -364,5 +368,5 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
         assert_eq!((e.matches("was deleted").count(), e.matches("and stays").count()), ([2, 1][step], [3, 2][step]), "{e}"); assert_eq!(t.names(), names.iter().filter(|n| !gone.contains(&&n[..])).cloned().collect::<Vec<_>>());
     }
     // and the archive itself does not keep a mark
-    let f = File::open(t.at("d.glass")).unwrap(); assert!(unsafe { libc::fgetxattr(f.as_raw_fd(), c"user.glass.compact".as_ptr(), std::ptr::null_mut(), 0) } < 0); assert_eq!(t.ls("d.glass"), ["0.log", "2.log"]); t.ok(&["verify", "d.glass"]);
+    let f = File::open(t.at("d.glass")).unwrap(); assert!(!sys::marked(&f)); assert_eq!(t.ls("d.glass"), ["0.log", "2.log"]); t.ok(&["verify", "d.glass"]);
 }

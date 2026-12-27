@@ -1,5 +1,7 @@
 //! Whole archives through the program: exact restore of awkward folders, the same bytes for any thread count, reading, damage.
-use std::{ffi::OsStr, fs, os::unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}}, path::{Path, PathBuf}, process::{Command, Output}};
+use std::{ffi::OsStr, fs, path::{Path, PathBuf}, process::{Command, Output}};
+mod sys;
+use sys::{same, symlink};
 use xxhash_rust::xxh3::xxh3_64;
 
 struct Dir(PathBuf);
@@ -8,25 +10,20 @@ impl Dir {
     fn at(&self, s: &str) -> PathBuf { self.0.join(s) }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
-fn clean(p: &Path) { let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).output(); let _ = fs::remove_dir_all(p); }
+use sys::clean;
 fn glasspack(args: &[&OsStr]) -> Output { Command::new(env!("CARGO_BIN_EXE_glass")).args(args).output().unwrap() }
 macro_rules! glass { ($($a:expr),*) => { glasspack(&[$(AsRef::<OsStr>::as_ref(&$a)),*]) } }
 fn ok(o: Output) -> Vec<u8> { assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); o.stdout }
 fn fails(o: Output, code: &str) { let e = String::from_utf8_lossy(&o.stderr).into_owned(); assert_eq!(o.status.code(), Some(2), "{e}"); assert!(e.contains(&format!("error[{code}]")), "{e}") }
-fn listing(p: &Path) -> Vec<u8> {
-    let o = Command::new("bash").args(["-c", "find . -mindepth 1 \\( -type d -printf '%P d %m %T@\\0' -o -printf '%P %y %m %s %T@ %l\\0' \\) | sort -z"]).current_dir(p).output().unwrap(); o.stdout
-}
-fn same(a: &Path, b: &Path) {
-    assert_eq!(String::from_utf8_lossy(&listing(a)), String::from_utf8_lossy(&listing(b)));
-    let o = Command::new("diff").args(["-r", "--no-dereference"]).arg(a).arg(b).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
-}
 fn put(p: &Path, b: impl AsRef<[u8]>) { fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, b).unwrap() }
 
+/// Can a file be called so here? Windows takes some signs for something else, and only Linux takes bytes that are no text. What becomes of such names out of an archive: `only_macos.rs`, `only_windows.rs`.
+fn possible(n: &str) -> bool { !cfg!(windows) || !(n.ends_with([' ', '.']) || n.contains(['\n', '*', '?'])) }
 fn awkward(d: &Path) {
     fs::create_dir_all(d.join("empty/dir")).unwrap();
     for (n, b) in [("empty.txt", &b""[..]), ("one", b"x"), ("newline", b"\n"), ("no-end.log", b"a 1\nb 2"), ("crlf.csv", b"a,b\r\n1,2\r\n3,4\r\n"), ("nul.log", b"a\0b\n1\n"), ("marks.log", b"\x01\x01 1\n\x01 2\n"),
-        (" space ", b"s"), ("-dash", b"d"), ("new\nline", b"n"), ("dots...", b"."), (".hidden", b"h"), ("a.tar.gz", b"\x1f\x8b\x08\x00abc"), ("*glob?[x]", b"g")] { put(&d.join("odd").join(n), b) }
-    put(&d.join("odd").join(OsStr::from_bytes(b"bad\xff\xfeutf8")), "u");
+        (" space ", b"s"), ("-dash", b"d"), ("new\nline", b"n"), ("dots...", b"."), (".hidden", b"h"), ("a.tar.gz", b"\x1f\x8b\x08\x00abc"), ("*glob?[x]", b"g")] { if possible(n) { put(&d.join("odd").join(n), b) } }
+    #[cfg(target_os = "linux")] put(&d.join("odd").join(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff\xfeutf8")), "u");
     put(&d.join(["deep"; 60].join("/")).join("file"), "deep 1\n");
     let rows: String = (0..60_000u64).map(|i| format!("{i},{},{:.3},host{}\n", i * i % 977, i as f64 / 7., i % 5)).collect();
     put(&d.join("data/rows.csv"), &rows); put(&d.join("copy/rows.csv"), &rows); put(&d.join("copy/shifted.csv"), format!("id,x,y,z\n{rows}"));
@@ -37,10 +34,10 @@ fn awkward(d: &Path) {
     let log: String = (0..150_000u64).map(|i| format!("2026-12-{:02}T{:02}:{:02}:00.{:06}Z [{}] request {} took {} ms\n", i / 86400 + 1, i / 3600 % 24, i / 60 % 60, i * 7919 % 1_000_000, ["INFO", "WARN"][i as usize % 7 / 6], i, i * 31 % 400)).collect();
     put(&d.join("data/big.log"), &log);
     for i in 0..3000 { put(&d.join(format!("many/{}/{i}.json", i % 40)), format!("{{\"id\": {i}, \"ok\": true}}")) } // no line ends: files must not run together
-    symlink("rows.csv", d.join("data/link")).unwrap(); symlink("/nowhere/at all", d.join("data/dangling")).unwrap(); symlink("..", d.join("data/up")).unwrap();
-    fs::set_permissions(d.join("odd/one"), fs::Permissions::from_mode(0o755)).unwrap(); fs::set_permissions(d.join("odd/newline"), fs::Permissions::from_mode(0o400)).unwrap();
-    fs::set_permissions(d.join("empty"), fs::Permissions::from_mode(0o555)).unwrap();
-    assert!(Command::new("touch").args(["-d", "1965-03-04 05:06:07.123456789"]).arg(d.join("odd/crlf.csv")).status().unwrap().success());
+    symlink("rows.csv", d.join("data/link")).unwrap(); symlink(if cfg!(windows) { "nowhere/at all" } else { "/nowhere/at all" }, d.join("data/dangling")).unwrap(); symlink("..", d.join("data/up")).unwrap();
+    sys::chmod(d.join("odd/one"), 0o755).unwrap(); sys::chmod(d.join("odd/newline"), 0o400).unwrap();
+    sys::chmod(d.join("empty"), 0o555).unwrap();
+    sys::time(d.join("odd/crlf.csv"), -152_391_233, 123_456_789); // 1965
 }
 
 #[test] fn awkward_folder_comes_back_exactly() {
@@ -50,8 +47,8 @@ fn awkward(d: &Path) {
     for j in ["1", "2", "7", "16", "40"] { ok(glass!("pack", src, "-o", t.at("b.glass"), "--force", "-j", j)); assert!(fs::read(t.at("b.glass")).unwrap() == first, "{j} threads gave another archive") }
     ok(glass!("unpack", a, "-o", t.at("one"), "-j", "1")); same(&src, &t.at("one"));
     // reading
-    for f in ["data/rows.csv", "copy/shifted.csv", "odd/no-end.log", "odd/new\nline", "data/long-line.json", "data/big.log", "odd/empty.txt"] { assert!(ok(glass!("cat", a, f)) == fs::read(src.join(f)).unwrap(), "{f}") }
-    assert_eq!(ok(glass!("cat", a, OsStr::from_bytes(b"odd/bad\xff\xfeutf8"))), b"u");
+    for f in ["data/rows.csv", "copy/shifted.csv", "odd/no-end.log", "odd/new\nline", "data/long-line.json", "data/big.log", "odd/empty.txt"].into_iter().filter(|f| possible(f)) { assert!(ok(glass!("cat", a, f)) == fs::read(src.join(f)).unwrap(), "{f}") }
+    #[cfg(target_os = "linux")] assert_eq!(ok(glass!("cat", a, <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"odd/bad\xff\xfeutf8"))), b"u");
     for f in ["data/big.log", "copy/shifted.csv", "odd/no-end.log", "data/no-end.csv"] {
         let b = fs::read(src.join(f)).unwrap(); let l: Vec<&[u8]> = b.split_inclusive(|&c| c == b'\n').collect(); let n = l.len();
         for (r, x, y) in [("1:1", 0, 1), ("2", 1, 2), ("40000:40010", 39_999, 40_010), ("59999:", 59_998, n), (":3", 0, 3), ("-2:", n - 2, n), ("-1", n - 1, n), ("9999999:", n, n)] {
@@ -75,15 +72,15 @@ fn awkward(d: &Path) {
     put(&src.join("a.txt"), "hello 1\n"); let a = src.join("self.glass"); ok(glass!("pack", src, "-o", a)); ok(glass!("pack", src, "-o", a, "--force"));
     assert_eq!(ok(glass!("ls", a)), b"a.txt\n"); fs::remove_file(&a).unwrap();
     // things that cannot be packed are reported, the rest is there
-    assert!(Command::new("mkfifo").arg(src.join("pipe")).status().unwrap().success()); put(&src.join("secret"), "x"); fs::set_permissions(src.join("secret"), fs::Permissions::from_mode(0)).unwrap();
+    sys::fifo(src.join("pipe")); put(&src.join("secret"), "x"); sys::chmod(src.join("secret"), 0).unwrap();
     let o = glass!("pack", src, "-o", t.at("s.glass")); let e = String::from_utf8_lossy(&o.stderr).into_owned();
-    if unsafe { libc::geteuid() } != 0 { assert_eq!(o.status.code(), Some(1)); assert!(e.contains("skipped pipe") && e.contains("skipped secret"), "{e}"); assert_eq!(ok(glass!("ls", t.at("s.glass"))), b"a.txt\n") }
+    if sys::rights() { assert_eq!(o.status.code(), Some(1)); assert!(e.contains("skipped pipe") && e.contains("skipped secret"), "{e}"); assert_eq!(ok(glass!("ls", t.at("s.glass"))), b"a.txt\n") }
     // left-overs of a killed unpack do not get in the way
     left(&t.at("again.glass-partial"), "old", "x"); ok(glass!("unpack", t.at("s.glass"), "-o", t.at("again"))); assert!(!t.at("again/old").exists() && !t.at("again.glass-partial").exists());
 }
 
 /// What a killed `unpack` leaves: a folder with the mark of glasspack in it (tests/partial.rs has real ones).
-fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs::write(p.join("glass-unpack.txt"), format!("working folder of glass unpack, inode {}\n", std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap()))).unwrap() }
+fn left(p: &Path, name: &str, b: &str) { put(&p.join("files").join(name), b); fs::write(p.join("glass-unpack.txt"), format!("working folder of glass unpack, inode {}\n", sys::ino(p))).unwrap() }
 /// Any damage must be reported, or do no harm. The second half repairs the checksums, so the parser itself is tested.
 /// Where the index of an archive begins, and the middle of the blocks that stand between it and its copy.
 fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48].try_into().unwrap()) as usize }

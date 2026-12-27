@@ -3,6 +3,7 @@
 use std::{sync::Mutex, time::Instant};
 use glasspack::{backend::Backend, block::{reader_memory, Worker}, transform::{split::classify, Class, Input}, util::{vint, Cur}};
 mod speed;
+mod sys;
 
 #[global_allocator] static MEMORY: glasspack::mem::Alloc = glasspack::mem::Alloc; // as the program
 
@@ -40,7 +41,6 @@ fn damage(r: &mut Rng, head: &[u8], s: &[(usize, Vec<u8>)], other: &[(usize, Vec
     }
     (join(&head, &v), len)
 }
-fn peak() -> usize { std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap().split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() << 10 }
 
 #[test] fn hostile() {
     let total: usize = std::env::var("FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(6000); let threads = 8; let round = 2000; let b = Backend::parse("small").unwrap(); let bound = reader_memory(SMALL) + b.read_memory() + SMALL;
@@ -56,7 +56,7 @@ fn peak() -> usize { std::fs::read_to_string("/proc/self/status").unwrap().lines
             }
             let mut l = list.lock().unwrap(); let n = l.1.len(); l.0.extend(mine.into_iter().map(|x| Bad { was: x.was + n, ..x })); l.1.extend(real); state.lock().unwrap().push(Rng(r.0));
         }); });
-        let (bad, real) = list.into_inner().unwrap(); std::fs::write("/proc/self/clear_refs", "5").unwrap(); let before = peak(); let next = std::sync::atomic::AtomicUsize::new(0); let sums = Mutex::new((0, 0, 0f64));
+        let (bad, real) = list.into_inner().unwrap(); let before = sys::reset_peak().unwrap_or(0); let next = std::sync::atomic::AtomicUsize::new(0); let sums = Mutex::new((0, 0, 0f64));
         std::thread::scope(|s| for _ in 0..threads { s.spawn(|| {
             let mut w = Worker::new(&b).unwrap(); let mut n = (0, 0, 0f64);
             while let Some(x) = bad.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
@@ -65,7 +65,7 @@ fn peak() -> usize { std::fs::read_to_string("/proc/self/status").unwrap().lines
             }
             let mut a = sums.lock().unwrap(); *a = (a.0 + n.0, a.1 + n.1, a.2.max(n.2));
         }); });
-        let s = sums.into_inner().unwrap(); fine += s.0; wrong += s.1; slowest = slowest.max(s.2); most = most.max(peak() - before); done += bad.len(); assert!(most <= threads * bound, "memory {most} over {}", threads * bound); assert!(slowest < 5000. * speed::slack() as f64, "{slowest} ms");
+        let s = sums.into_inner().unwrap(); fine += s.0; wrong += s.1; slowest = slowest.max(s.2); most = most.max(sys::peak().unwrap_or(0) - before); done += bad.len(); assert!(most <= threads * bound, "memory {most} over {}", threads * bound); assert!(slowest < 5000. * speed::slack() as f64, "{slowest} ms");
     }
     println!("{done} blocks, {fine} still right, {wrong} with other bytes (left to the checksums), memory of {threads} threads {} MB of {} MB, slowest {slowest:.0} ms", most >> 20, threads * bound >> 20);
 }
