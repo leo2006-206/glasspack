@@ -1,26 +1,28 @@
 //! macOS only. What each function promises stands in `mod.rs`. A function of a name that `unix.rs` has too goes before that one.
 pub use super::unix::*;
-use std::{collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr}, fs::{self, File, Metadata}, io::{self, ErrorKind, Write}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
+use std::{cell::Cell, collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr}, fs::{self, File, Metadata}, io::{self, ErrorKind, Read, Write}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
     os::{fd::{AsRawFd, FromRawFd}, macos::fs::MetadataExt as Flags, unix::{ffi::OsStrExt, fs::MetadataExt}}};
 use xxhash_rust::xxh3::xxh3_64;
 
 // names
 
 /// A folder in which the disk is asked what it takes for one name. It goes at the end.
-struct Trial { dir: PathBuf }
+struct Trial { dir: PathBuf, last: Cell<u64> }
 impl Drop for Trial { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
 impl Trial {
     /// On the disk of `near`; with the temporary files of the system, if they are on the same one, for these are cleared up after a kill too.
     fn new(near: &Path) -> io::Result<Trial> {
         static N: AtomicU32 = AtomicU32::new(0); let disk = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok(); let t = std::env::temp_dir(); let mut last = ErrorKind::NotFound.into();
         for d in [Some(&*t).filter(|t| disk(t).is_some() && disk(t) == disk(near)), Some(near)].into_iter().flatten() { for _ in 0..1000 {
-            let dir = d.join(format!(".glass-names-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))); match new_dir(&dir) { Ok(()) => return Ok(Trial { dir }), Err(e) => { let taken = e.kind() == ErrorKind::AlreadyExists; last = e; if !taken { break } } }
+            let dir = d.join(format!(".glass-names-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))); match new_dir(&dir) { Ok(()) => return Ok(Trial { dir, last: Cell::new(0) }), Err(e) => { let taken = e.kind() == ErrorKind::AlreadyExists; last = e; if !taken { break } } }
         } } Err(last)
     }
-    /// The number of the file that has this name, or a name that is the same here. `make`: if there is none, it is made.
+    /// A number that nothing has yet.
+    fn number(&self) -> u64 { self.last.set(self.last.get() + 1); self.last.get() }
+    /// The number of the file that has this name, or a name that is the same here. `make`: if there is none, it is made. The number is what the file holds, not its inode: FAT makes one up for an empty file.
     fn ask(&self, name: &[u8], make: bool) -> io::Result<Option<u64>> {
-        let p = self.dir.join(OsStr::from_bytes(name)); if make { match new_file(&p) { Ok(_) => {} Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) } }
-        match fs::symlink_metadata(&p) { Ok(m) => Ok(Some(m.ino())), Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
+        let p = self.dir.join(OsStr::from_bytes(name)); if make { match new_file(&p) { Ok(mut f) => { let n = self.number(); f.write_all(&n.to_le_bytes())?; return Ok(Some(n)) } Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) } }
+        match File::open(&p) { Ok(mut f) => { let mut b = [0; 8]; f.read_exact(&mut b)?; Ok(Some(u64::from_le_bytes(b))) } Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
     }
 }
 /// Can only this very name be the same, but for upper and lower case of A to Z and for names that are not plain? CJK ideographs have neither case nor parts. What FAT has no place for is not plain either.
@@ -46,11 +48,11 @@ pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8]
     // first those that are not plain, so that the plain ones need only be looked for among them
     let parts: HashSet<&[u8]> = names.iter().flat_map(|n| n.1.split(|&c| c == b'/')).collect(); let (odd, usual): (Vec<&[u8]>, Vec<&[u8]>) = parts.into_iter().partition(|p| !plain(p));
     let mut number: HashMap<&[u8], Result<u64, String>> = HashMap::new();
-    for p in &odd { number.insert(p, match trial.ask(p, true) { Ok(n) => Ok(n.unwrap_or(0)), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => Err(if std::str::from_utf8(p).is_ok() { "this disk does not know one of its letters" } else { "this disk takes only names in UTF-8" }.into()), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }); }
+    for p in &odd { number.insert(p, match trial.ask(p, true) { Ok(n) => Ok(n.unwrap_or_else(|| trial.number())), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => Err(if std::str::from_utf8(p).is_ok() { "this disk does not know one of its letters" } else { "this disk takes only names in UTF-8" }.into()), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }); }
     // a name of our own that is not among them tells whether upper and lower case are one here
     let own = (0..).map(|i| format!("glass-case-{i}")).find(|n| matches!(trial.ask(n.as_bytes(), false), Ok(None))).unwrap(); let one_case = trial.ask(own.as_bytes(), true).is_ok_and(|a| a.is_some()) && trial.ask(own.to_ascii_uppercase().as_bytes(), false).is_ok_and(|b| b.is_some());
-    let mut low: HashMap<Vec<u8>, u64> = HashMap::new(); let mut next = u64::MAX; // numbers of files begin at the other end
-    for p in &usual { let n = match if odd.is_empty() { Ok(None) } else { trial.ask(p, false) } { Ok(Some(n)) => Ok(n), Ok(None) => Ok(*low.entry(if one_case { p.to_ascii_lowercase() } else { p.to_vec() }).or_insert_with(|| { next -= 1; next })), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }; number.insert(p, n); }
+    let mut low: HashMap<Vec<u8>, u64> = HashMap::new();
+    for p in &usual { let n = match if odd.is_empty() { Ok(None) } else { trial.ask(p, false) } { Ok(Some(n)) => Ok(n), Ok(None) => Ok(*low.entry(if one_case { p.to_ascii_lowercase() } else { p.to_vec() }).or_insert_with(|| trial.number())), Err(e) => Err(format!("this disk cannot have such a name: {e}")) }; number.insert(p, n); }
     drop(trial);
     // folder and name: its own number if it is a folder, and the path that came first
     let mut there: HashMap<(u32, u64), (Option<u32>, &[u8])> = HashMap::new(); let mut folders = 0u32; let mut out = vec![];

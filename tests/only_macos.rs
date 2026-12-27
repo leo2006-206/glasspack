@@ -205,3 +205,12 @@ fn names_on(kind: &str, t: &Dir) {
 #[test] fn n3_names_on_exfat() { names_on("ExFAT", &Dir::new("names-exfat")) }
 #[test] fn n3_names_on_fat() { names_on("MS-DOS FAT32", &Dir::new("names-fat")) }
 #[test] fn n1_names_on_hfs() { names_on("HFS+", &Dir::new("names-hfs")) }
+/// 7. FAT gives an empty file a number that is not its own for long: glasspack must still know its own archive in the folder that it packs, and leave out no file of the user, empty ones above all.
+fn an_archive_in_its_own_folder(kind: &str, t: &Dir) {
+    let d = Disk::new(t, kind, "40m"); for i in 0..60 { t.put(&format!("disk/d/empty{i:02}"), ""); t.put(&format!("disk/d/in/f{i:02}"), format!("{i}\n")) } let all = |a: &str| { let v: Vec<String> = t.ok(&["ls", a]).lines().filter(|l| !l.contains("._")).map(str::to_string).collect(); assert_eq!(v.iter().filter(|n| n.starts_with("empty")).count(), 60, "{kind} {v:?}"); assert_eq!(v.iter().filter(|n| n.starts_with("in/f")).count(), 60, "{kind} {v:?}"); assert!(!v.iter().any(|n| n.contains("partial") || n.contains("glass")), "{kind} {v:?}"); assert_eq!(v.len(), 120, "{kind} {v:?}") };
+    t.ok(&["pack", "disk/d", "-o", "disk/d/own.glass"]); all("disk/d/own.glass"); t.ok(&["pack", "disk/d", "-o", "disk/d/own.glass", "--force"]); all("disk/d/own.glass"); t.ok(&["verify", "disk/d/own.glass", "disk/d"]);
+    t.put("disk/d/in/new", ""); t.ok(&["add", "disk/d/own.glass", "disk/d/."]); assert!(t.ok(&["ls", "disk/d/own.glass"]).contains("in/new\n")); t.ok(&["rm", "disk/d/own.glass", "in/new"]); fs::remove_file(t.at("disk/d/in/new")).unwrap(); t.ok(&["compact", "disk/d/own.glass"]); all("disk/d/own.glass");
+    t.ok(&["pack", "disk/d", "-o", "disk/e.glass", "--exclude", "*.glass"]); let r = t.run(&["pack", "disk/d", "-o", "disk/f.glass", "--exclude", "*.glass", "--delete-originals"]); let e = text(&r.stderr); all("disk/f.glass"); for i in 0..60 { let there = t.at(&format!("disk/d/empty{i:02}")).exists(); assert!(!there || e.contains(&format!("kept empty{i:02}")) || e.contains("kept"), "{kind} {i} {e}") } t.ok(&["verify", "disk/f.glass"]); eprintln!("{kind}: {:?} {e:.600}", r.status.code()); drop(d);
+}
+#[test] fn n7_own_archive_on_exfat() { an_archive_in_its_own_folder("ExFAT", &Dir::new("own-exfat")) }
+#[test] fn n7_own_archive_on_fat() { an_archive_in_its_own_folder("MS-DOS FAT32", &Dir::new("own-fat")) }
