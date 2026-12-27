@@ -35,8 +35,9 @@ pub fn real(p: &Path) -> io::Result<PathBuf> {
 /// Who opens something that is being deleted is refused, until it is gone.
 pub fn there(p: &Path) -> io::Result<Metadata> { patiently(|| fs::symlink_metadata(p)) }
 /// Nothing in a folder may be open when it is renamed. Virus scanners let go after a moment, other programs do not.
-pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> {
-    match patiently(|| fs::rename(from, to)) { Ok(()) => Ok(true), Err(e) if matches!(code(&e), ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) && open(from, DELETE, true).is_ok_and(|f| abilities(&f) != 0) => Ok(false), Err(e) if code(&e) == ERROR_SHARING_VIOLATION => Ok(false), Err(e) => Err(e) }
+pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> {
+    let held = || Ok(Some("another program has something there open, or it is the current folder of one".into()));
+    match patiently(|| fs::rename(from, to)) { Ok(()) => Ok(None), Err(e) if matches!(code(&e), ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) && open(from, DELETE, true).is_ok_and(|f| abilities(&f) != 0) => held(), Err(e) if code(&e) == ERROR_SHARING_VIOLATION => held(), Err(e) => Err(e) }
 }
 /// `glass`, not `glass.exe`.
 pub fn arguments() -> Vec<OsString> { let mut v: Vec<_> = std::env::args_os().collect(); if let Some(p) = v.first_mut().filter(|p| Path::new(p).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))) { *p = Path::new(p).with_extension("").into() } v }

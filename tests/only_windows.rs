@@ -138,7 +138,7 @@ impl Dir { fn names_raw(&self, d: &str) -> Vec<OsString> { fs::read_dir(self.at(
     let t = Dir::new("held"); for f in ["a", "held", "z"] { t.put(&format!("d/{f}"), format!("{f}\n")) } let hold = |p: &str, share: u32| File::options().read(true).write(true).share_mode(share).open(t.at(p)).unwrap(); let f = hold("d/held", 0);
     let e = t.says(&["pack", "d"], 1); assert!(e.contains("skipped held: "), "{e}"); assert_eq!(t.ok(&["ls", "d.glass"]), "a\nz\n"); let o = t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); assert_eq!(o.status.code(), Some(1)); assert_eq!(t.names("d"), ["a", "held", "z"]); drop(f);
     // open for reading and writing by somebody who lets others do the same, such as a program that writes a log
-    let f = hold("d/held", 3); assert_eq!(t.says(&["pack", "d", "--force"], 0), ""); drop(f); let f = hold("d/held", 3); let o = t.run(&["pack", "d", "-o", "f.glass", "--delete-originals"]); let e = text(&o.stderr); assert!(o.status.code() == Some(1) && e.contains("held"), "{e}"); drop(f); assert_eq!(t.get("d/held"), "held\n"); t.ok(&["verify", "f.glass"]);
+    let f = hold("d/held", 3); assert_eq!(t.says(&["pack", "d", "--force"], 0), ""); drop(f); let f = hold("d/held", 3); let o = t.run(&["pack", "d", "-o", "f.glass", "--delete-originals"]); let e = text(&o.stderr); assert!(o.status.code() == Some(1) && e.contains("kept d and all that is in it: another program has something there open"), "{e}"); drop(f); assert_eq!(t.get("d/held"), "held\n"); t.ok(&["verify", "f.glass"]);
 }
 /// 7. An archive that is being read: replaced, or `busy` or an error, and the reader gets one of the two whole.
 #[test] fn n7_an_archive_that_is_read() {

@@ -171,6 +171,8 @@ if sys.platform == "win32":  # What each function promises stands beside the one
 
     def _gone(e: OSError) -> bool: return isinstance(e, BrokenPipeError) or e.errno == errno.EINVAL
 
+    def _stop(p: subprocess.Popen[bytes]) -> None: p.kill(); p.wait()
+
     def _killed(code: int) -> tuple[str, str | None] | None:
         if code == -1: return "another program", None
         code &= 0xffffffff
@@ -217,6 +219,14 @@ else:
     def _gone(e: OSError) -> bool:
         """Did writing to a pipe fail because nobody reads it any more?"""
         return isinstance(e, BrokenPipeError)
+
+    def _stop(p: subprocess.Popen[bytes]) -> None:
+        """Ends the program at once, whatever it is doing, and waits for that. macOS has no files without a name: there it deletes the one it was writing, if it is asked to end (SIGTERM) and not killed."""
+        if sys.platform == "darwin":
+            p.terminate()
+            try: p.wait(5); return
+            except subprocess.TimeoutExpired: pass
+        p.kill(); p.wait()
 
     def _killed(code: int) -> tuple[str, str | None] | None:
         """If a program that ended with this code did not end by itself: what ended it, and advice."""
@@ -396,8 +406,7 @@ class _Run:
         self.stopped = True
         with _Later(ending=True):
             if self.pid == os.getpid():
-                self.p.kill()  # before its standard input is closed: it must not take that for the end of the content
-                self.p.wait()
+                _stop(self.p)  # before its standard input is closed: it must not take that for the end of the content
             self._close()
 
     def _close(self) -> None:

@@ -18,7 +18,6 @@ pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { Some(vec![p.into()]) }
 pub fn typed_here(help: &str) -> Cow<'_, str> { help.into() }
 #[inline] pub fn arguments() -> Vec<OsString> { std::env::args_os().collect() }
 #[inline] pub fn there(p: &Path) -> io::Result<Metadata> { fs::symlink_metadata(p) }
-#[inline] pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> { fs::rename(from, to).map(|_| true) }
 #[inline] pub fn real(p: &Path) -> io::Result<PathBuf> { p.canonicalize() }
 #[inline] pub fn with_slashes(_: &OsStr) -> Option<OsString> { None }
 pub fn all_in(p: &str) -> String { format!("{p}/.") }
@@ -121,7 +120,6 @@ pub fn columns(fd: i32) -> Option<usize> { let mut w: libc::winsize = unsafe { s
 pub fn colours() -> bool { std::env::var_os("TERM").is_some_and(|t| t != "dumb") }
 pub fn nobody_reads() {}
 #[inline] pub fn for_terminal(b: &[u8]) -> Cow<'_, [u8]> { b.into() }
-pub fn pipe_errors_here() { unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut()); } }
 
 // the program
 #[inline] pub fn run(f: fn() -> ExitCode) -> ExitCode { f() }

@@ -19,6 +19,7 @@ pub fn place(from: &Path, to: &Path) -> io::Result<()> {
     let e = io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) { return Err(e) }
     super::place_by_hand(from, to) // a file system that does not know that flag
 }
+pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> { fs::rename(from, to).map(|_| None) }
 /// Linux cannot give a nameless file the name of another in one step. A `glass` killed between the two would leave `t` behind. So a child process does both, in a group of its own: who kills this one does not
 /// reach it, and it is done after some microseconds. It inherits the lock.
 pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> {
@@ -75,6 +76,7 @@ pub fn marked(f: &File) -> Option<Vec<u8>> { let mut b = vec![0u8; 1024]; let n 
 #[macro_export] macro_rules! at_start { () => { #[used] #[unsafe(link_section = ".init_array")] static EARLY: extern "C" fn() = $crate::os::look; } }
 pub fn stdin_file() -> Option<Metadata> { fs::metadata("/dev/stdin").ok().filter(|m| m.is_file()) }
 pub fn stdout_file() -> Option<PathBuf> { use std::os::fd::AsFd; io::stdout().as_fd().try_clone_to_owned().ok().and_then(|f| File::from(f).metadata().ok()).filter(|m| m.is_file()).and_then(|_| fs::read_link("/proc/self/fd/1").ok()) }
+pub fn pipe_errors_here() { unsafe { let mut set: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut set); libc::sigaddset(&mut set, libc::SIGPIPE); libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()); } }
 
 pub fn begin() {
     unsafe {

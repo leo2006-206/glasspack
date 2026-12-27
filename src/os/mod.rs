@@ -32,8 +32,6 @@ pub const FOLDERS_MEET: bool = cfg!(not(target_os = "linux"));
 #[inline] pub fn arguments() -> Vec<OsString> { sys::arguments() }
 /// `fs::symlink_metadata`. A file or folder that is being deleted is there or not, no third thing.
 #[inline] pub fn there(p: &Path) -> io::Result<Metadata> { sys::there(p) }
-/// Gives the folder of the user another name, for `--delete-originals`. False: another program has something in it open, and the system does not allow it then.
-#[inline] pub fn move_away(from: &Path, to: &Path) -> io::Result<bool> { sys::move_away(from, to) }
 /// `Path::canonicalize`, but in the form in which people write paths, if that leads to the same file.
 #[inline] pub fn real(p: &Path) -> io::Result<PathBuf> { sys::real(p) }
 /// A name in an archive as it was typed, with `/` where people type another sign between folders. None: it has no such sign, or here that is a letter like others.
@@ -84,6 +82,9 @@ pub fn place_by_hand(from: &Path, to: &Path) -> io::Result<()> {
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> { sys::replace(from, to) }
 /// Just before `replace` or `take_place`: where a file that is open cannot be replaced, this closes `held`, the locked file at `dest`; then the replacement is refused if somebody changed it since.
 pub fn let_go(held: &mut Option<File>, dest: &Path) -> io::Result<()> { sys::let_go(held, dest) }
+/// Gives the folder of the user another name, for `--delete-originals`. `Some`: the system does not allow that, though nothing is wrong; why, in words after "kept NAME and all that is in it: ".
+#[cfg(not(target_os = "macos"))] pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> { sys::move_away(from, to) }
+#[cfg(target_os = "macos")] pub use sys::move_away;
 /// The same for the finished file `f` in the place of an archive that this run has locked (see `like`), and as far as the system can so that a kill cannot leave `t` behind. `t`: a free name beside it for the time
 /// between; `named`: `f` has that name already. Where there is no `nameless`, it always has. Takes off the mark (see `mark`). After an error `t` has the file only if `named`.
 pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { sys::take_place(f, t, dest, named) }
@@ -228,8 +229,12 @@ pub fn colours() -> bool { sys::colours() }
 pub fn nobody_reads() { sys::nobody_reads() }
 /// What is sent to a terminal instead of these bytes, if it cannot take all of them. Unix: as they are.
 #[inline] pub fn for_terminal(b: &[u8]) -> Cow<'_, [u8]> { sys::for_terminal(b) }
-/// In this thread, writing to a pipe that nobody reads any more is an error like others, though `begin` lets it end the program elsewhere.
-pub fn pipe_errors_here() { sys::pipe_errors_here() }
+/// Writes all of it to a program that this one has started. If that stops reading it is an error like others, though `begin` lets that end the program elsewhere. In a thread of its own: afterwards this may hold for all
+/// that the thread writes.
+#[cfg(not(target_os = "macos"))] pub fn feed(to: &mut std::process::ChildStdin, b: &[u8]) -> io::Result<()> { sys::pipe_errors_here(); io::Write::write_all(to, b) }
+/// The same for the standard error.
+#[cfg(not(target_os = "macos"))] pub fn tell(b: &[u8]) -> io::Result<()> { sys::pipe_errors_here(); io::Write::write_all(&mut io::stderr(), b) }
+#[cfg(target_os = "macos")] pub use sys::{feed, tell};
 
 // ---- The program
 

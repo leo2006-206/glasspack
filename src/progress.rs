@@ -1,6 +1,6 @@
 //! `--progress`: how far `pack`, `add` and `unpack` are, on the standard error. The threads that work only add to a number; one more looks at it now and then, and prints.
 use crate::out::Obj;
-use std::{io::Write, sync::{atomic::{AtomicU64, Ordering::Relaxed}, mpsc::{channel, RecvTimeoutError, Sender}, Mutex}, thread::JoinHandle, time::{Duration, Instant}};
+use std::{sync::{atomic::{AtomicU64, Ordering::Relaxed}, mpsc::{channel, RecvTimeoutError, Sender}, Mutex}, thread::JoinHandle, time::{Duration, Instant}};
 
 /// What is quicker than this shows nothing.
 const AFTER: Duration = Duration::from_secs(3);
@@ -23,8 +23,7 @@ pub struct Shown(Option<(Sender<()>, JoinHandle<()>)>);
 pub fn show(mode: Option<Mode>) -> Shown {
     let Some(mode) = mode else { return Shown(None) }; let (tx, rx) = channel(); let start = Instant::now();
     Shown(std::thread::Builder::new().spawn(move || {
-        // if nobody reads it any more, the work still goes on
-        crate::os::pipe_errors_here();
+        // written with `tell`: if nobody reads it any more, the work still goes on
         let mut wait = AFTER; let mut drawn = false;
         while rx.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
             wait = REDRAW; let Some((done, total, t)) = state() else { continue }; let mut b = vec![];
@@ -32,9 +31,9 @@ pub fn show(mode: Option<Mode>) -> Shown {
                 Mode::Bar => { b.extend_from_slice(bar(done, total, &t, crate::screen::columns(2)).as_bytes()); drawn = true }
                 Mode::Lines => { b.extend_from_slice(t.as_bytes()); b.push(b'\n') } Mode::Json => { let mut j = Obj::new(&mut b); j.str("progress", t.as_bytes()).num("done", done).num("total", total); j.line() }
             }
-            let _ = std::io::stderr().write_all(&b); if mode != Mode::Bar { wait = LINES.max(start.elapsed() / 20) }
+            let _ = crate::os::tell(&b); if mode != Mode::Bar { wait = LINES.max(start.elapsed() / 20) }
         }
-        if drawn { let _ = std::io::stderr().write_all(b"\r\x1b[K"); }
+        if drawn { let _ = crate::os::tell(b"\r\x1b[K"); }
     }).ok().map(|h| (tx, h)))
 }
 impl Drop for Shown { fn drop(&mut self) { if let Some((tx, h)) = self.0.take() { drop(tx); let _ = h.join(); } } }
