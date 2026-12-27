@@ -1,0 +1,6 @@
+# `pip install FOLDER`, with the folder that holds this file, builds the program (that needs Rust) and installs it together with the Python module.
+# The version stands in Cargo.toml, and nowhere else.
+[build-system]
+requires = []
+build-backend = "backend"
+backend-path = ["python"]

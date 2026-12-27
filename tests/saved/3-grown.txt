@@ -1,0 +1,18 @@
+access.log 38576 9c9f4cfd
+app.log 64697 87b577f8
+data/
+data/config.json 139 78d3d180
+data/events.jsonl 42243 c485f7b6
+data/orders.csv 35301 0cfd8697
+odd/
+odd/binary.bin 3000 656000a9
+odd/bom.csv 18 5de839f5
+odd/empty 0 00000000
+odd/latin.txt 330 fab1879c
+odd/one long line 38001 c142146f
+odd/stored.tfs 48 37096049
+odd/中文 ü.txt 25 15d09464
+text/
+text/copy of app.log 64688 99612ec1
+text/prose.txt 7137 1f0debeb
+text/windows.txt 361 6cad7691

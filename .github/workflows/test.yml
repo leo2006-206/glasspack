@@ -1,0 +1,30 @@
+name: test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Python
+        run: GLASS=$PWD/target/release/glass python3 python/test_glasspack.py
+  package:
+    # Built on the oldest system we support: a program built on a newer one asks for a newer C library.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: python3 python/backend.py dist
+      - run: pip install dist/*.whl && glass --version && python3 -c "import glasspack; print(glasspack.__version__)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*.whl

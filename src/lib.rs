@@ -1,0 +1,34 @@
+pub mod add;
+pub mod backend;
+pub mod text;
+pub mod block;
+pub mod change;
+pub mod chunk;
+pub mod compare;
+pub mod config;
+pub mod crew;
+pub mod format;
+pub mod grep;
+pub mod holes;
+pub mod input;
+pub mod mem;
+pub mod names;
+pub mod out;
+pub mod pack;
+pub mod partial;
+pub mod plan;
+pub mod progress;
+pub mod query;
+pub mod read;
+pub mod replace;
+pub mod scan;
+pub mod schema;
+pub mod screen;
+pub mod table;
+pub mod transform;
+pub mod util;
+pub mod view;
+pub mod walk;
+
+#[global_allocator]
+static MEMORY: mem::Alloc = mem::Alloc;

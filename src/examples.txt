@@ -1,0 +1,212 @@
+== pack
+glass pack: make an archive
+
+  glass pack logs                                     makes logs.glass; the folder stays as it is
+  glass pack logs -o backup.glass                     under another name
+  glass pack logs/app.log today.log -o two.glass      only these files
+  glass pack logs -o small.glass --small              the smallest archive, slower to make
+  glass pack logs -o most.glass --exclude '*.csv'     without some files
+  date | glass pack - --name date.txt -o date.glass   what another program prints
+
+Check it, then remove the originals:   glass pack logs --delete-originals
+== add
+glass add: put more files into an archive
+
+  glass add logs.glass logs/.                     what is new in the folder that logs.glass was made from
+  glass add logs.glass today.log                  one more file, at the top
+  glass add logs.glass today.log --at 2026/12     as 2026/12/today.log
+  glass add logs.glass logs/. --force             also takes files that have changed since
+
+A new archive is made with:            glass pack
+== rm
+glass rm: take files out of an archive
+
+  glass rm --dry-run logs.glass '*.csv'           only shows what would go
+  glass rm logs.glass web/app.log                 one file
+  glass rm logs.glass web                         a folder with all that is in it
+
+The archive gets smaller after:        glass compact logs.glass
+== compact
+glass compact: give back the space of files that were removed or replaced
+
+  glass compact logs.glass                        the archive itself gets smaller
+  glass compact logs.glass -o small.glass         makes a new one, logs.glass stays as it is
+  glass compact logs.glass --drop-unfinished      gives up what an interrupted add left at the end
+
+The first one also repairs a damaged list of files, if all else is good.
+== merge
+glass merge: make one archive of several
+
+  glass merge mon.glass tue.glass -o week.glass                             the files of both
+  glass merge mon.glass tue.glass -o days.glass --prefix mon --prefix tue   each in a folder of its own
+  glass merge mon.glass tue.glass -o new.glass --on-conflict keep-last      of the same name the one in tue.glass
+== unpack
+glass unpack: get files back
+
+  glass unpack logs.glass -o copy                 everything, into the folder copy
+  glass unpack logs.glass app.log -o some         one file
+  glass unpack logs.glass web '*.jsonl' -o more   a folder, and all files that fit a pattern
+
+No file is ever overwritten. Without -o the new folder is called logs.
+Only to look at a file:                glass cat logs.glass app.log
+== cat
+glass cat: print whole files
+
+  glass cat logs.glass app.log                        one file
+  glass cat logs.glass web/req.csv | sort | uniq -c   for other programs
+  glass cat logs.glass web                            all files in the folder web, one after the other
+  glass cat logs.glass app.log -L 100:200             lines 100 to 200
+
+Only a part, with names of files:      glass head, glass tail, glass slice
+== head
+glass head: print the first lines
+
+  glass head logs.glass app.log                   the first 10
+  glass head -3 logs.glass app.log                the first 3
+  glass head logs.glass web -n 3                  of each file in the folder web, under its name
+  glass head logs.glass app.log -n -100           all but the last 100
+== tail
+glass tail: print the last lines
+
+  glass tail logs.glass app.log                   the last 10
+  glass tail -3 logs.glass app.log                the last 3
+  glass tail logs.glass '*.log' -n 3              of each .log file, under its name
+  glass tail logs.glass app.log -n +100           from line 100 to the end
+== slice
+glass slice: print lines by their numbers
+
+  glass slice logs.glass app.log -L 100:200       lines 100 to 200, both included
+  glass slice logs.glass app.log -L 100           line 100 alone
+  glass slice logs.glass app.log -L 100:          from line 100 to the end
+  glass slice logs.glass app.log -L :50           the first 50
+  glass slice logs.glass app.log -L -20           the last 20
+  glass slice logs.glass app.log -L -20:-11       the last 20, without the last 10
+  glass slice logs.glass '*.log' -L 1:3           of every .log file, each under its name
+  glass slice one.glass -L 5:9                    an archive with one file needs no name
+
+How many lines a file has:             glass wc -l logs.glass app.log
+Lines around a word instead:           glass grep ERROR logs.glass app.log -C 3
+== wc
+glass wc: count lines, words and bytes
+
+  glass wc logs.glass                             every file, and the total
+  glass wc -l logs.glass app.log                  only the lines
+  glass wc --fast logs.glass                      lines and bytes, without reading the files
+== ls
+glass ls: list the files
+
+  glass ls logs.glass                             the names
+  glass ls -l logs.glass                          bytes, lines, time (UTC), name
+  glass ls logs.glass web '*.jsonl'               a folder, and all files that fit a pattern
+== grep
+glass grep: search lines
+
+  glass grep ERROR logs.glass                     file:line:text of each match
+  glass grep ERROR logs.glass app.log -m 5        in one file, the first 5
+  glass grep -c ERROR logs.glass                  how many lines in each file
+  glass grep -i error logs.glass '*.log'          upper and lower case are the same
+  glass grep 'took [0-9]{3} ms' logs.glass        a regular expression
+  glass grep -F '[0]' logs.glass                  exactly these characters
+  glass grep ERROR logs.glass app.log -C 3 -m 2   with 3 lines before and after
+  glass grep ERROR logs.glass --width 80 -m 5     long lines cut around the match
+
+Conditions on columns of CSV and JSON: glass query --examples
+== query
+glass query: choose rows and columns of CSV and JSON files
+
+Look first
+  glass schema logs.glass '*.csv'                 the columns, with examples of the values
+  glass query logs.glass web/req.csv -m 5         the first 5 rows
+
+Rows and columns
+  glass query logs.glass web/req.csv --where 'status >= 500'         rows that meet a condition
+  glass query logs.glass web/req.csv --where "host = 'om2' and ms > 100" --select path,ms
+  glass query logs.glass web/req.csv --where 'path ~ "^/api"' -c     only how many
+  glass query logs.glass web/req.csv --sort 'ms desc' -m 10          the 10 largest ms
+
+Numbers
+  glass query logs.glass web/req.csv --count-by host                 rows for each host, the most frequent first
+  glass query logs.glass web/req.csv --avg ms --std ms               mean and standard deviation
+  glass query logs.glass web/req.csv --percentile 'ms P50 P99' --count-by host
+
+JSON, and several files
+  glass query logs.glass events.jsonl --select 'user.name,tags[0]'   a value inside another; the first of a list
+  glass query logs.glass '*.csv' --select _file,_line,ms             _file and _line: where the row stands
+
+Lines of plain text
+  glass query logs.glass app.log --parse 'took {ms} ms on {host}' --where 'ms > 500'
+
+In a terminal the rows come as a table, in a pipe as CSV. Everything in full: --format csv; for programs: --json.
+Quotes: put the whole condition in '...', and texts inside it in "...". Without quotes the shell takes > for itself.
+== schema
+glass schema: what is in the files
+
+  glass schema logs.glass                         of all: columns with types and examples, or the shapes of the lines
+  glass schema logs.glass web/req.csv             of one file
+  glass schema logs.glass '*.jsonl' --json        for programs
+== info
+glass info: sizes before and after
+
+  glass info logs.glass                           what each kind of file takes
+  glass info logs.glass --json                    for programs
+== verify
+glass verify: is everything still good?
+
+  glass verify logs.glass                         reads all and checks every checksum
+  glass verify logs.glass logs                    also compares each file with the one in the folder
+== agents
+glasspack for AI agents. A .glass file is a compressed folder of text files. Read it in place; you need not unpack it.
+Results go to stdout; notes, progress and errors go to stderr. glasspack never asks a question.
+
+FIND YOUR WAY
+  glass ls -l logs.glass                    bytes, lines, time (UTC), name
+  glass schema logs.glass '*.csv'           columns, types, examples; for plain text the shapes of the lines
+READ
+  glass grep -c ERROR logs.glass              how many lines in each file; ask this before you print them
+  glass grep ERROR logs.glass app.log -m 20 --width 200
+  glass slice logs.glass app.log -L 100:120   line numbers as grep prints them
+  glass head -5 logs.glass web                the first lines of each file in the folder web
+  glass query logs.glass web/req.csv --where 'status >= 500' --select path,ms --sort 'ms desc' -m 20
+  glass query logs.glass web/req.csv --count-by host --avg ms --percentile 'ms P50 P99'
+CHANGE (only when you were asked to)
+  glass pack logs                           makes logs.glass; never replaces a file without --force
+  glass add logs.glass logs/.               adds what is new in the folder
+  glass unpack logs.glass app.log -o out    never overwrites a file
+
+KEEP THE OUTPUT SHORT
+  In a pipe or a file nothing is cut unless you say so: a search can print megabytes. Count first (-c), then print with -m 20.
+  In a terminal query prints a table that is cut to fit the window, and says so; --format csv or --json shows all.
+  When -m cut something, a note on stderr says "stopped after ..." or "20 of 99 rows shown". The next part: --skip 20 -m 20.
+  --width 200 (grep) shortens long lines around the match; --select (query) leaves out columns.
+NAMES
+  The archive comes first, then the files: glass cat logs.glass web/app.log. Only grep has something before it: the pattern.
+  Names are those that glass ls shows. A folder stands for all files in it.
+  Put patterns in quotes: '*.log' fits in every folder, '/*.log' only at the top.
+CONDITIONS
+  One --where with everything in it: --where "status >= 500 and (host = 'om2' or path ~ '^/api')"
+  = != < <= > >= ~ !~ in (a, b), like 'a%', contains x, between 1 and 9, is null, is not null
+  Upper and lower case differ, in names of columns too. Take the names from glass schema; in JSON they look like user.name.
+  --avg, --std (n - 1) and --percentile take several columns, and skip values that are not numbers; a note says how many.
+EXIT CODES
+  0  done
+  1  grep, query: nothing found. slice, cat --lines: the file has no such line. verify with a folder: they differ.
+     pack, add: done, but some files are missing. unpack: some files are damaged, all others were restored. Read stderr
+  2  failed; stdout may be empty or incomplete. The line "fix:" on stderr says what to do
+  When there is a line "run:", it is your command with the mistake corrected. It is never rm, --force or --delete-originals.
+JSON
+  --json with any command but help: one record per line.
+  Errors on stderr: {"error":"no-file","message":"...","fix":"...","run":"glass cat logs.glass app.log"}; fix and run may be absent.
+  "error" is a fixed word you can test for: usage, no-file (cat, slice ...), no-match (grep, query ...), no-column, where, pattern,
+  exists (nothing is overwritten unasked), not-glass, damaged, unfinished (the end of the archive is missing), newer (update glasspack),
+  busy (another glasspack changes the archive: try again), changed (a file changed while it was read), memory, io. There are others.
+  "message" and "fix" are written for reading and may change.
+LONG RUNS
+  pack, add and unpack say how far they are on stderr, from the third second on; not with --json. --progress off: never
+DAMAGED ARCHIVES
+  Reading a damaged part ends with error "damaged". glass verify says which lines of which files are lost; the others can be read with
+  slice. unpack restores every file that is good, and with --partial also the good parts of the others, as NAME.partial.
+  If the list of files is damaged, its second copy is used, and a note says so. Such an archive can be read, but
+  not changed, until 'glass compact logs.glass' has repaired it. That needs every block to be good.
+  Error "unfinished": the end is missing, for the file was cut or an add was interrupted. All files from before can be read. If there
+  is no better copy, 'glass compact logs.glass --drop-unfinished' gives that end up; it says which files were in it.
+EXAMPLES of one command: glass slice --examples      Everything: glass help --all (28 KB)
