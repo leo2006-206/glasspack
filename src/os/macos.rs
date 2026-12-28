@@ -146,7 +146,7 @@ pub fn sync(f: &File) -> io::Result<()> {
 
 // files that are there
 
-/// What this system holds of a file in memory goes to the disk, if it is not there yet, and is then forgotten.
+/// What this system holds of a file in memory goes to the disk, if it is not there yet, and is then forgotten, however many have it open. Measured on macOS 15: all of it then comes from the disk; F_NOCACHE alone still gives what is in memory.
 pub fn from_disk(f: &File) -> io::Result<File> {
     let n = f.metadata()?.len() as usize; if n == 0 { return f.try_clone() }
     unsafe { let p = libc::mmap(ptr::null_mut(), n, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0); if p != libc::MAP_FAILED { libc::msync(p, n, libc::MS_SYNC | libc::MS_INVALIDATE); libc::munmap(p, n); } }
