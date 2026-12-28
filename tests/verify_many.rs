@@ -294,3 +294,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+/// 64. CHANGELOG: "A pipe in the place of an archive is an error at once. Before, every command waited for it for good." `merge`, and `compact` with -o, still do: they open the archive in another way, to hold it.
+#[cfg(unix)] #[test] fn review_no_command_waits_for_a_pipe() {
+    let t = Dir::four("holds"); sys::fifo(t.at("p.glass")); let mut bad = vec![];
+    for a in [&["merge", "p.glass", "b/z.glass", "-o", "m.glass"][..], &["merge", "b/z.glass", "p.glass", "-o", "m.glass"], &["compact", "p.glass", "-o", "n.glass"], &["compact", "p.glass"], &["rm", "p.glass", "x"], &["add", "p.glass", "3.log"], &["ls", "p.glass"]] {
+        let mut c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap(); let start = std::time::Instant::now(); while c.try_wait().unwrap().is_none() && start.elapsed().as_secs() < 5 { std::thread::sleep(std::time::Duration::from_millis(20)) }
+        if c.try_wait().unwrap().is_none() { c.kill().unwrap(); c.wait().unwrap(); bad.push(format!("{a:?} waits for good")); continue } let o = c.wait_with_output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).into_owned(); if o.status.code() != Some(2) || !e.contains("it is a pipe, not a file") { bad.push(format!("{a:?}: {e}")) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
