@@ -66,6 +66,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Other disks, for the tests about names, times and links   # and HFS+, which gives names back in another form
+        if: matrix.part != 'long'
+        run: |
+          for d in "HFS+ H" "ExFAT E" "MS-DOS F"; do set -- $d; hdiutil create -size 60m -fs "$1" -volname GL$2 "$RUNNER_TEMP/$2.dmg" && hdiutil attach "$RUNNER_TEMP/$2.dmg"; done
+          for d in GLH GLE GLF; do mount | grep "/Volumes/$d "; done
+          echo "GLASS_DISKS=/Volumes/GLH;/Volumes/GLE;/Volumes/GLF" >> "$GITHUB_ENV"
       # The shell is bash 3.2
       - if: matrix.part == 'all'
         run: cargo test --locked --no-fail-fast
