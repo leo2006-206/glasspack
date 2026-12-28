@@ -160,6 +160,7 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
         };
         if !same { dropped.insert(n); if !is_dir { changed.push(show(p)) } } !same
     });
+    if !os::MODES_WHOLE { for k in 0..scan.items.len() { let i = &scan.items[k]; if let Some(&n) = old.get(scan.path(i)) { let mode = os::mode_again(ix.entries[n as usize].meta.mode, i.meta.mode, i.kind == Kind::Dir); scan.items[k].meta.mode = mode } } }
     if let Some(p) = clash { return Err(Error::new("conflict", format!("{p} is a folder on one side and a file on the other")).fix("put the new files elsewhere in the archive with --at FOLDER")) }
     if !force && !changed.is_empty() {
         changed.sort_unstable(); let n = changed.len(); changed.truncate(3);
