@@ -14,9 +14,7 @@ fn still(was: &Stamp, n: Stamp, since: &HashMap<os::Id, (i64, i64)>) -> bool { (
 pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits) -> Result<Removed> {
     let folder = folder.filter(|_| !scan.left.any()); let twin = twins(scan);
     let items: Vec<&Item> = scan.items.iter().chain(&scan.same).collect();
-    // what was written is on the disk by now; let the system forget its copy, so that the disk itself is read
-    if let Ok(f) = File::open(archive) { os::forget_cached(&f) }
-    let a = Archive::open(archive, l.memory)?; let ix = &a.index;
+    let a = Archive::from_disk(archive, l.memory)?; let ix = &a.index;
     if a.torn > 0 || ix.harm.is_some() { return Err(Error::new("unfinished", "the archive changed; no original was deleted")) }
     let names: HashMap<&[u8], usize> = ix.entries.iter().enumerate().map(|(i, e)| (ix.path(e), i)).collect();
     let differ = |p: &Path| Error::new("changed", format!("{} is not the same as in the archive; no original was deleted", p.display())).fix("the archive is complete as it was packed; add the new version with: glass add --force");

@@ -77,8 +77,8 @@ const VERIFY_HELP: &str = "With a folder every file is compared byte for byte, a
   cannot read: NAME         in the folder, so it was not compared
 Exit code 0 if both hold the same, 1 if not, 2 if the archive is damaged. Another time or other permissions are only counted.
 
-Of several archives each one gets a line, and one that is not good does not stop the others: then the exit code is 2, and the last lines name it.
-A folder alone stands for all files in it, and in its folders, whose name ends in .glass; links to folders are not followed.
+Of several archives each one gets a line, and one that is not good does not stop the others: then the exit code is 2, and the last line names the first three, and says how many more there are.
+A folder alone stands for all files in it, and in its folders, whose name ends in .glass; links to folders are not followed, but named.
 
   glass verify logs.glass logs
   glass verify monday.glass tuesday.glass
@@ -181,7 +181,7 @@ enum Cmd {
         #[arg(long, short)] force: bool,
         /// Delete the originals afterwards, once every file has been compared with the archive; what the archive cannot bring back as it was, such as another owner or group, is kept
         #[arg(long, conflicts_with = "force")] delete_originals: bool,
-        /// Read the new archive back from the disk and compare every file with its original; only then it gets its name. --delete-originals always compares
+        /// Read the new archive back from the disk and compare every file with its original; only then it gets its name. --delete-originals compares too, right before it deletes
         #[arg(long)] verify: bool,
         #[command(flatten)] progress: ProgressArg,
         #[command(flatten)] limits: LimitArgs,
@@ -504,8 +504,8 @@ fn run(cli: Cli) -> Result<u8> {
     // for what only looks at the index: that must fit too
     let listing = |p: &Path, memory: usize| -> Result<Archive> { let a = open(p, memory)?; plan::listing(memory, a.index.memory())?; Ok(a) };
     let not_text = |n: usize| if n > 0 { notes(&[if n == 1 { "1 file is not text and was left out".into() } else { format!("{n} files are not text and were left out") }]) };
-    let remove = |archive: &Path, scan: &Scan, folder: Option<&Path>, warnings: &[String], l: &Limits, mode: Option<progress::Mode>| -> Result<u8> {
-        if !warnings.is_empty() { notes(&["no original was deleted, because not everything could be packed".into()]); return Ok(1) }
+    let remove = |archive: &Path, scan: &Scan, folder: Option<&Path>, r: &pack::Report, l: &Limits, mode: Option<progress::Mode>| -> Result<u8> {
+        if !r.warnings.is_empty() { notes(&[format!("no original was deleted, because not everything could be packed{}", if r.verified.is_some() { " and compared" } else { "" })]); return Ok(1) }
         let r = { let _shown = progress::show(mode); replace::originals(archive, scan, folder, l)? }; let n = r.kept.len(); notes(&r.kept[..n.min(20)]); if n > 20 { notes(&[format!("and {} more were kept", n - 20)]) }
         if r.owned > 0 { notes(&[format!("{} kept for the owner or group, which the archive does not hold; if that does not matter, delete them yourself", if r.owned == 1 { "1 was".into() } else { format!("{} were", r.owned) })]) }
         if r.links > 0 { notes(&[format!("{} of the deleted files were hard links; they come back as separate copies", r.links)]) }
@@ -549,14 +549,14 @@ fn run(cli: Cli) -> Result<u8> {
             let gate = pack::Gate::default();
             #[cfg(feature = "experimental")] let gate = std::env::var("GLASS_GATE").ok().and_then(|v| { let (a, b) = v.split_once(',')?; Some(pack::Gate { far: a.parse().ok()?, near: b.parse().ok()? }) }).unwrap_or(gate);
             let backend = Backend::parse(level.get().or(config::get()?.backend.as_deref()).unwrap_or("zstd:9"))?; let l = limits.get()?;
-            let o = pack::Options { backend, limits: l, force, gate, deletes: delete_originals, verify: verify && !delete_originals, exclude };
+            let o = pack::Options { backend, limits: l, force, gate, deletes: delete_originals, verify, exclude };
             let (r, scan) = { let _shown = progress::show(mode); if whole { pack::pack(folder, &dest, &o)? } else { pack::pack_all(&inputs, stdin.as_deref(), &dest, &o)? } };
             notes(&r.notes); notes(&r.warnings); next(&unread(r.lost));
-            if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); if let Some(n) = r.verified { j.num("verified", n as u64); } left_json(j, &scan); lost_json(j, r.lost); })? }
+            if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); if let Some((n, grown)) = r.verified { j.num("verified", n as u64); if grown > 0 { j.num("grown", grown as u64); } } left_json(j, &scan); lost_json(j, r.lost); })? }
             else { say!("{}: {}, {} -> {} ({:.2}x) in {}{}", dest.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), r.bytes as f64 / r.packed as f64, speed(r.bytes), left(&scan) + &lost(r.lost)) }
-            if let (Some(n), false) = (r.verified, json) { say!("read back from the disk: {} the same as the original{}", if n == 1 { "1 file is".into() } else { format!("{n} files are") }, if n == 1 { "" } else { "s" }) }
+            if let (Some((n, grown)), false) = (r.verified, json) { say!("read back from the disk: {} the same as the original{}{}", if n == 1 { "1 file is".into() } else { format!("{n} files are") }, if n == 1 { "" } else { "s" }, match (grown, n) { (0, _) => String::new(), (1, 1) => ", as far as it was packed; it has grown since".into(), _ => format!(", {grown} of them only as far as packed, for {} grown since", if grown == 1 { "it has" } else { "they have" }) }) }
             if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
-            if delete_originals { return remove(&dest, &scan, whole.then_some(folder), &r.warnings, &l, mode) }
+            if delete_originals { return remove(&dest, &scan, whole.then_some(folder), &r, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
         }
         Cmd::Add { archive, paths, at, name, exclude, level, force, delete_originals, drop_unfinished, progress, limits } => {
@@ -571,7 +571,7 @@ fn run(cli: Cli) -> Result<u8> {
                 say!("{}: added {}{more}; {} -> {} in {}{}", archive.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), speed(r.bytes), left(&x.scan) + &lost(r.lost))
             }
             if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
-            if delete_originals { return remove(&archive, &x.scan, None, &r.warnings, &l, mode) }
+            if delete_originals { return remove(&archive, &x.scan, None, r, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
         }
         Cmd::Rm { archive, paths, dry_run, drop_unfinished, limits } => {
@@ -763,11 +763,13 @@ fn run(cli: Cli) -> Result<u8> {
             let l = limits.get()?; let dirs = |v: &[PathBuf]| v.iter().filter(|p| p.is_dir()).count();
             let one_kind = |v: &[PathBuf]| if v.len() > 2 && !matches!(dirs(v), n if n == 0 || n == v.len()) { Err(Error::new("usage", "a folder is compared with one archive, and here are several").fix("one archive and its whole folder: glass verify ARCHIVE FOLDER; one file: glass cat ARCHIVE FILE | cmp - FILE; all archives in folders: give only folders")) } else { Ok(()) };
             one_kind(&archives)?; let mut given = stars(archives)?; one_kind(&given)?; let dirs = dirs(&given); // as it was typed first: `ARCHIVE FOLDER *.log` means files in the archive
-            let named = |p: &Path| bytes(p).to_ascii_lowercase().ends_with(b".glass") || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && std::fs::File::open(p).is_ok_and(|f| glasspack::format::like_archive(&f).unwrap_or(false));
+            let named = |p: &Path| bytes(p).to_ascii_lowercase().ends_with(b".glass") || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && os::open_at_once(p).is_ok_and(|f| glasspack::format::like_archive(&f).unwrap_or(false));
             // one alone, or one and what it is compared with; two that are the wrong way round are told so below
             let pair = given.len() == 2 && dirs < 2 && (dirs == 1 || !named(&given[1]));
             if dirs > 0 && !pair {
-                let (list, links) = archives_in(&given); if links > 0 { notes(&[if links == 1 { "1 link to a folder was not followed".into() } else { format!("{links} links to folders were not followed") }]) }
+                let (list, links, closed) = archives_in(&given); let few = |v: &[String]| format!("{}{}", v[..v.len().min(5)].join(", "), if v.len() > 5 { format!(", and {} more", v.len() - 5) } else { String::new() });
+                if !links.is_empty() { notes(&[format!("{} not followed: {}", if links.len() == 1 { "1 link to a folder was".into() } else { format!("{} links to folders were", links.len()) }, few(&links))]) }
+                if !closed.is_empty() { notes(&[format!("{}, so archives may be missing here: {}", if closed.len() == 1 { "1 link leads to where nobody could look".into() } else { format!("{} links lead to where nobody could look", closed.len()) }, few(&closed))]) }
                 if given.len() > 1 || !matches!(&list[..], [(_, Some(e))] if e.code == "no-file") { return many(list, &l, json, &notes) } // a folder without archives: what is meant may stand beside it
             } else if given.len() > 1 && !pair { return many(given.into_iter().map(|p| (p, None)).collect(), &l, json, &notes) }
             let folder = if pair { given.pop() } else { None }; let archive = given.pop().expect("one is required"); let a = Archive::open(&archive, l.memory).map_err(|e| match &folder { Some(f) if archive.is_dir() && f.is_file() => e.fix(format!("the archive comes first: glass verify {} {}", shell(f), shell(&archive))), _ => e })?; if a.busy { notes(&[a.note().unwrap()]) }
@@ -973,22 +975,22 @@ fn stars(given: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut v = vec![]; for p in given { v.extend(os::stands_for(&p).ok_or_else(|| Error::new("no-file", format!("there is no file here that fits {}", p.display())).fix("* stands for any letters, ? for one"))?) } Ok(v)
 }
 fn bytes(p: &Path) -> &[u8] { p.as_os_str().as_encoded_bytes() }
-/// All archives in folders and the folders below them, by name; a folder that cannot be read, or that was given and has none, is an error in the list. And how many links to folders there were.
-fn archives_in(folders: &[PathBuf]) -> (Vec<(PathBuf, Option<Error>)>, usize) {
-    let (mut v, mut links) = (vec![], 0);
+/// All archives in folders and the folders below them, by name; a folder that cannot be read, or that was given and has none, is an error in the list. And the links to folders; and those of which nobody knows where they lead, with the reason.
+fn archives_in(folders: &[PathBuf]) -> (Vec<(PathBuf, Option<Error>)>, Vec<String>, Vec<String>) {
+    let (mut v, mut links, mut closed) = (vec![], vec![], vec![]); let gone = std::io::ErrorKind::NotFound;
     for top in folders {
         let before = v.len(); let mut todo = vec![top.clone()]; // the next one last
         while let Some(p) = todo.pop() {
             if p != *top && !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) { v.push((p, None)); continue }
             let mut inner = vec![]; let r = std::fs::read_dir(&p).and_then(|d| { for e in d {
                 let e = e?; let t = e.file_type()?; let q = e.path(); let named = bytes(&q).to_ascii_lowercase().ends_with(b".glass");
-                if t.is_dir() || named && !t.is_symlink() { inner.push(q) } else if t.is_symlink() { if q.is_dir() { links += 1 } else if named { inner.push(q) } }
+                if t.is_dir() || named && !t.is_symlink() { inner.push(q) } else if t.is_symlink() { match std::fs::metadata(&q) { Ok(m) if m.is_dir() => links.push(q.display().to_string()), Err(e) if !named && e.kind() != gone => closed.push(format!("{} ({e})", q.display())), _ if named => inner.push(q), _ => {} } }
             } Ok(()) });
             if let Err(e) = r { let e = io_at(&p)(e); v.push((p, Some(e))) } inner.sort_unstable(); todo.extend(inner.into_iter().rev())
         }
         if v.len() == before { v.push((top.clone(), Some(Error::new("no-file", "there is no file in this folder whose name ends in .glass")))) }
     }
-    (v, links)
+    (v, links, closed)
 }
 /// `verify` of several archives: a line for each. What is wrong with one does not stop the others.
 fn many(list: Vec<(PathBuf, Option<Error>)>, l: &Limits, json: bool, notes: &dyn Fn(&[String])) -> Result<u8> {
@@ -1005,16 +1007,19 @@ fn many(list: Vec<(PathBuf, Option<Error>)>, l: &Limits, json: bool, notes: &dyn
         match r {
             Ok((n, s)) => { files += n; size += s; if json { j.raw("ok", "true").num("files", n).num("bytes", s); } else { say!("{name}: ok, {}, {} checked in {}", glasspack::util::count(n, "file"), show(s), speed(began, s)) } }
             Err(e) => {
-                let msg = e.msg.strip_prefix(&format!("{name}: ")).unwrap_or(&e.msg); if json { j.raw("ok", "false").str("error", e.code.as_bytes()).str("message", msg.as_bytes()); } else { say!("{name}: not ok, {msg}") }
-                bad.push((e.code, name, p))
+                // `seen`: something is wrong with the archive itself; else nobody could look at it, and how that can be done stands beside it
+                let seen = !matches!(e.code, "memory" | "io" | "busy" | "command" | "command-not-allowed"); let msg = e.msg.strip_prefix(&format!("{name}: ")).unwrap_or(&e.msg); let way = e.fix.as_deref().filter(|_| !seen).map(os::typed_here);
+                if json { j.raw("ok", "false").str("error", e.code.as_bytes()).str("message", msg.as_bytes()); if let Some(w) = &way { j.str("fix", w.as_bytes()); } } else { say!("{name}: not ok, {msg}{}", way.as_ref().map_or(String::new(), |w| format!("; {w}"))) }
+                bad.push((e.code, name, p, seen, e.fix))
             }
         }
         if json { j.line(); std::io::stdout().write_all(&b)? }
     }
     if bad.is_empty() { if !json { say!("{} ok: {}, {} checked in {}", if all == 1 { "1 archive is".into() } else { format!("all {all} archives are") }, glasspack::util::count(files, "file"), show(size), speed(start, size)) } return Ok(0) }
-    let code = if bad.iter().any(|b| b.0 == "damaged") { "damaged" } else { bad[0].0 }; let names: Vec<&str> = bad.iter().take(3).map(|b| &b.1[..]).collect(); let first = bad.iter().find(|b| matches!(b.0, "damaged" | "newer" | "unfinished"));
-    let e = Error::new(code, format!("{} of {} {} not ok: {}{}", bad.len(), glasspack::util::count(all as u64, "archive"), if bad.len() == 1 { "is" } else { "are" }, names.join(", "), if bad.len() > 3 { ", ..." } else { "" }));
-    Err(match first { Some(b) => e.fix(format!("what is wrong, and what can be saved: glass verify {}", shell(&b.2))), None => e })
+    let code = if bad.iter().any(|b| b.0 == "damaged") { "damaged" } else { bad[0].0 }; let names: Vec<&str> = bad.iter().take(3).map(|b| &b.1[..]).collect(); let first = bad.iter().find(|b| matches!(b.0, "damaged" | "newer" | "unfinished")); let blind = bad.iter().filter(|b| !b.3).count();
+    let e = Error::new(code, format!("{} of {} {} not ok: {}{}", bad.len(), glasspack::util::count(all as u64, "archive"), if bad.len() == 1 { "is" } else { "are" }, names.join(", "), if bad.len() > 3 { format!(", ... and {} more", bad.len() - 3) } else { String::new() })
+        + &if blind == 0 { String::new() } else if blind == bad.len() { format!("; {} could not be looked at, so nobody knows whether {} good", if blind == 1 { "it" } else { "they" }, if blind == 1 { "it is" } else { "they are" }) } else { format!("; {blind} of them could not be looked at") });
+    Err(match (first, bad.iter().find_map(|b| b.4.as_ref().filter(|_| !b.3))) { (Some(b), _) => e.fix(format!("what is wrong, and what can be saved: glass verify {}", shell(&b.2))), (None, Some(f)) => e.fix(f.clone()), _ => e })
 }
 
 fn info(archive: &Path, a: &Archive, json: bool) -> Result<()> {

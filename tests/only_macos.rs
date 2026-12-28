@@ -334,3 +334,14 @@ fn accents_on(kind: &str, t: &Dir) {
         for when in ["at once", "put in again"] { if when != "at once" { disk.again(&t) } for (top, n, s) in list.iter().flat_map(|x| [("disk/new", x.0, x.2), ("disk/there", x.0, x.2)]).chain([("disk", "small", 1_700_000_000), ("disk", "large", 1_500_000_000)]) { let is = fs::metadata(t.at(top).join(n)).unwrap().mtime(); if (is - s).abs() > 2 { bad.push(format!("{kind}, {when}: {top}/{n} is {} s later", is - s)) } } } }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+/// `pack --verify` and `--delete-originals` promise to read the new archive back from the disk. The system counts for each program what was read from the disks for it: what comes from the memory of the system does not count.
+#[test] fn the_new_archive_is_read_from_the_disk() {
+    const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
+    // it is looked at when it has ended, and before it is gone
+    let read = |a: &[&str]| unsafe {
+        let mut c = t.cmd(a).spawn().unwrap(); let (mut s, mut r): (libc::siginfo_t, libc::rusage_info_v2) = (std::mem::zeroed(), std::mem::zeroed()); assert_eq!(libc::waitid(libc::P_PID, c.id(), &mut s, libc::WEXITED | libc::WNOWAIT), 0);
+        assert_eq!(libc::proc_pid_rusage(c.id() as i32, libc::RUSAGE_INFO_V2, (&raw mut r).cast()), 0, "{}", std::io::Error::last_os_error()); assert!(c.wait().unwrap().success(), "{a:?}"); r.ri_diskio_bytesread / MB
+    };
+    let (plain, verified, deleted) = (read(&["pack", "d", "-o", "p.glass"]), read(&["pack", "d", "-o", "v.glass", "--verify"]), read(&["pack", "d", "--delete-originals"])); let said = format!("MB read from the disk: pack {plain}, with --verify {verified}, with --delete-originals {deleted}"); println!("{said}");
+    assert!(verified > plain + 200 && deleted > plain + 200 && !t.at("d").exists(), "{said}");
+}

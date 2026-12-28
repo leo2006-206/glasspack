@@ -288,6 +288,7 @@ fn itself(p: &Path, o: &mut OpenOptions) -> io::Result<File> {
     let g = o.open(p)?; if id(&f)? == id(&g)? { Ok(g) } else { Err(io::Error::other("it is a link")) } // read as every program does, so that its content is fetched
 }
 pub fn open_itself(p: &Path) -> io::Result<File> { itself(p, OpenOptions::new().read(true)) }
+pub fn open_at_once(p: &Path) -> io::Result<File> { File::open(p) }
 pub fn open_to_write(p: &Path) -> io::Result<File> { itself(p, OpenOptions::new().write(true)) }
 pub fn open_dir(p: &Path) -> io::Result<File> { open(p, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, false) }
 /// As `std::os::unix::fs::FileExt`. Every call has its own place, so threads do not disturb each other; but where the file stands for `Read` and `Write` is moved.
@@ -295,13 +296,21 @@ pub trait At { fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize>; fn
 /// The number of bytes for one call has 32 bits.
 const MOST: usize = 1 << 30;
 impl At for File {
-    fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize> { let n = b.len().min(MOST); self.seek_read(&mut b[..n], at) }
+    fn read_at(&self, b: &mut [u8], at: u64) -> io::Result<usize> { let n = b.len().min(MOST); match self.seek_read(&mut b[..n], at) { Err(e) if code(&e) == ERROR_INVALID_PARAMETER => sectors(self, b, at), r => r } }
     fn read_exact_at(&self, mut b: &mut [u8], mut at: u64) -> io::Result<()> { while !b.is_empty() { match self.read_at(b, at) { Ok(0) => return Err(ErrorKind::UnexpectedEof.into()), Ok(n) => { b = &mut b[n..]; at += n as u64 } Err(e) if e.kind() == ErrorKind::Interrupted => {} Err(e) => return Err(e) } } Ok(()) }
     fn write_all_at(&self, mut b: &[u8], mut at: u64) -> io::Result<()> { while !b.is_empty() { match self.seek_write(&b[..b.len().min(MOST)], at) { Ok(0) => return Err(ErrorKind::WriteZero.into()), Ok(n) => { b = &b[n..]; at += n as u64 } Err(e) if e.kind() == ErrorKind::Interrupted => {} Err(e) => return Err(e) } } Ok(()) }
 }
 pub fn bad_spot(e: &io::Error) -> bool { matches!(code(e), ERROR_CRC | ERROR_IO_DEVICE | ERROR_SECTOR_NOT_FOUND | ERROR_READ_FAULT | ERROR_SEEK) }
-/// The system forgets what it holds of a file when somebody opens it to read past that.
-pub fn forget_cached(f: &File) { let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g != INVALID_HANDLE_VALUE { unsafe { CloseHandle(g) }; } }
+/// Past the memory of the system: it never forgets a file that somebody has open in the usual way, and we have.
+pub fn from_disk(f: &File) -> io::Result<File> {
+    let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g == INVALID_HANDLE_VALUE { return f.try_clone() }
+    let g = unsafe { File::from_raw_handle(g as _) }; match sectors(&g, &mut [0], 0) { Err(e) if !bad_spot(&e) => f.try_clone(), _ => Ok(g) } // a spot that cannot be read is no reason to look into the memory instead
+}
+/// Such a file gives only whole sectors, and only into memory that begins like one; anything else is an invalid parameter. `PART` is a multiple of the sectors of every disk.
+fn sectors(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> {
+    const PART: usize = 64 << 10; let skip = (at % PART as u64) as usize; let n = (skip + b.len().min(1 << 20)).next_multiple_of(PART); let mut v = vec![0u8; n + PART]; let k = v.as_ptr().align_offset(PART); let v = &mut v[k..k + n];
+    let n = f.seek_read(v, at - skip as u64)?.saturating_sub(skip).min(b.len()); b[..n].copy_from_slice(&v[skip..skip + n]); Ok(n)
+}
 
 /// When each file was made of which `id`, `id_at` or `id_of` was asked: see `is`.
 static MADE: Mutex<Option<HashMap<Id, u64>>> = Mutex::new(None);

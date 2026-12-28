@@ -8,6 +8,11 @@ impl Dir {
     fn run(&self, a: &[&str]) -> (i32, Vec<u8>) { let o = Command::new(std::env::var_os("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into())).args(a).current_dir(&self.0).env("XDG_CONFIG_HOME", self.0.join("home")).stdin(Stdio::null()).output().unwrap(); assert!(matches!(o.status.code(), Some(0 | 1)), "{a:?} {}", String::from_utf8_lossy(&o.stderr)); (o.status.code().unwrap(), o.stdout) }
 }
 impl Drop for Dir { fn drop(&mut self) { sys::clean(&self.0) } }
+/// HELP: `$` is the place before the `\n`, as for GNU grep, so 'ms$' finds nothing in a file from Windows; and what HELP offers in its place finds the lines of both kinds.
+#[test] fn the_end_of_a_line() {
+    let help = include_str!("../HELP.md"); assert!(help.contains("**`glass grep 'ms$'` finds nothing in a file from Windows.**") && help.contains("Write `'ms\\r?$'`: it fits both kinds of lines.")); let t = Dir::new("dollar"); t.put("d/win.log", "a 5 ms\r\nb 6 s\r\nc 7 ms\r\n"); t.put("d/unix.log", "a 5 ms\nb 6 s\nc 7 ms\n"); t.run(&["pack", "d"]);
+    for (what, n, want) in [("ms$", "win.log", None), ("ms$", "unix.log", Some("")), ("ms\\r?$", "win.log", Some("\r")), ("ms\\r?$", "unix.log", Some(""))] { let (c, o) = t.run(&["grep", what, "d.glass", n]); assert_eq!((c, String::from_utf8(o).unwrap()), want.map_or((1, String::new()), |e| (0, format!("{n}:1:a 5 ms{e}\n{n}:3:c 7 ms{e}\n"))), "{what} {n}") }
+}
 #[test] fn windows_lines() {
     let t = Dir::new("crlf"); let csv = "id,name,ms\r\n1,ann,5\r\n2,\"b\r\nc\",70\r\n3,,9\r\n"; let log = "GET /a took 5 ms\r\nGET /b took 70 ms\r\n\r\nlast one"; let old = "a\rb\rc\r"; let mixed = "x 1\r\nx 2\nx 3\r\r\nx 4\x1a\r\n"; let json = "{\"a\":1}\r\n{\"a\":2}\r\n";
     for (n, b) in [("t.csv", csv), ("a.log", log), ("old.txt", old), ("mixed.log", mixed), ("j.jsonl", json)] { t.put(&format!("d/{n}"), b) } let big: String = (0..200_000).map(|i| format!("{i},n{},{}\r\n", i % 7, i * 7919 % 1000)).collect(); t.put("d/big.csv", format!("id,name,ms\r\n{big}"));

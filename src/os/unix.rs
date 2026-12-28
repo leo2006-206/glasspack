@@ -1,7 +1,7 @@
 //! What Linux and macOS share. What each function promises stands in `mod.rs`.
 use super::{Id, Lock, Stamp}; use crate::partial;
 use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr, OsString}, fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
-    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}}}};
+    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt}}}};
 pub use std::os::unix::fs::FileExt as At;
 
 pub(super) fn done(r: libc::c_int) -> io::Result<()> { if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) } }
@@ -55,6 +55,9 @@ pub fn sync_dir(dir: &Path) { if let Ok(d) = File::open(dir) { let _ = d.sync_al
 
 // files that are there
 #[inline] pub fn open_itself(p: &Path) -> io::Result<File> { OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p) }
+/// Another program that has a lease on the file (Samba) is asked for it, and then it takes a moment.
+#[inline] pub fn open_at_once(p: &Path) -> io::Result<File> { match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(p) { Err(e) if e.kind() == ErrorKind::WouldBlock => File::open(p), r => r } }
+pub fn what(m: &Metadata) -> &'static str { let t = m.file_type(); if t.is_fifo() { "a pipe" } else if t.is_socket() { "a socket" } else { "a device" } }
 #[inline] pub fn open_to_write(p: &Path) -> io::Result<File> { OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW).open(p) }
 #[inline] pub fn open_dir(p: &Path) -> io::Result<File> { File::open(p) }
 pub fn bad_spot(e: &io::Error) -> bool { e.raw_os_error() == Some(libc::EIO) }

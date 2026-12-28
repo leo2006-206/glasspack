@@ -280,7 +280,7 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn n15_ended_in_the_middle() {
     use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT}; let t = Dir::new("break"); let how = t.slowly(); t.put("f", "f\n"); let names = t.names("");
     for kill in [false, true] {
-        let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists()); if kill { c.kill().unwrap() } else { assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()) } assert!(!c.wait().unwrap().success()); std::thread::sleep(Duration::from_millis(300));
+        let start = std::time::Instant::now(); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists()); if kill { c.kill().unwrap() } else { assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()) } let s = c.wait().unwrap(); assert!(!s.success(), "kill: {kill}, ended {:?} after its start, {s}, archive there: {}", start.elapsed(), t.at("d.glass").exists()); std::thread::sleep(Duration::from_millis(300));
         let left: Vec<String> = t.names("").into_iter().filter(|n| !names.contains(n)).collect(); assert!(left.len() <= kill as usize && left.iter().all(|n| n.starts_with("d.glass.partial-")), "{left:?}"); for n in &left { assert_eq!(t.run(&["ls", n]).status.code(), Some(2)) } t.ok(&["pack", "f", "-o", "d.glass"]); assert_eq!(t.ok(&["ls", "d.glass"]), "f\n"); fs::remove_file(t.at("d.glass")).unwrap(); for n in &left { fs::remove_file(t.at(n)).unwrap() }
     }
 }
@@ -418,6 +418,17 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     // a folder of the user that only the disk calls so
     t.put("there/a long folder/mine", "mine\n"); t.put("x.glass", made(&[f(b"ALONGF~1/y", b"2\n")])); let o = t.run(&["unpack", "x.glass", "-o", "there"]); if t.at("there/a long folder/y").exists() { bad.push(format!("={:?}: ALONGF~1/y went into `a long folder` of the user: {}", o.status.code(), text(&o.stderr))) } assert!(bad.is_empty(), "{bad:#?}");
 }
+/// What short name a disk makes of letters that are not ASCII nobody knows, so `\u{6771}\u{4eac}.log` could get that of the file beside it, and in another place one of the two would be lost: both stay with `--delete-originals`, and why is said.
+/// Seen on a real Windows 11 and accepted: it errs on the side of keeping. The rest goes. It is a matter of the names alone, whatever this disk does.
+#[test] fn n19_what_could_get_a_short_name_stays() {
+    let t = Dir::new("tokyo"); let city = "\u{6771}\u{4eac}.log"; for n in ["ALONGF~1.TXT", city, "z.log", "in/\u{4eac}.log"] { t.put(&format!("d/{n}"), n) } let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr); assert_eq!((o.status.code(), t.names("d")), (Some(1), vec!["ALONGF~1.TXT".into(), city.into()]), "{e}");
+    for (a, b) in [("ALONGF~1.TXT", city), (city, "ALONGF~1.TXT")] { assert!(e.contains(&format!("kept {a}: unpack would make only one of it and {b} in another place")), "{e}") } assert_eq!(t.ok(&["ls", "d.glass"]).lines().count(), 4);
+}
+/// Our mark on a file that is not complete holds the time of that file: writing it, also over an older one, must not change the time.
+#[test] fn the_mark_leaves_the_time() {
+    let t = Dir::new("mark"); let when = std::time::UNIX_EPOCH + Duration::from_nanos(1_000_000_000_123_456_700); for i in 0..50 { let p = t.at(&format!("f{i}")); fs::write(&p, "x").unwrap(); let f = fs::File::options().read(true).write(true).open(&p).unwrap(); f.set_modified(when).unwrap();
+        for k in 0..3 { glasspack::os::mark(&f, format!("mark {k}").as_bytes()); if glasspack::os::marked(&f).is_none() { return println!("no streams here: not tested") } assert_eq!(f.metadata().unwrap().modified().unwrap(), when, "{i} {k}"); } drop(f); assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), when, "{i}, closed") }
+}
 /// A new folder in one that tells upper and lower case apart: both files come back.
 #[test] fn review_a_new_folder_where_case_counts() {
     let t = Dir::new("r-apart"); fs::create_dir(t.at("apart")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("apart").display())).status.success() { println!("no folders here that tell case apart: not tested"); return } fs::create_dir(t.at("apart/sub")).unwrap(); fs::write(t.at("apart/sub/a"), "").unwrap(); if t.at("apart/sub/A").exists() { println!("a new folder does not take that over: not tested"); return }
@@ -551,4 +562,21 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     t.put("x.glass", made(&[(b"d", 0o700, T, Folder), (b"d/key", 0o600, T, File_(b"key\n")), (b"d/run.sh", 0o755, T, File_(b"run\n")), (b"d/same", 0o640, T, File_(b"same\n"))])); let first = modes(&t); t.ok(&["unpack", "x.glass", "-o", "o"]);
     t.put("o/d/new", "new\n"); t.ok(&["add", "x.glass", "o/."]); let after_new = modes(&t); for f in ["key", "run.sh"] { t.put(&format!("o/d/{f}"), "changed\n") } t.ok(&["add", "x.glass", "o/.", "--force"]); let after_changes = modes(&t);
     let show = |v: &[(String, u64)]| v.iter().map(|(n, m)| format!("{n} {m:o}")).collect::<Vec<_>>().join(", "); assert!(first == after_new && first == after_changes, "at first: {}\none file more: {}\ntwo files changed: {}", show(&first), show(&after_new), show(&after_changes));
+}
+
+/// `pack --verify` and `--delete-originals` promise to read the new archive back from the disk. The counter of the system says how much was read from the disks: what comes from the memory of the system does not count.
+/// It only forgets a file when nobody has it open in the usual way, and the program itself still has: so it is read past that memory. Before, 0 to 33 MB of 256 came from the disk.
+#[test] fn the_new_archive_is_read_from_the_disk() {
+    const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
+    let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
+    let n = count(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = count(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
+    // that the counter sees such reading at all: the archive once more, past the memory of the system
+    let n = count(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
+    let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
+    assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
+}
+/// The repair for it could be taken out, and no test failed. A pattern is given to the program as it was typed: with an archive and a folder before it, it is a wrong command, whether it fits something or not.
+#[test] fn verify_with_a_pattern() {
+    let t = Dir::new("verify-pattern"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "a.glass"]); t.put("one.log", "1\n");
+    for a in [["verify", "a.glass", "d", "*.log"], ["verify", "a.glass", "d", "*.none"]] { assert!(t.says(&a, 2).contains("error[usage]"), "{a:?}") } let e = t.says(&["verify", "a.glass", "d*"], 2); assert!(e.contains("error[usage]"), "{e}"); assert!(t.ok(&["verify", "*.glass"]).contains("all 2 archives are ok"));
 }

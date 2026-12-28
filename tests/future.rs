@@ -38,6 +38,10 @@ fn extras(b: &[u8]) -> Vec<u8> { Parts::of(b).streams[forge::EXTRAS].clone() }
         t.put("x.glass", &x); let e = t.ok(&["pack", "new.txt", "-o", "x.glass", "--force"]).1; assert!(e.contains(if mark > 2 { "is not known" } else { "only in the archive that was replaced" }), "{mark} {e}"); assert!(extras(&t.get("x.glass")).is_empty());
     }
 }
+/// Among several archives the note stands with the name of the one that has it.
+#[test] fn one_of_many() {
+    let t = project("many"); t.put("x.glass", forge(&t.get("d.glass"), &["extra:7:1:20"])); let (o, e) = t.ok(&["verify", "d.glass", "x.glass"]); assert!(o.contains("all 2 archives are ok") && e.contains("x.glass: it holds 1 part that this glasspack does not know (number 7)") && e.lines().count() == 1, "{o}{e}");
+}
 /// `merge` keeps a part if all that have it have the same.
 #[test] fn merged() {
     let t = project("merged"); t.ok(&["pack", "new.txt", "-o", "o.glass"]); let (a, b) = (t.get("d.glass"), t.get("o.glass"));

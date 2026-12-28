@@ -26,7 +26,7 @@ def may_link():
     with tempfile.TemporaryDirectory() as d:
         try: os.symlink("x", os.path.join(d, "link")); return True
         except OSError: return False
-LINKS_HERE = may_link()
+LINKS_HERE = may_link(); WITHOUT = "" if LINKS_HERE else "; links were NOT tested: this user may not make them here"
 DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {k + n for k in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3"}
 def cannot(name):
     """Words of the reason why this system cannot have the name, whatever else is there; None: it can."""
@@ -181,7 +181,7 @@ def make(program, folder, name):
         top = new("hurt", {b"a.log": log(300_000), b"b.bin": r.randbytes(400_000), b"c.txt": b"whole\n" * 50000}); run(program, "pack", top, "-o", at("hurt")); damage(at("hurt")); tell["archives"]["hurt"] = p = parts(program, at("hurt"), os.path.join(t, "o")); assert 0 < len(p["files"]) and p["said"], "nothing was saved of the damaged archive"
     assert sorted(tell["archives"]) == sorted(KINDS)
     with open(os.path.join(folder, f"{name}.json"), "w", encoding="ascii") as f: json.dump(tell, f, indent=1)
-    print(f"{name}: {len(KINDS)} archives, {sum(len(a['files']) for a in tell['archives'].values())} files")
+    print(f"{name}: {len(KINDS)} archives, {sum(len(a['files']) for a in tell['archives'].values())} files{WITHOUT}")
 
 def compare(say, got, there, want, folders, twins, order):
     """Is in the folder what has to be? `twins`: names that are one here, by what is one. Gives those of them that are not there."""
@@ -229,7 +229,7 @@ def check(program, folder, old):
             if sha(open(path, "rb").read()) != before: say("reading changed the archive")
             print(at, len(a["files"]), "files,", left, f"cannot be here, {time.time() - began:.1f} s", flush=True)
     for w in wrong[:200]: print("WRONG", w)
-    print(len(wrong), "differences"); return 1 if wrong or not tells else 0
+    print(f"{len(wrong)} differences{WITHOUT}"); return 1 if wrong or not tells else 0
 
 def one(program, path, a, t, old, say):
     want = decoded(a["files"]); folders = None if a["folders"] is None else decoded(a["folders"]); order = a.get("ordered", False); alike = lambda d: set(d) if folders is None else d; run(program, "verify", path)
@@ -286,6 +286,7 @@ def one(program, path, a, t, old, say):
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if os.environ.get("GITHUB_ACTIONS") and WITHOUT: sys.exit("the machines of GitHub may make links, and this one may not: the links would go untested")
     if len(sys.argv) >= 5 and sys.argv[1] == "make": make(os.path.abspath(sys.argv[2]), sys.argv[3], sys.argv[4])
     elif len(sys.argv) >= 4 and sys.argv[1] == "check": sys.exit(check(os.path.abspath(sys.argv[2]), sys.argv[3], "--old" in sys.argv))
     else: sys.exit(__doc__)
