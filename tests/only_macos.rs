@@ -270,7 +270,7 @@ fn accents_on(kind: &str, t: &Dir) {
 }
 /// Paths typed in other letters than the disk has, on APFS and on ExFAT: files go in under their own names, `--exclude` means what the disk means, and an archive is known.
 #[test] fn n1_typed_in_other_letters() {
-    let t = Dir::new("letters"); let _disk = Disk::new(&t, "ExFAT", "60m"); let last = |s: &str| s.trim_end().rsplit('\n').next().unwrap().to_string();
+    let t = Dir::new("typed-letters"); let _disk = Disk::new(&t, "ExFAT", "60m"); let last = |s: &str| s.trim_end().rsplit('\n').next().unwrap().to_string();
     assert_eq!(fs::canonicalize({ t.put("d/a.log", "a\n"); t.at("D/A.LOG") }).unwrap().strip_prefix(fs::canonicalize(&t.0).unwrap()).unwrap(), Path::new("d/a.log")); // `twins` and others count on it
     for (k, top) in ["", "disk/"].iter().enumerate() {
         let at = |n: &str| format!("{top}{n}"); let x = |n: &str| format!("x{k}-{n}.glass"); for (n, s) in [("d/a.log", "a\n"), ("d/b.log", "b\n"), ("e/c.log", "c\n"), ("e/cafe\u{301}", "d\n"), ("e/empty", "")] { t.put(&at(n), s) }
