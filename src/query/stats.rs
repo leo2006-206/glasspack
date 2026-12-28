@@ -130,5 +130,9 @@ mod tests {
     #[test] fn review_many_that_are_almost_far() { let mut a = Acc::default(); for i in 0..180_000_000u64 { a.add(if i % 2 == 0 { 1e150 } else { -1e150 }) } let s = a.get(What::Std).unwrap(); assert!((s / 1e150 - 1.).abs() < 1e-6, "{s}") }
     /// 56. The other end, in 0.1.0 too: the squares of very small numbers are nothing, so their deviation is 0.
     #[test] fn review_very_small_numbers() { let mut a = Acc::default(); for x in [1e-200, 3e-200] { a.add(x) } let s = a.get(What::Std).unwrap(); assert!((s / (2f64.sqrt() * 1e-200) - 1.).abs() < 1e-12, "{s}") }
+    /// What came before the first far value counts as before; nothing noticed when the change to the other scale forgot it.
+    #[test] fn review_far_in_the_middle() {
+        let of = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } (a.get(What::Avg).unwrap(), a.get(What::Std).unwrap()) }; let v = [9e149, -4e149, 7e149, 2e150, 1e149, 3e150]; let k = 2f64.powi(-40); let (a, s) = of(&v); let (b, t) = of(&v.map(|x| x * k)); assert!((a * k / b - 1.).abs() < 1e-15 && (s * k / t - 1.).abs() < 1e-15, "{a} {s}");
+    }
     #[test] fn in_text() { for (x, t) in [(0., "0"), (-0., "0"), (5., "5"), (0.1 + 0.2, "0.30000000000000004"), (1e16, "1e16"), (1e-5, "1e-5"), (0.0001, "0.0001"), (-2.5e-300, "-2.5e-300"), (123456789012345., "123456789012345")] { assert_eq!(text(x), t) } }
 }
