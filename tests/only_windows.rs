@@ -552,3 +552,15 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     t.put("o/d/new", "new\n"); t.ok(&["add", "x.glass", "o/."]); let after_new = modes(&t); for f in ["key", "run.sh"] { t.put(&format!("o/d/{f}"), "changed\n") } t.ok(&["add", "x.glass", "o/.", "--force"]); let after_changes = modes(&t);
     let show = |v: &[(String, u64)]| v.iter().map(|(n, m)| format!("{n} {m:o}")).collect::<Vec<_>>().join(", "); assert!(first == after_new && first == after_changes, "at first: {}\none file more: {}\ntwo files changed: {}", show(&first), show(&after_new), show(&after_changes));
 }
+
+/// `pack --verify` and `--delete-originals` promise to read the new archive back from the disk. The counter of the system says how much was read from the disks: what comes from the memory of the system does not count.
+/// It only forgets a file when nobody has it open in the usual way, and the program itself still has.
+#[test] fn review_the_new_archive_is_read_from_the_disk() {
+    const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
+    let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
+    let n = count(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = count(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
+    // that the counter sees such reading at all: the archive once more, past the memory of the system
+    let n = count(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
+    let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
+    assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
+}
