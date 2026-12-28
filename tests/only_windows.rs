@@ -435,3 +435,13 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let t = Dir::new("r-both"); fs::create_dir(t.at("d")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("d").display())).status.success() { println!("no folders here that tell case apart: not tested"); return } t.put("d/File", "1\n"); t.put("d/file", "2\n"); assert_eq!(t.names("d").len(), 2);
     let o = t.run(&["pack", "d", "--delete-originals"]); if t.at("d/File").exists() && t.at("d/file").exists() { return } let u = t.run(&["unpack", "d.glass"]); assert_eq!((u.status.code(), t.names("d").len()), (Some(0), 2), "pack ={:?} {}, unpack: {}", o.status.code(), text(&o.stderr), text(&u.stderr));
 }
+/// `unpack` would make a link of a junction: with `--delete-originals` it stays, and it is named. No test noticed when it was deleted.
+#[test] fn review_a_junction_stays() {
+    let t = Dir::new("r-junction"); t.put("out/x", "x\n"); t.put("d/f", "f\n"); t.junction("d/junction", "out"); let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr);
+    assert!(fs::symlink_metadata(t.at("d/junction")).is_ok(), "the junction was deleted: ={:?} {e}", o.status.code()); assert!(e.contains("junction"), "{e}"); assert_eq!(t.get("out/x"), "x\n"); assert!(!t.at("d/f").exists());
+}
+/// A virus scanner or the search of Windows has the archive open for a moment, so that it cannot be replaced: that is waited for. No test noticed when it was not.
+#[test] fn review_an_archive_that_is_held_for_a_moment() {
+    let t = Dir::new("r-moment"); t.put("d/a", "a\n"); t.put("d/b", "b\n");
+    for a in [&["compact", "d.glass"][..], &["pack", "d", "--force"]] { t.ok(&["pack", "d", "--force"]); t.ok(&["rm", "d.glass", "b"]); let f = File::options().read(true).share_mode(3).open(t.at("d.glass")).unwrap(); let wait = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(500)); drop(f) }); let o = t.run(a); wait.join().unwrap(); assert_eq!(o.status.code(), Some(0), "{a:?} {}", text(&o.stderr)); t.ok(&["verify", "d.glass"]); }
+}

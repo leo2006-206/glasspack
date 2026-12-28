@@ -72,3 +72,8 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
     let t = Dir::new("long"); let n = format!("{}.txt", "\u{65e5}".repeat(100)); t.put("x.glass", made(&[(b"a", 0o644, (1_700_000_000, 0), File(b"one\n")), (n.as_bytes(), 0o644, (1_700_000_000, 0), File(b"long\n")), (b"z", 0o644, (1_700_000_000, 0), File(b"last\n"))])); let (c, _, e) = t.run(&["unpack", "x.glass", "-o", "o"]);
     let there = fs::read(t.at("o").join(&n)).is_ok(); assert!(there && c == 0 || c == 1 && e.contains("not unpacked: "), "={c} {e}"); assert_eq!((fs::read(t.at("o/a")).unwrap(), fs::read(t.at("o/z")).unwrap()), (b"one\n".to_vec(), b"last\n".to_vec()));
 }
+/// In a pattern `?` is one letter and `[..]` one of several, also when a letter is more than one byte.
+#[test] fn a_question_mark_is_one_letter() {
+    let t = Dir::new("letter"); t.put("d/cafe.txt", "1\n"); t.put("d/caf\u{e9}.txt", "2\n"); t.put("d/\u{65e5}.txt", "3\n"); assert_eq!(t.run(&["pack", "d"]).0, 0);
+    for (glob, want) in [("caf?.txt", "cafe.txt\ncaf\u{e9}.txt\n"), ("?.txt", "\u{65e5}.txt\n"), ("caf[\u{e8}\u{e9}].txt", "caf\u{e9}.txt\n")] { let (c, o, e) = t.run(&["ls", "d.glass", glob]); assert_eq!((c, o.as_str()), (0, want), "{glob} {e}"); }
+}
