@@ -322,6 +322,11 @@ class Changing(Case):
         self.assertEqual(glasspack.verify(d), want); self.assertEqual(glasspack.verify([f"{d}/a.glass", f"{d}/in/b.glass", pathlib.Path(d) / "c.glass"]), want); self.assertEqual(glasspack.verify([d])["archives"], 3); self.assertEqual(glasspack.verify([f"{d}/a.glass"]), {"ok": True, "archives": 1, "files": 1, "bytes": 100})
         self.assertNotIn("archives", glasspack.verify(f"{d}/a.glass")); self.assertRaises(ValueError, glasspack.verify, []); self.assertRaises(ValueError, glasspack.verify, [f"{d}/a.glass", d]); self.assertRaises(TypeError, glasspack.verify, 5); self.fails("not-glass", glasspack.verify, f"{self.d}/none")
         b = bytearray(get(f"{d}/in/b.glass")); b[12] ^= 0x40; put(f"{d}/in/b.glass", b); e = self.fails("damaged", glasspack.verify, d); self.assertEqual([os.path.basename(x) for x in e.files], ["b.glass"]); self.assertIn("1 of 3", e.message)
+    @unittest.skipIf(WINDOWS, "a pipe")
+    def test_review_verify_with_delete_originals(self):
+        """57. "with `verify` also verified", says the text of `pack`; not if `delete_originals` stands beside it, and then nothing says whether anything was compared."""
+        put(f"{self.d}/s/a.log", "x\n"); r = glasspack.pack(f"{self.d}/s", verify=True, delete_originals=True); self.assertEqual(r.get("verified"), 1, r)
+        put(f"{self.d}/t/a.log", "x\n"); os.mkfifo(f"{self.d}/t/pipe"); r, n = self.notes(glasspack.pack, f"{self.d}/t", verify=True, delete_originals=True); self.assertEqual((r["files"], r.get("verified")), (1, 1), (r, n))
     def test_boolean(self): self.assertEqual([c["types"] for c in self.make({"a.jsonl": '{"a":true}\n{"a":false}\n'}).schema("a.jsonl")], [["boolean"]])
     def test_compact_repairs(self):
         """A damaged list of files: reading works, changing does not, `compact` repairs it in place, and not if a block is damaged too."""
