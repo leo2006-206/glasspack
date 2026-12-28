@@ -166,6 +166,24 @@ impl Dir { fn names_raw(&self, d: &str) -> Vec<OsString> { fs::read_dir(self.at(
     assert_eq!(streams(&t.at("c.glass")), 1);
     t.put("w/a", "a\n"); t.put("w/b", "b\n"); t.ok(&["pack", "w"]); t.ok(&["rm", "w.glass", "a"]); sign("+r", "w.glass"); let was = fs::read(t.at("w.glass")).unwrap(); for a in [&["compact", "w.glass"][..], &["rm", "w.glass", "b"], &["add", "w.glass", "s/more"]] { t.says(a, 2); assert!(fs::read(t.at("w.glass")).unwrap() == was && ro("w.glass")) } t.ok(&["pack", "w", "--force"]); assert_eq!(t.ok(&["ls", "w.glass"]), "a\nb\n");
 }
+/// `--delete-originals` and access lists: one that the folder gives is no reason to keep a file, also in a folder of Python's `tempfile`, whose list names "the owner"; one that allows less than that is, also when nothing in it says that it is its own.
+#[test] fn n10_access_lists_of_folders() {
+    let t = Dir::new("lists"); let ps = |line: &str| { let o = Command::new("powershell").args(["-NoProfile", "-Command", line]).current_dir(&t.0).output().unwrap(); assert!(o.status.success() && o.stderr.is_empty(), "{line}: {}{}", text(&o.stdout), text(&o.stderr)) };
+    fs::create_dir(t.at("own")).unwrap(); ps("$a = Get-Acl own; $a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)', 'Access'); Set-Acl own $a");
+    for f in ["own/d/a", "own/d/in/b", "own/one", "own/less/a", "own/less/b", "less/a", "less/b"] { t.put(f, "x\n") }
+    for a in ["own/d", "own/one", "own/less/b"] { let o = t.run(&["pack", a, "-o", "x.glass", "--force", "--delete-originals"]); assert_eq!((o.status.code(), t.at(a).exists()), (Some(0), false), "{a}: {}", text(&o.stderr)) }
+    for d in ["own/less", "less"] {
+        ps(&format!("$c = Add-Type -PassThru -Name W{} -MemberDefinition '[DllImport(\"advapi32\", CharSet = CharSet.Unicode)] public static extern bool SetFileSecurityW(string f, uint what, byte[] d);'; $s = New-Object Security.AccessControl.RawSecurityDescriptor 'D:(A;;FA;;;BA)(A;;FR;;;OW)'; $b = New-Object byte[] $s.BinaryLength; $s.GetBinaryForm($b, 0); if (-not $c::SetFileSecurityW((Resolve-Path '{d}/a').Path, 4, $b)) {{ throw 'not set' }}", d.len()));
+        let o = t.run(&["pack", d, "-o", "y.glass", "--force", "--delete-originals"]); let e = text(&o.stderr); assert_eq!((o.status.code(), t.at(&format!("{d}/a")).exists(), t.at(&format!("{d}/b")).exists()), (Some(1), true, false), "{d}: {e}"); assert!(e.contains("an access list of its own"), "{e}");
+    }
+}
+/// Of two names that are one elsewhere both stay with `--delete-originals`, and why is said; the others go.
+#[test] fn n3_originals_that_are_one_elsewhere() {
+    let t = Dir::new("twins"); fs::create_dir(t.at("d")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("d").display())).status.success() { println!("no folders here that tell case apart: not tested"); return }
+    for (f, x) in [("File", "1\n"), ("file", "2\n"), ("\u{c4}", "3\n"), ("\u{e4}", "4\n"), ("other", "5\n"), ("in/File", "6\n")] { t.put(&format!("d/{f}"), x) } assert_eq!(t.names("d").len(), 6);
+    let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr); assert_eq!(o.status.code(), Some(1), "{e}"); assert_eq!(t.names("d").len(), 4 + t.at("d/in").exists() as usize, "{e}"); assert_eq!((t.get("d/File"), t.get("d/file"), t.get("d/\u{c4}"), t.get("d/\u{e4}")), ("1\n".into(), "2\n".into(), "3\n".into(), "4\n".into()));
+    assert!(!t.at("d/other").exists() && !t.at("d/in/File").exists(), "{e}"); for f in ["File", "file", "\u{c4}", "\u{e4}"] { assert!(e.contains(&format!("kept {f}: ")), "{f}: {e}") }
+}
 /// 10. What other systems hear of permissions, and what is made of theirs.
 #[test] fn n10_permissions() {
     let t = Dir::new("modes"); t.put("d/a", "a\n"); t.put("d/in/b", "b\n"); t.put("d/z", "z\n"); fs::create_dir(t.at("d/none")).unwrap(); sys::chmod(t.at("d/z"), 0o444).unwrap(); t.ok(&["pack", "d"]); let p = forge::Parts::of(&fs::read(t.at("d.glass")).unwrap()); for (n, m) in p.names().iter().zip(p.modes()) { let want = match &n[..] { b"a" | b"in/b" => 0o644, b"z" => 0o444, _ => 0o755 }; assert_eq!(m & 0o7777, want, "{}", text(n)) }
