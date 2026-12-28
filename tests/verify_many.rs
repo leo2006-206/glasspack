@@ -162,6 +162,37 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let (c, _, e) = t.run(&["verify", "b"]); assert!(c == 0 && e.contains("1 link to a folder was not followed"), "{e}"); sys::chmod(t.at("shut"), 0).unwrap(); let (c, o, e) = t.run(&["verify", "b"]); sys::chmod(t.at("shut"), 0o755).unwrap(); assert!(c != 0 || e.contains("link"), "{c} {o}{e}");
 }
 
+/// 46, the other ways: a file that changes, or becomes shorter, while it is read. The archive has a part of it, or something between two versions; that is said once, and it does not count as compared.
+#[cfg(target_os = "linux")] #[test] fn what_changed_while_it_was_read_does_not_count() {
+    let t = Dir::new("while"); t.put("r.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); if (getenv(\"FIRST\")) { system(c); return real(fd, b, n, at); } ssize_t r = real(fd, b, n, at); system(c); return r; } return real(fd, b, n, at); }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "r.so", "r.c", "-ldl"]).current_dir(&t.0).status().unwrap().success());
+    for (line, first, why) in [("echo longer >> d/a.log", false, "changed while it was being read"), ("echo other > d/a.log", false, "changed while it was being read"), ("printf o > d/a.log", true, "became shorter while it was being read")] {
+        t.put("d/a.log", "one two three\n"); t.put("d/b.log", "two\n"); let _ = fs::remove_file(t.at("d.glass")); let mut c = t.cmd(&["pack", "d", "--verify"]); c.env("LD_PRELOAD", t.at("r.so")).env("DO", line); if first { c.env("FIRST", "1"); }
+        let (c, o, e) = within(c); assert!(c == 1 && o.contains("back from the disk: 1 file is the same as the original\n") && e.contains(why) && e.matches("a.log").count() == 1, "{line}: {c} {o}{e}");
+    }
+}
+/// 50. Only so much is claimed: how many have grown stands in the line of the result, and of many the first five are named.
+#[cfg(target_os = "linux")] #[test] fn many_that_grew() {
+    let t = Dir::new("grown"); for n in 0..8 { t.put(&format!("d/{n}.log"), "one\n") } t.put("d/x", "x\n"); let grow = "for i in 0 1 2 3 4 5 6 7; do echo more >> d/$i.log; done";
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], grow); assert!(c == 0 && o.contains("9 files are the same as the originals, 8 of them only as far as packed, for they have grown since\n"), "{c} {o}{e}"); assert!(e.contains("4.log has grown since it was packed; the archive has it as it was") && !e.contains("5.log") && e.contains("and 3 more files like that"), "{e}");
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify", "--force", "--json"], grow); assert!(c == 0 && o.contains("\"verified\":9,\"grown\":8") && e.contains("{\"note\":\"0.log has grown"), "{o}{e}");
+    let (c, o, e) = meanwhile(&t, &["pack", "d/x", "--verify"], "echo more >> d/x"); assert!(c == 0 && o.contains("1 file is the same as the original, as far as it was packed; it has grown since\n") && e.contains("x has grown"), "{o}{e}");
+    // with --delete-originals nothing goes: that compares the whole files
+    let (c, _, e) = meanwhile(&t, &["pack", "d", "-o", "e.glass", "--verify", "--delete-originals"], "echo more >> d/3.log"); assert!(c == 2 && e.contains("3.log is not the same as in the archive; no original was deleted") && t.at("d/0.log").exists(), "{c} {e}");
+}
+/// 52. The archive is whole and is kept; why the file could not be read is said, and the others count.
+#[cfg(target_os = "linux")] #[test] fn an_original_that_cannot_be_read_again() {
+    if !sys::rights() { return } let t = Dir::new("again"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); t.put("d/in/c.log", "three\n"); let said = "could not be read again, so it was not compared: Permission denied";
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "chmod 0 d/a.log"); assert!(c == 1 && e.contains(&format!("a.log {said}")) && o.contains("2 files are the same"), "{c} {o}{e}"); t.ok(&["verify", "d.glass"]); sys::chmod(t.at("d/a.log"), 0o644).unwrap();
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "-o", "e.glass", "--verify", "--delete-originals"], "chmod 0 d/in"); sys::chmod(t.at("d/in"), 0o755).unwrap(); assert!(c == 1 && e.contains(&format!("in/c.log {said}")) && o.contains("2 files are the same") && e.contains("no original was deleted") && t.at("d/a.log").exists() && t.at("e.glass").exists(), "{c} {o}{e}");
+    // a file that is gone has changed
+    let (c, _, e) = meanwhile(&t, &["pack", "d", "-o", "f.glass", "--verify"], "rm d/a.log"); assert!(c == 1 && e.contains("a.log has changed since it was packed"), "{c} {e}");
+}
+/// Another length is a change too, though somebody gave the file its old time again: not a fault of the disk.
+#[cfg(target_os = "linux")] #[test] fn another_length_with_the_old_time() {
+    let t = Dir::new("length"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "touch -r d/a.log t; echo something else > d/a.log; touch -r t d/a.log"); assert!(c == 1 && o.contains("1 file is the same") && e.contains("a.log has changed since it was packed"), "{c} {o}{e}");
+}
+
 // These pass today: each was a line that could be taken out of the program, and no test failed.
 
 /// What is not on the disk yet cannot be forgotten, and would come from the memory: the writing to the disk has to end before that.

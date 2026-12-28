@@ -1107,9 +1107,9 @@ def pack(inputs: Path | Content | Iterable[Path | Content], output: Path | None 
     to 15 times as long, and a search 10 times. Or a compressor by its name, `backend`: "zstd:1" to "zstd:19", "xz:0" to "xz:6", "small", "lz4" or "store".
     `force`: overwrite an existing archive, never anything else.
     `delete_originals`: once every file has been compared with the archive, delete it: the archive takes their place. What `exclude` left out stays; one that fits nothing is an error then, and else a `Note`.
-    `verify`: read the new archive back from the disk and compare every file with its original; only then it gets its name. `delete_originals` always compares.
+    `verify`: read the new archive back from the disk and compare every file with its original; only then it gets its name. `delete_originals` compares too, right before it deletes.
     `progress`: from the third second on print a line every few seconds to sys.stderr: "packed 40%, 2.1 of 5.2 GB, about 8 s left".
-    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals).
+    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals) and, if some have become longer since they were packed, grown (how many of them).
 
         glasspack.pack("logs")                                    # logs.glass
         glasspack.pack(["app.log", "conf"], "all.glass", small=True)
