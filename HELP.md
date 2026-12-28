@@ -96,6 +96,7 @@ memory = "1G"
 ```bash
 glass verify logs.glass
 ```
+To look for damaged ones among many archives, give the folder they are in: `glass verify backup`. Its last lines name those that are not good.
 
 **Save what is good**
 ```bash

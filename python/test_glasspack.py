@@ -2,7 +2,7 @@
 what needs pandas or pyarrow is skipped without them. The tests of the wheel need uv, on the PATH or in $UV; $GLASS_WHEEL names a wheel to test, else one is made around $GLASS.
 With $GLASS_BUILD=1 it is also built from the source, as `pip install FOLDER` does, which takes a minute.
 Everything happens in a new folder in $GLASS_TMP, or in the usual place for temporary files."""
-import ast, atexit, collections, contextlib, csv, ctypes, decimal, gc, glob, inspect, io, json, os, pickle, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, textwrap, threading, time, typing, unittest, warnings, zipfile
+import ast, atexit, collections, contextlib, csv, ctypes, decimal, gc, glob, inspect, io, json, os, pathlib, pickle, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, textwrap, threading, time, typing, unittest, warnings, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.dont_write_bytecode = True
 import glasspack, backend
 WINDOWS, MACOS, LINUX = (sys.platform == x for x in ("win32", "darwin", "linux"))
@@ -314,6 +314,14 @@ class Changing(Case):
         self.assertEqual(glasspack.open(a.path, threads=1, memory="300M").verify()["files"], 5); b = bytearray(get(a)); b[(int.from_bytes(b[-32:-24], "little") + int.from_bytes(b[-56:-48], "little")) // 2] ^= 1; put(f"{self.d}/bad.glass", b); self.assertTrue(self.fails("damaged", glasspack.open(f"{self.d}/bad.glass").verify).files)
         a.close()
         for f in (a.verify, lambda: a.add(b"x"), lambda: a.unpack(f"{self.d}/w")): self.assertRaises(ValueError, f)
+    def test_verify_many(self):
+        """A folder or a list of archives; `pack` with `verify`."""
+        d = f"{self.d}/all"; os.makedirs(f"{d}/in"); put(f"{self.d}/one.log", "x\n" * 50); os.makedirs(f"{self.d}/none")
+        for n in ("a", "in/b", "c"): r = glasspack.pack(f"{self.d}/one.log", f"{d}/{n}.glass", verify=True); self.assertEqual(r["verified"], 1)
+        self.assertNotIn("verified", glasspack.pack(f"{self.d}/one.log", f"{self.d}/plain.glass")); want = {"ok": True, "archives": 3, "files": 3, "bytes": 300}
+        self.assertEqual(glasspack.verify(d), want); self.assertEqual(glasspack.verify([f"{d}/a.glass", f"{d}/in/b.glass", pathlib.Path(d) / "c.glass"]), want); self.assertEqual(glasspack.verify([d])["archives"], 3); self.assertEqual(glasspack.verify([f"{d}/a.glass"]), {"ok": True, "archives": 1, "files": 1, "bytes": 100})
+        self.assertNotIn("archives", glasspack.verify(f"{d}/a.glass")); self.assertRaises(ValueError, glasspack.verify, []); self.assertRaises(ValueError, glasspack.verify, [f"{d}/a.glass", d]); self.assertRaises(TypeError, glasspack.verify, 5); self.fails("not-glass", glasspack.verify, f"{self.d}/none")
+        b = bytearray(get(f"{d}/in/b.glass")); b[12] ^= 0x40; put(f"{d}/in/b.glass", b); e = self.fails("damaged", glasspack.verify, d); self.assertEqual([os.path.basename(x) for x in e.files], ["b.glass"]); self.assertIn("1 of 3", e.message)
     def test_boolean(self): self.assertEqual([c["types"] for c in self.make({"a.jsonl": '{"a":true}\n{"a":false}\n'}).schema("a.jsonl")], [["boolean"]])
     def test_compact_repairs(self):
         """A damaged list of files: reading works, changing does not, `compact` repairs it in place, and not if a block is damaged too."""

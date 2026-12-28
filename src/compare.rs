@@ -1,6 +1,6 @@
 //! `verify ARCHIVE FOLDER`: does the folder still hold what the archive holds? Every file of the archive is read and checked as `verify` does, and
-//! at the same time compared byte for byte with the one in the folder.
-use crate::{format::*, os::{self, At}, plan::Limits, read::Archive, scan::{Own, Root, Scan}, util::*};
+//! at the same time compared byte for byte with the one in the folder. And `pack --verify`: does the new archive hold what was packed?
+use crate::{format::*, os::{self, At}, plan::Limits, read::Archive, scan::{Item, Own, Root, Scan}, util::*};
 use std::{collections::{HashMap, HashSet}, fs::{self, File}, path::{Path, PathBuf}, sync::atomic::{AtomicU8, Ordering::Relaxed}};
 
 /// `New`: only in the folder. `Missing`: only in the archive. `Unread`: cannot be read in the folder, so nobody knows.
@@ -72,4 +72,31 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
             _ => { let m = &scan.items[there[p]].meta; same += 1; touched += !(os::same_time((e.meta.mtime, e.meta.nanos), (m.mtime, m.nanos)) && os::same_mode(e.meta.mode, m.mode, e.kind == Kind::Dir)) as usize } }
     }
     list.sort_unstable(); notes.extend(scan.notes); Ok(Compared { list, same, touched, files: scan.files, common, notes, skipped: scan.skipped })
+}
+
+/// `pack --verify`: reads the archive `f`, which has no name yet, back from the disk, checks it as `verify` does, and compares every file with its original.
+/// How many files are the same, and what could not be compared, for its original has changed since; a log that only grew is the same as far as it was packed.
+/// An error if the archive is damaged, or a file differs whose original has the size and the time that it had.
+pub fn written(f: &File, scan: &Scan, l: &Limits) -> Result<(usize, Vec<Vec<u8>>)> {
+    os::sync(f)?; os::forget_cached(f); let again = "the disk or the memory of this computer may be faulty: try again, and test them if it comes back";
+    let not = |e: Error| if matches!(e.code, "damaged" | "not-glass" | "format") { Error::new("damaged", format!("read back from the disk, the new archive is not good, and was not kept: {}", e.msg)).fix(again) } else { e };
+    let l = l.without(crate::plan::Held::Bytes(scan.memory())); let a = Archive::of(f.try_clone()?, f.metadata()?.len(), l.memory).map_err(not)?; let ix = &a.index;
+    let of: Vec<Option<&Item>> = { let names: HashMap<&[u8], &Item> = scan.items.iter().map(|i| (scan.path(i), i)).collect(); ix.entries.iter().map(|e| names.get(ix.path(e)).copied()).collect() };
+    let other: Vec<AtomicU8> = ix.entries.iter().zip(&of).map(|(e, i)| AtomicU8::new(match i { Some(i) if e.kind == Kind::Link => !os::leads_to(&scan.real(i), ix.target(e)) as u8, Some(_) => 0, None => CHANGED })).collect();
+    let (of, st) = (&of, &other); let open = move |n: usize| -> Option<File> { let i = of[n]?; match scan.given(i) { Some(g) => g.try_clone().ok(), None => os::open_itself(&scan.real(i)).ok() } };
+    crate::progress::begin("compared", ix.entries.iter().map(|e| e.size).sum());
+    a.verify(&l, &|| {
+        let (mut held, mut buf): (Option<(usize, Option<File>)>, Vec<u8>) = (None, vec![]);
+        Box::new(move |n, at, d| {
+            if held.as_ref().map_or(true, |h| h.0 != n) { held = None; held = Some((n, open(n))) }
+            buf.resize(d.len(), 0); if !held.as_ref().unwrap().1.as_ref().is_some_and(|f| f.read_exact_at(&mut buf, at).is_ok() && buf == d) { st[n].store(CHANGED, Relaxed) } Ok(())
+        })
+    }).map_err(not)?;
+    let (mut same, mut changed) = (0, vec![]);
+    for (n, e) in ix.entries.iter().enumerate() {
+        if st[n].load(Relaxed) == 0 { same += matches!(e.kind, Kind::File(_)) as usize; continue }
+        let still = of[n].is_none_or(|i| scan.given(i).is_some() || fs::symlink_metadata(scan.real(i)).is_ok_and(|m| os::mtime(&m) == (i.meta.mtime, i.meta.nanos) && (e.kind == Kind::Link || m.len() == i.size)));
+        if still { return Err(Error::new("damaged", format!("{} is not in the new archive as it is on the disk, though its size and time are as before; the archive was not kept", String::from_utf8_lossy(ix.path(e)))).fix(again)) } changed.push(ix.path(e).to_vec())
+    }
+    Ok((same, changed))
 }

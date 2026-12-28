@@ -79,7 +79,7 @@ cargo install glasspack
 | `glass query logs.glass t.csv --where 'ms > 500'` | filter, sort, count and average CSV and JSON |
 | `glass add logs.glass today.log` | add files; `rm`, `merge` and `compact` change an archive too |
 | `glass unpack logs.glass` | get everything back, byte for byte |
-| `glass verify logs.glass` | check that everything is still good |
+| `glass verify logs.glass` | check that everything is still good; `glass verify backup` checks all archives in a folder |
 
 `glass --examples` shows an example of each command. AI agents can read one page made for them: `glass help agents`. Every command has `--json`. **Common tasks, in the shell and in Python: [examples](examples/). Stuck? See [HELP.md](HELP.md).**
 

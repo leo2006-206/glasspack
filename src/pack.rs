@@ -15,10 +15,10 @@ use xxhash_rust::xxh3::xxh3_64;
 pub struct Gate { pub far: u32, pub near: u32 }
 impl Default for Gate { fn default() -> Self { Gate { far: 256, near: 4096 } } }
 
-/// `deletes`: the originals are deleted afterwards, which does not go together with `force`; advice depends on it, and `exclude`, what is left out: a pattern that fits nothing is an error then.
-pub struct Options { pub backend: Backend, pub limits: Limits, pub force: bool, pub gate: Gate, pub deletes: bool, pub exclude: Vec<std::ffi::OsString> }
-/// `files`, `bytes`: what is in the archive; `lost`: files that are not, for they could not be read.
-pub struct Report { pub files: usize, pub lost: usize, pub bytes: u64, pub packed: u64, pub index: u64, pub repeated: u64, pub shaped: u64, pub warnings: Vec<String>, pub notes: Vec<String> }
+/// `deletes`: the originals are deleted afterwards, which does not go together with `force`; advice depends on it, and `exclude`, what is left out: a pattern that fits nothing is an error then. `verify`: the archive gets its name only after it was read back and compared with the originals.
+pub struct Options { pub backend: Backend, pub limits: Limits, pub force: bool, pub gate: Gate, pub deletes: bool, pub verify: bool, pub exclude: Vec<std::ffi::OsString> }
+/// `files`, `bytes`: what is in the archive; `lost`: files that are not, for they could not be read. `verified`: how many were read back and are the same as their originals.
+pub struct Report { pub files: usize, pub lost: usize, pub bytes: u64, pub packed: u64, pub index: u64, pub repeated: u64, pub shaped: u64, pub warnings: Vec<String>, pub notes: Vec<String>, pub verified: Option<usize> }
 
 /// The archive while it is being written. It has no name until it is complete, so an interrupted run leaves nothing behind.
 /// `force`: it may replace an archive. `swap`: it takes the place of this one, which is locked.
@@ -520,8 +520,12 @@ fn write(out: Out, roots: Vec<Root>, leave: Option<Leave>, root: Option<u32>, de
     #[cfg(feature = "experimental")] trace::add("index", t);
     #[cfg(feature = "experimental")] let t = trace::now();
     drop(w.f); let gone = if o.force { keep_better(dest, &scan, &w.doubts, o.limits.memory)? } else { vec![] };
+    let mut warnings = w.warnings; let verified = if o.verify {
+        let (same, changed) = crate::compare::written(&out.f, &scan, &o.limits)?; let said = |p: &str| { let p = format!("{p} "); warnings.iter().any(|w| w.starts_with(&p)) };
+        let more: Vec<String> = changed.iter().map(|p| String::from_utf8_lossy(p).into_owned()).filter(|p| !said(p)).map(|p| format!("{p} has changed since it was packed, so it was not compared")).collect(); warnings.extend(more); Some(same)
+    } else { None };
     out.finish()?;
     #[cfg(feature = "experimental")] trace::add("sync", t);
     #[cfg(feature = "experimental")] trace::print();
-    Ok((Report { files: scan.files - w.lost.0, lost: w.lost.0, bytes: scan.bytes.saturating_sub(w.lost.1), packed: w.at + index, index, repeated: w.repeated, shaped: w.shaped, warnings: w.warnings, notes: plan.notes.into_iter().chain(scan.notes.iter().cloned()).chain(left).chain(gone).collect() }, scan))
+    Ok((Report { files: scan.files - w.lost.0, lost: w.lost.0, bytes: scan.bytes.saturating_sub(w.lost.1), packed: w.at + index, index, repeated: w.repeated, shaped: w.shaped, warnings, verified, notes: plan.notes.into_iter().chain(scan.notes.iter().cloned()).chain(left).chain(gone).collect() }, scan))
 }

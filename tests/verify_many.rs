@@ -1,0 +1,110 @@
+//! `verify` of several archives, and `pack --verify`: both asked for by the first user who moved 37,766 archives (2026-12-28).
+use std::{fs::{self, File}, path::PathBuf, process::{Command, Output, Stdio}};
+mod sys;
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new(name: &str) -> Dir { let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("verify-{name}-{}", std::process::id())); sys::clean(&d); fs::create_dir_all(&d).unwrap(); Dir(d) }
+    fn at(&self, s: &str) -> PathBuf { self.0.join(s) }
+    fn put(&self, p: &str, b: impl AsRef<[u8]>) { let p = self.at(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, b).unwrap() }
+    fn cmd(&self, a: &[&str]) -> Command { let mut c = Command::new(std::env::var_os("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into())); c.args(a).current_dir(&self.0).env("XDG_CONFIG_HOME", self.at("home")).stdin(Stdio::null()); c }
+    /// Exit code, what it prints and what it says; `/` between names on every system.
+    fn run(&self, a: &[&str]) -> (i32, String, String) { said(self.cmd(a).output().unwrap()) }
+    fn ok(&self, a: &[&str]) -> String { let r = self.run(a); assert_eq!(r.0, 0, "{a:?} {r:?}"); r.1 }
+    /// Four good archives in `b` and below it, each with one file.
+    fn four(name: &str) -> Dir { let t = Dir::new(name); for (n, to) in ["b/a.glass", "b/in/b.glass", "b/in/deep/c.csv.glass", "b/z.glass"].iter().enumerate() { t.put(&format!("{n}.log"), format!("{}\n", "a line of text\n".repeat(n * 700 + 5))); fs::create_dir_all(t.at(to).parent().unwrap()).unwrap(); t.ok(&["pack", &format!("{n}.log"), "-o", to]); } t.put("b/other.txt", "no archive\n"); t }
+    /// Damages the content of an archive, not its list.
+    fn hurt(&self, p: &str) { let mut b = fs::read(self.at(p)).unwrap(); b[12] ^= 0x40; fs::write(self.at(p), b).unwrap() }
+}
+impl Drop for Dir { fn drop(&mut self) { sys::clean(&self.0) } }
+fn said(o: Output) -> (i32, String, String) { let t = |b: &[u8]| { let s = String::from_utf8_lossy(b).into_owned(); if cfg!(windows) { s.replace("\\\\", "/").replace('\\', "/") } else { s } }; (o.status.code().unwrap(), t(&o.stdout), t(&o.stderr)) }
+/// The archives that are named at the beginning of a line, with `ok` or `not ok` after it.
+fn list(s: &str) -> Vec<(String, bool)> { s.lines().filter_map(|l| l.split_once(": not ok, ").map(|x| (x.0.into(), false)).or(l.split_once(": ok, ").map(|x| (x.0.into(), true)))).collect() }
+
+#[test] fn several_archives() {
+    let t = Dir::four("several"); let (c, o, e) = t.run(&["verify", "b/z.glass", "b/a.glass", "b/in/b.glass"]);
+    assert_eq!((c, &e[..], list(&o)), (0, "", ["b/z.glass", "b/a.glass", "b/in/b.glass"].map(|n| (n.into(), true)).to_vec())); assert!(o.lines().last().unwrap().starts_with("all 3 archives are ok: 3 files, "), "{o}");
+    // two are not an archive and its folder, and one alone says what it always said
+    let (c, o, _) = t.run(&["verify", "b/z.glass", "b/a.glass"]); assert_eq!((c, list(&o).len()), (0, 2)); let o = t.ok(&["verify", "b/z.glass"]); assert!(o.lines().count() == 1 && o.starts_with("b/z.glass: ok, 1 file, "), "{o}");
+}
+#[test] fn all_in_a_folder() {
+    let t = Dir::four("folder"); let all = ["b/a.glass", "b/in/b.glass", "b/in/deep/c.csv.glass", "b/z.glass"].map(|n| (n.to_string(), true)).to_vec();
+    for a in [&["verify", "b"][..], &["verify", "b/"], &["verify", "b", "-j", "1"]] { let (c, o, e) = t.run(a); assert_eq!((c, &e[..], list(&o)), (0, "", all.clone()), "{a:?}"); assert!(o.contains("all 4 archives are ok: 4 files, "), "{o}") }
+    // several folders; a folder may be called as an archive is
+    fs::create_dir_all(t.at("c/old.glass")).unwrap(); fs::copy(t.at("b/a.glass"), t.at("c/old.glass/x.GLASS")).unwrap(); let (c, o, _) = t.run(&["verify", "c", "b/in"]); assert_eq!((c, list(&o)), (0, ["c/old.glass/x.GLASS", "b/in/b.glass", "b/in/deep/c.csv.glass"].map(|n| (n.into(), true)).to_vec()));
+}
+/// One that is not good must not hide, and must not hide what comes after it.
+#[test] fn the_bad_ones_are_named() {
+    let t = Dir::four("bad"); t.hurt("b/a.glass"); t.put("b/in/no.glass", "this is not an archive at all, though it is called one\n"); let b = fs::read(t.at("b/z.glass")).unwrap(); t.put("b/zz.glass", &b[..b.len() / 2]); t.put("b/zzz.glass", "");
+    let (c, o, e) = t.run(&["verify", "b"]); let want = [("b/a.glass", false), ("b/in/b.glass", true), ("b/in/deep/c.csv.glass", true), ("b/in/no.glass", false), ("b/z.glass", true), ("b/zz.glass", false), ("b/zzz.glass", false)].map(|(n, k)| (n.to_string(), k)).to_vec();
+    assert_eq!((c, list(&o)), (2, want.clone()), "{e}"); assert!(e.contains("error[damaged]: 4 of 7 archives are not ok: b/a.glass, b/in/no.glass, b/zz.glass, ...") && e.replace('"', "").contains("glass verify b/a.glass") && !o.contains("archives are ok"), "{e}");
+    let (c, o, e) = t.run(&["verify", "b", "--json"]); assert_eq!(c, 2); assert_eq!(o.lines().map(|l| (l.split('"').nth(3).unwrap().to_string(), l.contains("\"ok\":true"))).collect::<Vec<_>>(), want, "{o}"); assert!(o.lines().next().unwrap().contains("\"error\":\"damaged\",\"message\":") && e.lines().count() == 1 && e.contains("{\"error\":\"damaged\""), "{o}{e}");
+    let (c, o, e) = t.run(&["verify", "b/z.glass", "gone.glass", "b/in/b.glass"]); assert_eq!((c, list(&o)), (2, vec![("b/z.glass".into(), true), ("gone.glass".into(), false), ("b/in/b.glass".into(), true)])); assert!(e.contains("error[io]: 1 of 3 archives is not ok: gone.glass"), "{e}");
+}
+/// What was typed is never taken for something else without a word.
+#[test] fn an_archive_and_its_folder() {
+    let t = Dir::four("pair"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.put("e/y", "y\n"); assert!(t.ok(&["verify", "d.glass", "d"]).contains("holds the same 1 file")); let (c, o, _) = t.run(&["verify", "d.glass", "e"]); assert!(c == 1 && o.contains("differs"), "{o}");
+    let (c, _, e) = t.run(&["verify", "d.glass", "b"]); assert_eq!(c, 1, "a folder after one archive is compared, though it has archives in it: {e}");
+    for a in [&["verify", "d.glass", "b/a.glass", "d"][..], &["verify", "d", "d.glass", "b/a.glass"]] { let (c, o, e) = t.run(a); assert!(c == 2 && o.is_empty() && e.contains("error[usage]") && e.contains("glass verify ARCHIVE FOLDER"), "{a:?} {o}{e}") }
+    let (c, _, e) = t.run(&["verify", "d", "d.glass"]); assert!(c == 2 && e.contains("the archive comes first"), "{e}");
+    // a folder without archives: not "all are ok"
+    let (c, o, e) = t.run(&["verify", "d"]); assert!(c == 2 && o.is_empty() && e.contains("error[not-glass]"), "{o}{e}"); let (c, o, e) = t.run(&["verify", "b", "d"]); assert!(c == 2 && list(&o).last() == Some(&("d".into(), false)) && e.contains("1 of 5 archives is not ok: d"), "{o}{e}");
+}
+/// Windows: needs the right to make links.
+#[test] fn links() {
+    let t = Dir::four("links"); if sys::symlink("..", t.at("b/in/round")).is_err() { return eprintln!("no links here") } sys::symlink("deep/c.csv.glass", t.at("b/in/way.glass")).unwrap();
+    let (c, o, e) = t.run(&["verify", "b"]); assert_eq!((c, list(&o).len()), (0, 5), "{o}{e}"); assert!(o.contains("b/in/way.glass: ok") && e.contains("1 link to a folder was not followed"), "{o}{e}");
+}
+#[cfg(unix)] #[test] fn a_folder_that_cannot_be_read() {
+    if !sys::rights() { return } let t = Dir::four("closed"); sys::chmod(t.at("b/in"), 0).unwrap(); let (c, o, e) = t.run(&["verify", "b"]); sys::chmod(t.at("b/in"), 0o755).unwrap(); assert_eq!((c, list(&o)), (2, vec![("b/a.glass".into(), true), ("b/in".into(), false), ("b/z.glass".into(), true)]), "{e}"); assert!(e.contains("b/in"), "{e}");
+}
+
+// ---- pack --verify
+
+#[test] fn pack_compares() {
+    let t = Dir::new("pack"); for n in 0..40 { t.put(&format!("d/{}/{n}.log", n % 3), format!("{n} a line\n").repeat(n * 300)) } t.put("d/empty", ""); t.put("d/0/twin", "1 a line\n".repeat(300)); fs::create_dir_all(t.at("d/none")).unwrap(); let _ = sys::symlink("empty", t.at("d/link")); t.put("one.csv", "a,b\n1,2\n");
+    let o = t.ok(&["pack", "d", "--verify"]); assert!(o.contains("read back from the disk: 42 files are the same as the originals"), "{o}"); assert!(t.ok(&["verify", "d.glass", "d"]).contains("holds the same"));
+    let o = t.ok(&["pack", "one.csv", "--verify"]); assert!(o.contains("1 file is the same as the original\n"), "{o}"); let o = t.ok(&["pack", "d", "one.csv", "-o", "both.glass", "--verify", "--json", "--exclude", "0"]); assert!(o.contains("\"verified\":28"), "{o}");
+    assert!(!t.ok(&["pack", "d", "-o", "e.glass", "--json"]).contains("verified")); assert!(!t.ok(&["pack", "d", "-o", "f.glass"]).contains("read back"));
+    for a in [&["--small"][..], &["--fast"], &["-j", "1"], &["--backend", "xz:1"]] { t.ok(&[&["pack", "d", "-o", "g.glass", "--force", "--verify"], a].concat()); }
+    // the standard input, from a file and from a pipe
+    let o = said(t.cmd(&["pack", "-", "one.csv", "--name", "in.log", "-o", "s.glass", "--verify"]).stdin(File::open(t.at("d/1/37.log")).unwrap()).output().unwrap()); assert!(o.0 == 0 && o.1.contains("2 files are the same"), "{o:?}");
+    let mut c = t.cmd(&["pack", "-", "--name", "p.log", "-o", "p.glass", "--verify"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); std::io::Write::write_all(&mut c.stdin.take().unwrap(), &b"piped\n".repeat(90_000)).unwrap(); let o = said(c.wait_with_output().unwrap()); assert!(o.0 == 0 && o.1.contains("1 file is the same"), "{o:?}");
+    // with --delete-originals, which compares by itself
+    let o = t.ok(&["pack", "one.csv", "-o", "del.glass", "--verify", "--delete-originals"]); assert!(o.contains("compared with the archive, then deleted 1 file") && !t.at("one.csv").exists(), "{o}");
+}
+/// The least memory with which something can be packed is enough to look at it as well: an error after hours of packing would help nobody.
+#[test] fn pack_with_little_memory() {
+    let t = Dir::new("memory"); for n in 0..300 { t.put(&format!("d/{n}.log"), format!("{n} a line of some length\n").repeat(400)) }
+    let (mut few, mut many) = (1, 400); while many - few > 1 { let m = (few + many) / 2; if t.run(&["pack", "d", "--force", "--memory", &format!("{m}M")]).0 == 0 { many = m } else { few = m } }
+    let r = t.run(&["pack", "d", "-o", "v.glass", "--memory", &format!("{many}M"), "--verify"]); assert_eq!(r.0, 0, "{many}M: {r:?}");
+}
+/// The disk writes something else than it was given: played by a program that changes a byte in the moment before the archive is read back. Then there is no archive, and one that was there stays.
+#[cfg(target_os = "linux")] #[test] fn a_disk_that_lies() {
+    let t = Dir::new("lies"); let noise: Vec<u8> = { let mut x = 7u64; (0..60_000).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect() }; t.put("d/a.bin", &noise); t.put("d/b.log", "old\n"); t.ok(&["pack", "d"]); t.put("d/b.log", "new\n"); let old = fs::read(t.at("d.glass")).unwrap();
+    t.put("shim.c", r#"
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/stat.h>
+int posix_fadvise(int fd, off_t a, off_t n, int how) {
+    char c, *p = getenv("ORIGINAL"), *grow = getenv("GROW"); if (how != POSIX_FADV_DONTNEED) return 0; struct stat s;
+    if (grow) { fd = open(p, O_WRONLY | O_APPEND); write(fd, "more\n", 5); close(fd); return 0; }
+    if (p) { fd = open(p, O_RDWR); fstat(fd, &s); } int at = getenv("AT") ? atoi(getenv("AT")) : 200000; pread(fd, &c, 1, at); c ^= 1; pwrite(fd, &c, 1, at);
+    if (p) { if (!getenv("TOUCH")) { struct timespec x[2] = { s.st_atim, s.st_mtim }; futimens(fd, x); } close(fd); }
+    return 0;
+}
+int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }
+"#); assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "shim.so", "shim.c"]).current_dir(&t.0).status().unwrap().success());
+    let with = |env: &[(&str, &str)], a: &[&str]| said(t.cmd(a).env("LD_PRELOAD", t.at("shim.so")).envs(env.iter().copied()).output().unwrap()); let names = || { let mut v: Vec<_> = fs::read_dir(&t.0).unwrap().map(|e| e.unwrap().file_name()).collect(); v.sort(); v }; let before = names();
+    // without --verify nobody looks: this is what the option is for
+    let r = with(&[], &["pack", "d", "-o", "n.glass"]); assert_eq!(r.0, 0, "{r:?}"); fs::remove_file(t.at("n.glass")).unwrap();
+    for a in [&["pack", "d", "-o", "n.glass", "--verify"][..], &["pack", "d", "--force", "--verify"]] { let r = with(&[], a); assert!(r.0 == 2 && r.1.is_empty() && r.2.contains("error[damaged]: read back from the disk, the new archive is not good, and was not kept"), "{a:?} {r:?}"); assert_eq!(names(), before); assert!(fs::read(t.at("d.glass")).unwrap() == old) }
+    // the archive is good by its checksums, but the original reads differently though nobody changed it
+    let r = with(&[("ORIGINAL", "d/a.bin")], &["pack", "d", "--force", "--verify"]); assert!(r.0 == 2 && r.2.contains("error[damaged]: a.bin is not in the new archive as it is on the disk"), "{r:?}"); assert!(fs::read(t.at("d.glass")).unwrap() == old);
+    // somebody changed it: not an error, but it is said, and the exit code is 1 as for all that changes while it is packed
+    let r = with(&[("ORIGINAL", "d/a.bin"), ("TOUCH", "1")], &["pack", "d", "-o", "m.glass", "--verify"]); assert!(r.0 == 1 && r.2.contains("a.bin has changed since it was packed, so it was not compared") && r.1.contains("1 file is the same"), "{r:?}"); t.ok(&["verify", "m.glass"]);
+    // a log that only grew is the same as far as it was packed
+    let r = with(&[("ORIGINAL", "d/b.log"), ("GROW", "1")], &["pack", "d", "-o", "g.glass", "--verify"]); assert!(r.0 == 0 && r.1.contains("2 files are the same"), "{r:?}"); assert_eq!(t.ok(&["cat", "g.glass", "b.log"]), "new\n");
+}

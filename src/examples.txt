@@ -6,6 +6,7 @@ glass pack: make an archive
   glass pack logs/app.log today.log -o two.glass      only these files
   glass pack logs -o small.glass --small              the smallest archive, slower to make
   glass pack logs -o most.glass --exclude '*.csv'     without some files
+  glass pack logs -o sure.glass --verify              reads it back and compares it with the folder
   date | glass pack - --name date.txt -o date.glass   what another program prints
 
 Check it, then remove the originals:   glass pack logs --delete-originals
@@ -154,6 +155,7 @@ glass verify: is everything still good?
 
   glass verify logs.glass                         reads all and checks every checksum
   glass verify logs.glass logs                    also compares each file with the one in the folder
+  glass verify .                                  all archives in this folder and in its folders
 == agents
 glasspack for AI agents. A .glass file is a compressed folder of text files. Read it in place; you need not unpack it.
 Results go to stdout; notes, progress and errors go to stderr. glasspack never asks a question.

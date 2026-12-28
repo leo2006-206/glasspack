@@ -5,6 +5,8 @@
 **macOS and Windows.** `glass` and the Python module run on macOS (Apple silicon and Intel) and on Windows (x86-64). An archive made on one system opens on all others; version 0.1.0 reads these archives too.
 
 New on every system:
+- `glass verify` takes several archives, or folders, and then checks all archives in them: `glass verify backup`. Each gets a line, a bad one does not stop the others, and the last lines name it. In Python: `glasspack.verify("backup")`.
+- `glass pack --verify` reads the new archive back from the disk and compares every file with its original, before the archive gets its name; a bad one never replaces a good one. In Python: `verify=True`.
 - A name that is too long for the disk no longer stops `unpack`. The file is left out and named, everything else is unpacked, and the exit code is 1.
 - In patterns, `?` and `[...]` stand for one letter, also if it is more than one byte: `'caf?.txt'` finds `café.txt`. This also holds for `glass rm` and `--exclude`, so there such a pattern can fit more files than before.
 - `--delete-originals` keeps a file whose path is too long to be unpacked in the same place, and says so.

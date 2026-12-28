@@ -105,7 +105,7 @@ pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
     let mut table = Table::new(plan.table); if scan.bytes > 0 { recall(&a, &chosen, plan::recallers(plan.threads, &reading, backend), &mut table).map_err(|e| if e.code == "damaged" { Error { msg: format!("{}; nothing was changed", e.msg), ..e } } else { e })? }
 
     let index = IndexWriter::from(ix, &|i| !dropped.contains(&(i as u32)));
-    let mut r = Report { files: scan.files, lost: 0, bytes: scan.bytes, packed: 0, index: 0, repeated: 0, shaped: 0, warnings: vec![], notes: plan.notes.iter().chain(&scan.notes).cloned().chain(input::links(paths, &o.at, scan.leave.as_ref())).chain(left).collect() };
+    let mut r = Report { files: scan.files, lost: 0, verified: None, bytes: scan.bytes, packed: 0, index: 0, repeated: 0, shaped: 0, warnings: vec![], notes: plan.notes.iter().chain(&scan.notes).cloned().chain(input::links(paths, &o.at, scan.leave.as_ref())).chain(left).collect() };
     r.notes.extend(clean(&f, &a, o.limits.memory)?);
     if scan.items.is_empty() { r.warnings = scan.skipped.iter().map(|s| format!("skipped {s}")).collect() } // nothing to write
     else {

@@ -567,7 +567,7 @@ def _all(args: Sequence[bytes], owner: Archive | None = None, content: Content |
     out: list[dict[str, Any]] = []
     try:
         for b in _batches(args, owner, content=content): out += b
-    except Error as e: e.files = [_named(r) for r in out if r.get("ok") is False and "file" in r]; raise
+    except Error as e: e.files = [_named(r, k) for r in out if r.get("ok") is False for k in ("file", "archive") if k in r]; raise
     return out
 
 
@@ -1092,7 +1092,7 @@ def _level(fast: bool, small: bool, backend: str | None) -> list[bytes]:
 
 
 def pack(inputs: Path | Content | Iterable[Path | Content], output: Path | None = None, *, name: str | None = None, exclude: Name | Iterable[Name] | None = None, fast: bool = False, small: bool = False,
-         backend: str | None = None, force: bool = False, delete_originals: bool = False, progress: bool = False, threads: int | None = None, memory: str | int | None = None) -> dict[str, Any]:
+         backend: str | None = None, force: bool = False, delete_originals: bool = False, verify: bool = False, progress: bool = False, threads: int | None = None, memory: str | int | None = None) -> dict[str, Any]:
     """Packs a folder, a file, or several of them, into one archive; the originals stay.
 
     One folder is the archive: logs.glass holds what is in logs. One file gives app.log.glass. Several need `output`, and each goes in under its last name.
@@ -1104,8 +1104,9 @@ def pack(inputs: Path | Content | Iterable[Path | Content], output: Path | None 
     to 15 times as long, and a search 10 times. Or a compressor by its name, `backend`: "zstd:1" to "zstd:19", "xz:0" to "xz:6", "small", "lz4" or "store".
     `force`: overwrite an existing archive, never anything else.
     `delete_originals`: once every file has been compared with the archive, delete it: the archive takes their place. What `exclude` left out stays; one that fits nothing is an error then, and else a `Note`.
+    `verify`: read the new archive back from the disk and compare every file with its original; only then it gets its name. `delete_originals` always compares.
     `progress`: from the third second on print a line every few seconds to sys.stderr: "packed 40%, 2.1 of 5.2 GB, about 8 s left".
-    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept.
+    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals).
 
         glasspack.pack("logs")                                    # logs.glass
         glasspack.pack(["app.log", "conf"], "all.glass", small=True)
@@ -1114,7 +1115,7 @@ def pack(inputs: Path | Content | Iterable[Path | Content], output: Path | None 
     """
     paths, content = _inputs(inputs, name, delete_originals)
     if output is None and (content is not None or len(paths) > 1): raise ValueError("several inputs, or content, need the name of the archive: output")
-    flags = _flags(output=None if output is None else _disk(output, "output"), force=bool(force), delete_originals=bool(delete_originals)) + _level(fast, small, backend) + _texts(name=name) + _exclude(exclude)
+    flags = _flags(output=None if output is None else _disk(output, "output"), force=bool(force), delete_originals=bool(delete_originals), verify=bool(verify)) + _level(fast, small, backend) + _texts(name=name) + _exclude(exclude)
     return _summary(_all([b"pack", *flags, *_progress(progress), *_limits(threads, memory), b"--", *paths], content=content))
 
 
@@ -1150,13 +1151,21 @@ def unpack(archive: Path, output: Path | None = None, *, globs: Name | Iterable[
     return _summary(_all([b"unpack", *flags, *_progress(progress), *_limits(threads, memory), b"--", _disk(archive, "the archive"), *some]))
 
 
-def verify(archive: Path, *, threads: int | None = None, memory: str | int | None = None) -> dict[str, Any]:
+def verify(archive: Path | Iterable[Path], *, threads: int | None = None, memory: str | int | None = None) -> dict[str, Any]:
     """Reads everything and checks every checksum. Returns a dict (ok, files, bytes); damage is an `Error`, whose `.files` names the damaged files.
+    Of a folder all archives in it and in its folders are checked, by their names that end in .glass; of a list each one. The dict has then also
+    `archives`, how many there were; one that is not good does not stop the others, and `.files` of the `Error` names the archives that are not.
     To compare with a folder: glasspack.open(archive).compare(folder).
 
         glasspack.verify("logs.glass")["ok"]
+        glasspack.verify("backup")["archives"]                    # all in this folder
     """
-    return _summary(_all([b"verify", *_limits(threads, memory), b"--", _disk(archive, "the archive")]))
+    one = isinstance(archive, (str, os.PathLike, bytes, bytearray)); paths = [_disk(archive, "the archive")] if one else [_disk(a, "an archive") for a in archive]  # type: ignore[union-attr]
+    if not paths: raise ValueError("no archive was given")
+    dirs = sum(map(os.path.isdir, paths))
+    if 0 < dirs < len(paths): raise ValueError("a list has archives or folders with archives, not both; to compare with a folder: open(archive).compare(folder)")
+    out = _all([b"verify", *_limits(threads, memory), b"--", *paths])
+    return _summary(out) if one and not dirs else {"ok": True, "archives": len(out), "files": sum(r["files"] for r in out), "bytes": sum(r["bytes"] for r in out)}
 
 
 def remove(archive: Path, globs: Name | Iterable[Name], *, dry_run: bool = False, drop_unfinished: bool = False, threads: int | None = None, memory: str | int | None = None) -> dict[str, Any]:

@@ -77,7 +77,12 @@ const VERIFY_HELP: &str = "With a folder every file is compared byte for byte, a
   cannot read: NAME         in the folder, so it was not compared
 Exit code 0 if both hold the same, 1 if not, 2 if the archive is damaged. Another time or other permissions are only counted.
 
-  glass verify logs.glass logs";
+Of several archives each one gets a line, and one that is not good does not stop the others: then the exit code is 2, and the last lines name it.
+A folder alone stands for all files in it, and in its folders, whose name ends in .glass; links to folders are not followed.
+
+  glass verify logs.glass logs
+  glass verify monday.glass tuesday.glass
+  glass verify backup                               all archives in this folder";
 
 const PACK_HELP: &str = "One folder is the archive: FOLDER.glass holds what is in it. One file gives FILE.glass, and 'glass unpack FILE.glass' gives it back.
 Several need -o; each goes in under its last name, and FOLDER/. stands for what is in a folder.
@@ -176,6 +181,8 @@ enum Cmd {
         #[arg(long, short)] force: bool,
         /// Delete the originals afterwards, once every file has been compared with the archive; what the archive cannot bring back as it was, such as another owner or group, is kept
         #[arg(long, conflicts_with = "force")] delete_originals: bool,
+        /// Read the new archive back from the disk and compare every file with its original; only then it gets its name. --delete-originals always compares
+        #[arg(long)] verify: bool,
         #[command(flatten)] progress: ProgressArg,
         #[command(flatten)] limits: LimitArgs,
     },
@@ -393,12 +400,11 @@ enum Cmd {
     },
     /// Show sizes: what each kind of file takes, before and after
     Info { archive: PathBuf, #[command(flatten)] memory: MemoryArg },
-    /// Read everything and check every checksum; with a folder, also compare every file in it with the archive
-    #[command(after_help = VERIFY_HELP)]
+    /// Read everything and check every checksum, of one archive or many; with the folder that was packed, also compare every file in it with the archive
+    #[command(after_help = VERIFY_HELP, override_usage = "glass verify [OPTIONS] <ARCHIVE> [FOLDER]\n       glass verify [OPTIONS] <ARCHIVE>...\n       glass verify [OPTIONS] <FOLDER WITH ARCHIVES>...")]
     Verify {
-        archive: PathBuf,
-        /// The folder that was packed: does it still hold the same as the archive?
-        folder: Option<PathBuf>,
+        /// An archive, and the folder that was packed if you want to know whether it still holds the same; or several archives; or folders: all archives in them
+        #[arg(required = true, value_name = "ARCHIVE")] archives: Vec<PathBuf>,
         #[command(flatten)] limits: LimitArgs,
     },
     /// Help on all commands or one
@@ -508,7 +514,7 @@ fn run(cli: Cli) -> Result<u8> {
         Ok((n > 0) as u8)
     };
     match cli.cmd {
-        Cmd::Pack { inputs: given, output, name, exclude, level, force, delete_originals, progress, limits } => {
+        Cmd::Pack { inputs: given, output, name, exclude, level, force, delete_originals, verify, progress, limits } => {
             let mode = progress.get(json)?; let inputs = stars(given)?;
             glasspack::mem::HUGE_PAGES.store(true, std::sync::atomic::Ordering::Relaxed);
             let stdin = stdin_name(&inputs, name.as_deref(), delete_originals)?; let folder = &inputs[0];
@@ -543,11 +549,12 @@ fn run(cli: Cli) -> Result<u8> {
             let gate = pack::Gate::default();
             #[cfg(feature = "experimental")] let gate = std::env::var("GLASS_GATE").ok().and_then(|v| { let (a, b) = v.split_once(',')?; Some(pack::Gate { far: a.parse().ok()?, near: b.parse().ok()? }) }).unwrap_or(gate);
             let backend = Backend::parse(level.get().or(config::get()?.backend.as_deref()).unwrap_or("zstd:9"))?; let l = limits.get()?;
-            let o = pack::Options { backend, limits: l, force, gate, deletes: delete_originals, exclude };
+            let o = pack::Options { backend, limits: l, force, gate, deletes: delete_originals, verify: verify && !delete_originals, exclude };
             let (r, scan) = { let _shown = progress::show(mode); if whole { pack::pack(folder, &dest, &o)? } else { pack::pack_all(&inputs, stdin.as_deref(), &dest, &o)? } };
             notes(&r.notes); notes(&r.warnings); next(&unread(r.lost));
-            if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); left_json(j, &scan); lost_json(j, r.lost); })? }
+            if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); if let Some(n) = r.verified { j.num("verified", n as u64); } left_json(j, &scan); lost_json(j, r.lost); })? }
             else { say!("{}: {}, {} -> {} ({:.2}x) in {}{}", dest.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), r.bytes as f64 / r.packed as f64, speed(r.bytes), left(&scan) + &lost(r.lost)) }
+            if let (Some(n), false) = (r.verified, json) { say!("read back from the disk: {} the same as the original{}", if n == 1 { "1 file is".into() } else { format!("{n} files are") }, if n == 1 { "" } else { "s" }) }
             if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
             if delete_originals { return remove(&dest, &scan, whole.then_some(folder), &r.warnings, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
@@ -752,8 +759,17 @@ fn run(cli: Cli) -> Result<u8> {
             if let Some(n) = command { let s = c.find_subcommand_mut(&n).ok_or_else(|| Error::new("help", format!("there is no command {n}")).fix("see: glass help"))?; let t = s.render_long_help(); page(&t.to_string(), &t.ansi().to_string(), 1)?; return Ok(0) }
             let h = c.render_help(); let (mut t, mut m) = (h.to_string(), h.ansi().to_string()); if all { for s in c.get_subcommands_mut().filter(|s| s.get_name() != "help") { let h = s.render_help(); t += &format!("\n--- {h}"); m += &format!("\n--- {}", h.ansi()) } } page(&t, &m, 1)?; Ok(0)
         }
-        Cmd::Verify { archive, folder, limits } => {
-            let l = limits.get()?; let a = Archive::open(&archive, l.memory).map_err(|e| match &folder { Some(f) if archive.is_dir() && f.is_file() => e.fix(format!("the archive comes first: glass verify {} {}", shell(f), shell(&archive))), _ => e })?; if a.busy { notes(&[a.note().unwrap()]) }
+        Cmd::Verify { archives, limits } => {
+            let l = limits.get()?; let mut given = stars(archives)?; let dirs = given.iter().filter(|p| p.is_dir()).count();
+            let named = |p: &Path| bytes(p).to_ascii_lowercase().ends_with(b".glass") || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && std::fs::File::open(p).is_ok_and(|f| glasspack::format::like_archive(&f).unwrap_or(false));
+            // one alone, or one and what it is compared with; two that are the wrong way round are told so below
+            let pair = given.len() == 2 && dirs < 2 && (dirs == 1 || !named(&given[1]));
+            if dirs > 0 && !pair {
+                if dirs < given.len() { return Err(Error::new("usage", "a folder is compared with one archive, and here are several").fix("one archive and its whole folder: glass verify ARCHIVE FOLDER; one file: glass cat ARCHIVE FILE | cmp - FILE; all archives in folders: give only folders")) }
+                let (list, links) = archives_in(&given); if links > 0 { notes(&[if links == 1 { "1 link to a folder was not followed".into() } else { format!("{links} links to folders were not followed") }]) }
+                if given.len() > 1 || !matches!(&list[..], [(_, Some(e))] if e.code == "no-file") { return many(list, &l, json, &notes) } // a folder without archives: what is meant may stand beside it
+            } else if given.len() > 1 && !pair { return many(given.into_iter().map(|p| (p, None)).collect(), &l, json, &notes) }
+            let folder = if pair { given.pop() } else { None }; let archive = given.pop().expect("one is required"); let a = Archive::open(&archive, l.memory).map_err(|e| match &folder { Some(f) if archive.is_dir() && f.is_file() => e.fix(format!("the archive comes first: glass verify {} {}", shell(f), shell(&archive))), _ => e })?; if a.busy { notes(&[a.note().unwrap()]) }
             let r = match &folder { Some(f) => compare::compare(&a, &archive, f, &l).map(Some), None => { let n = a.verify(&l, &|| Box::new(|_, _, _| Ok(()))); n.map(|n| { notes(&n); None }) } };
             if let Some(u) = a.index.unknown() { notes(&[u]) }
             let r = match r { Ok(r) => r, Err(e) => {
@@ -956,6 +972,49 @@ fn stars(given: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut v = vec![]; for p in given { v.extend(os::stands_for(&p).ok_or_else(|| Error::new("no-file", format!("there is no file here that fits {}", p.display())).fix("* stands for any letters, ? for one"))?) } Ok(v)
 }
 fn bytes(p: &Path) -> &[u8] { p.as_os_str().as_encoded_bytes() }
+/// All archives in folders and the folders below them, by name; a folder that cannot be read, or that was given and has none, is an error in the list. And how many links to folders there were.
+fn archives_in(folders: &[PathBuf]) -> (Vec<(PathBuf, Option<Error>)>, usize) {
+    let (mut v, mut links) = (vec![], 0);
+    for top in folders {
+        let before = v.len(); let mut todo = vec![top.clone()]; // the next one last
+        while let Some(p) = todo.pop() {
+            if p != *top && !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) { v.push((p, None)); continue }
+            let mut inner = vec![]; let r = std::fs::read_dir(&p).and_then(|d| { for e in d {
+                let e = e?; let t = e.file_type()?; let q = e.path(); let named = bytes(&q).to_ascii_lowercase().ends_with(b".glass");
+                if t.is_dir() || named && !t.is_symlink() { inner.push(q) } else if t.is_symlink() { if q.is_dir() { links += 1 } else if named { inner.push(q) } }
+            } Ok(()) });
+            if let Err(e) = r { let e = io_at(&p)(e); v.push((p, Some(e))) } inner.sort_unstable(); todo.extend(inner.into_iter().rev())
+        }
+        if v.len() == before { v.push((top.clone(), Some(Error::new("no-file", "there is no file in this folder whose name ends in .glass")))) }
+    }
+    (v, links)
+}
+/// `verify` of several archives: a line for each. What is wrong with one does not stop the others.
+fn many(list: Vec<(PathBuf, Option<Error>)>, l: &Limits, json: bool, notes: &dyn Fn(&[String])) -> Result<u8> {
+    let speed = |t: std::time::Instant, b: u64| { let t = t.elapsed().as_secs_f64(); if t < 0.1 || b < 1_000_000 { format!("{t:.2} s") } else { format!("{t:.2} s, {:.0} MB/s", b as f64 / 1e6 / t) } };
+    let (all, start) = (list.len(), std::time::Instant::now()); let (mut files, mut size, mut bad) = (0, 0, vec![]);
+    for (p, e) in list {
+        let began = std::time::Instant::now(); let mut said = vec![];
+        let r = match e { Some(e) => Err(e), None => Archive::open(&p, l.memory).and_then(|a| {
+            if a.busy { said.extend(a.note()) } let n = a.verify(l, &|| Box::new(|_, _, _| Ok(()))); said.extend(a.index.unknown()); said.extend(n?);
+            Ok(a.index.entries.iter().filter(|e| matches!(e.kind, Kind::File(_))).fold((0u64, 0u64), |(n, b), e| (n + 1, b + e.size)))
+        }) };
+        let name = p.display().to_string(); notes(&said.iter().map(|n| format!("{name}: {n}")).collect::<Vec<_>>());
+        let mut b = vec![]; let mut j = Obj::new(&mut b); if json { j.str("archive", bytes(&p)); }
+        match r {
+            Ok((n, s)) => { files += n; size += s; if json { j.raw("ok", "true").num("files", n).num("bytes", s); } else { say!("{name}: ok, {}, {} checked in {}", glasspack::util::count(n, "file"), show(s), speed(began, s)) } }
+            Err(e) => {
+                let msg = e.msg.strip_prefix(&format!("{name}: ")).unwrap_or(&e.msg); if json { j.raw("ok", "false").str("error", e.code.as_bytes()).str("message", msg.as_bytes()); } else { say!("{name}: not ok, {msg}") }
+                bad.push((e.code, name, p))
+            }
+        }
+        if json { j.line(); std::io::stdout().write_all(&b)? }
+    }
+    if bad.is_empty() { if !json { say!("{} ok: {}, {} checked in {}", if all == 1 { "1 archive is".into() } else { format!("all {all} archives are") }, glasspack::util::count(files, "file"), show(size), speed(start, size)) } return Ok(0) }
+    let code = if bad.iter().any(|b| b.0 == "damaged") { "damaged" } else { bad[0].0 }; let names: Vec<&str> = bad.iter().take(3).map(|b| &b.1[..]).collect(); let first = bad.iter().find(|b| matches!(b.0, "damaged" | "newer" | "unfinished"));
+    let e = Error::new(code, format!("{} of {} {} not ok: {}{}", bad.len(), glasspack::util::count(all as u64, "archive"), if bad.len() == 1 { "is" } else { "are" }, names.join(", "), if bad.len() > 3 { ", ..." } else { "" }));
+    Err(match first { Some(b) => e.fix(format!("what is wrong, and what can be saved: glass verify {}", shell(&b.2))), None => e })
+}
 
 fn info(archive: &Path, a: &Archive, json: bool) -> Result<()> {
     let ix = &a.index; let (unused, spare) = change::spare(ix, &|_| false);
@@ -1097,7 +1156,6 @@ fn usage(e: &clap::Error) -> Error {
         ("query", "--min" | "--max" | "--median") => "P0 is the smallest value, P50 the median, P100 the largest: --percentile 'ms P0 P50 P100'", ("query", "--sum") => "it has --avg, --std and --percentile; for a sum pipe the numbers into awk or DuckDB: glass query ARCHIVE '*.csv' --select ms",
         ("query" | "cat" | "head" | "tail" | "slice" | "wc" | "ls" | "schema", "-o" | "--output") => "it prints to stdout: add > FILE",
         ("query" | "grep", "-n" | "--top" | "--head" | "--first") => "-m N (--limit N) gives the first N", ("unpack", "-f" | "--force" | "--overwrite") => "it never overwrites a file: move or delete the old one first, or unpack into another folder with -o",
-        ("verify", a) if !a.starts_with(['-', '<']) && !a.is_empty() => "it compares one whole folder; one file: glass cat ARCHIVE FILE | cmp - FILE",
         ("cat", "-n" | "--head" | "--tail") => "glass head and glass tail give the first and last lines, --lines 100:200 those between",
         ("grep", "--max-count") => "-m N (--limit N) stops after N results of all files together", ("pack" | "add" | "append", "--ignore") => "--exclude PATTERN leaves files out",
         ("grep", "-e" | "--regexp") => "the pattern stands by itself: glass grep PATTERN ARCHIVE",
