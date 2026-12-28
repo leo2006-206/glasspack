@@ -22,11 +22,12 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
     let differ = |p: &Path| Error::new("changed", format!("{} is not the same as in the archive; no original was deleted", p.display())).fix("the archive is complete as it was packed; add the new version with: glass add --force");
     let unseen = |p: &Path| Error::new("changed", format!("{} has the size and time of the version in the archive, but other content; no original was deleted", p.display())).fix(format!("to add it as a new version: {} and run glass add --force", os::to_touch(&shell(p))));
     let mut of: HashMap<usize, (PathBuf, OnceLock<Stamp>, bool)> = HashMap::new(); // the last: `add` took it for unchanged
+    let mut found = Vec::with_capacity(items.len()); // the entry of each item
     for (k, i) in items.iter().enumerate() {
-        let real = scan.real(i); let n = *names.get(scan.path(i)).ok_or_else(|| differ(&real))?; let e = &ix.entries[n];
+        let real = scan.real(i); let n = *names.get(scan.path(i)).ok_or_else(|| differ(&real))?; let e = &ix.entries[n]; found.push(n);
         match (i.kind, e.kind) {
             (Kind::File(_), Kind::File(_)) => { of.insert(n, (real, OnceLock::new(), k >= scan.items.len())); }
-            (Kind::Link, Kind::Link) => if !same_link(&real, ix.target(e)) { return Err(differ(&real)) },
+            (Kind::Link, Kind::Link) => if !os::leads_to(&real, ix.target(e)) { return Err(differ(&real)) },
             (Kind::Dir, Kind::Dir) => {}
             _ => return Err(differ(&real)),
         }
@@ -43,8 +44,9 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
             buf.resize(d.len(), 0); let f = &held.as_ref().unwrap().1;
             if f.read_exact_at(&mut buf, at).is_err() || buf != d { let x = &of[&n]; return Err(if x.2 { unseen(&x.0) } else { differ(&x.0) }) } Ok(())
         })
-    }, &|_| Ok(()))?;
+    }, &|_| Ok(()))?; drop(names);
 
+    let (ix, file) = a.parts(); let me = os::id(&file)?; let was = os::stamp(&file, &file.metadata()?)?; let mut file = Some(file); // it stays open, so that no other file gets its number
     let name = match (archive.parent().map(|p| os::real(if p.as_os_str().is_empty() { Path::new(".") } else { p })), archive.file_name()) { (Some(Ok(p)), Some(n)) => p.join(n), _ => archive.to_path_buf() };
     // Whom everything would belong to if it were unpacked where it was: beside a folder that goes, and inside one that stays.
     let up = |p: &Path| os::real(p).ok().and_then(|p| p.parent().map(|p| p.to_path_buf())); let mut names_of = os::OwnerNames::default();
@@ -56,21 +58,23 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
     // a folder gets another name first: an interrupted run then cannot be taken for a folder with few files in it
     let moved = folder.map(|p| -> Result<(PathBuf, PathBuf)> { let real = os::real(p).map_err(io_at(p))?; let to = leaving(&real);
         if fs::symlink_metadata(&to).is_ok() { return Err(Error::new("exists", format!("{} is in the way; no original was deleted", to.display())).fix("if an interrupted --delete-originals left it, it may hold files that are nowhere else: look at it, then move it away")) }
+        if os::FOLDERS_WAIT && name.starts_with(&real) { file = None }
         if let Some(why) = os::move_away(&real, &to).map_err(|e| Error::new("io", format!("{}: {e}; no original was deleted", real.display())))? { return Err(Error::new("kept", why)) } Ok((real, to)) }).transpose();
     let moved = match moved { Err(e) if e.code == "kept" => return Ok(Removed { kept: vec![format!("kept {} and all that is in it: {}", folder.unwrap_or(Path::new("")).display(), e.msg)], ..Default::default() }), m => m? };
     let place = |i: &Item| match &moved { Some((_, m)) => m.join(os::path_of(scan.path(i)).expect("found by the scan")), None => scan.real(i) };
     let mut r = Removed::default(); let mut since = HashMap::new();
     let mut dirs = vec![];
     // Is it still our archive that has its name? Another may have been put there, by a `pack --force` say. The folder may have been moved with the archive in it.
-    let me = os::id(a.file())?; let name = match &moved { Some((real, m)) => name.strip_prefix(real).map_or(name.clone(), |rest| m.join(rest)), None => name };
-    let ours = || os::id_at(&name).is_ok_and(|x| x == me);
-    for i in &items {
-        let p = place(i); let n = names[scan.path(i)]; let back = back[&scan.root(i).0]; let mut foreign = false;
+    let name = match &moved { Some((real, m)) => name.strip_prefix(real).map_or(name.clone(), |rest| m.join(rest)), None => name };
+    if file.is_none() { file = File::open(&name).ok().filter(|f| f.metadata().is_ok_and(|m| os::stamp(f, &m).is_ok_and(|s| s == was))) } let same = file.is_some();
+    let ours = || same && os::id_at(&name).is_ok_and(|x| x == me);
+    for (i, &n) in items.iter().zip(&found) {
+        let p = place(i); let back = back[&scan.root(i).0]; let mut foreign = false;
         let mut special = |p: &Path, m: &fs::Metadata| os::special(p, m).or_else(|| { let e = os::foreign(m, back, &mut names_of); foreign = e.is_some(); e });
         if i.kind != Kind::Dir && !ours() { r.kept.push(format!("kept {} and what comes after it: {} is no longer the archive that was compared", String::from_utf8_lossy(scan.path(i)), archive.display())); break }
         let gone = if let Some(e) = twin(i) { Err(e) } else { match i.kind {
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
-            Kind::Link => if !same_link(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_file(&p).map_err(|e| e.to_string()) } } },
+            Kind::Link => if !os::leads_to(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_file(&p).map_err(|e| e.to_string()) } } },
             Kind::File(_) => match fs::symlink_metadata(&p) {
                 Ok(m) if of[&n].1.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),
@@ -88,6 +92,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         if folder.is_none() && r.kept.is_empty() && !only(&d, me, scan.leave.as_ref().map(|l| (l, name))) { r.kept.push(format!("kept {}: something new is in it, or it cannot be deleted", d.display())) }
     } }
     if let Some((real, m)) = moved {
+        if os::FOLDERS_WAIT { drop(file.take()) }
         let own = fs::symlink_metadata(&m).ok().and_then(|x| os::special(&m, &x).or_else(|| { let e = os::foreign(&x, beside, &mut names_of); r.owned += e.is_some() as usize; e })); if let Some(e) = &own { r.kept.push(format!("kept {}: {e}", real.display())) }
         if own.is_some() || os::remove_dir(&m).is_err() {
             if let Err(e) = fs::rename(&m, &real) { r.kept.push(format!("what was kept is now in {}, for {} is there again and could not be replaced: {e}", m.display(), real.display())); return Ok(r) }
@@ -119,4 +124,3 @@ fn twins(scan: &Scan) -> impl Fn(&Item) -> Option<String> + '_ {
 const LEAVING: &str = ".glass-deleting";
 /// The name a folder has while it is being deleted.
 pub fn leaving(p: &Path) -> PathBuf { let mut s = p.as_os_str().to_owned(); s.push(LEAVING); s.into() }
-fn same_link(p: &Path, target: &[u8]) -> bool { os::read_link(p).is_ok_and(|t| t == target) }

@@ -26,6 +26,8 @@ use std::{borrow::Cow, ffi::{OsStr, OsString}, fs::{self, DirEntry, File, Metada
 /// Given are the number of the entry, its name, and whether it is a folder; two folders that are one on the disk do no harm by themselves, but files in them can meet. Linux: none, without a look; if a disk there
 /// does take two names for one, making the second one fails and nothing is unpacked.
 #[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
+/// After `refused`: does it depend on the order in which the files are made whether the disk takes two of these names for one? Then they are made in the order of the archive, after the folders.
+pub fn in_order() -> bool { sys::in_order() }
 /// May two folders of an archive become one on the disk? `refused` has seen to it then that no two files in them meet. Linux: no, for there `refused` does not look.
 pub const FOLDERS_MEET: bool = cfg!(not(target_os = "linux"));
 /// The words of the command line. The first is what the program is called in messages.
@@ -88,6 +90,8 @@ pub fn let_go(held: &mut Option<File>, dest: &Path) -> io::Result<()> { sys::let
 /// Gives the folder of the user another name, for `--delete-originals`. `Some`: the system does not allow that, though nothing is wrong; why, in words after "kept NAME and all that is in it: ".
 #[cfg(not(target_os = "macos"))] pub fn move_away(from: &Path, to: &Path) -> io::Result<Option<String>> { sys::move_away(from, to) }
 #[cfg(target_os = "macos")] pub use sys::move_away;
+/// Is that refused while this program itself has a file in it open?
+pub const FOLDERS_WAIT: bool = cfg!(target_os = "windows");
 /// The same for the finished file `f` in the place of an archive that this run has locked (see `like`), and as far as the system can so that a kill cannot leave `t` behind. `t`: a free name beside it for the time
 /// between; `named`: `f` has that name already. Where there is no `nameless`, it always has. Takes off the mark (see `mark`). After an error `t` has the file only if `named`.
 pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()> { sys::take_place(f, t, dest, named) }
@@ -165,6 +169,8 @@ pub fn usual_mode() -> u32 { sys::usual_mode() }
 
 /// Where a link leads, as the archive holds it: with `/` between folders, where the system would take that for the same.
 #[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { sys::read_link(p) }
+/// Is this a link that leads there, as `read_link` gave it? Windows adds a `/` to that of a folder that is not there, and it may have come or gone since.
+#[inline] pub fn leads_to(p: &Path, target: &[u8]) -> bool { sys::leads_to(p, target) }
 /// Makes a link with this target, which need not be there, and gives it the time, if that can be done. `Ok(Some(why))`: this user or this disk cannot have links, or this target cannot be written here; nothing was made,
 /// and the rest goes on without it. `AlreadyExists` if something has the name. `to_be`: where it will be in the end, if it is made in a folder of ours first: from there the target may be another one.
 pub fn make_link(target: &[u8], at: &Path, to_be: &Path, time: (i64, u32)) -> io::Result<Option<String>> { sys::make_link(target, at, to_be, time) }

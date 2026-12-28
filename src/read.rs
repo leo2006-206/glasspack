@@ -78,6 +78,7 @@ impl Archive {
     /// Tools to read with; each block turns them to its backend.
     pub fn worker(&self) -> Result<Worker> { Worker::new(self.backends.iter().flatten().next().unwrap_or(&Backend { kind: crate::backend::Kind::Store, level: 0, block: self.index.block })) }
     pub fn file(&self) -> &File { &self.f }
+    pub fn parts(self) -> (Index, File) { (self.index, self.f) }
 
     /// Reads the packed bytes of a block and checks them.
     pub fn load(&self, i: u32, packed: &mut Vec<u8>) -> Result<()> {
@@ -258,6 +259,7 @@ impl Archive {
             if state[i].compare_exchange(NEW, MAKING, AcqRel, Acquire).is_ok() { let f = os::new_file(&p); state[i].store(if f.is_ok() { MADE } else { FAILED }, Release); return f.map_err(same_name(&p)) }
             while state[i].load(Acquire) == MAKING { std::thread::yield_now() } os::open_to_write(&p).map_err(io_at(&p))
         };
+        if os::in_order() { for (i, _) in ix.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, Kind::File(_)) && want(e)) { open(i)?; } }
         let lost = self.none_lost();
         let notes = self.all_of(l, want, &|| {
             let mut held: Option<(usize, File)> = None; // pieces of one file often follow each other

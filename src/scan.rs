@@ -37,8 +37,8 @@ const JOINED: usize = 3;
 fn said(p: &Path) -> String { String::from_utf8_lossy(&os::name_of(p)).into_owned() }
 impl Scan {
     pub fn path(&self, i: &Item) -> &[u8] { &self.names[i.at..i.at + i.len as usize] }
-    /// Where the item is on disk.
-    pub fn real(&self, i: &Item) -> PathBuf { let r = &self.roots[i.root as usize]; r.base.join(os::path_of(&self.path(i)[r.prefix.len()..]).expect("seen by `one`")) }
+    /// Where the item is on disk. The standard input is nowhere, and may have a name that no file here can have: then its folder.
+    pub fn real(&self, i: &Item) -> PathBuf { let r = &self.roots[i.root as usize]; match os::path_of(&self.path(i)[r.prefix.len()..]) { Err(_) if r.given.is_some() => r.base.clone(), p => r.base.join(p.expect("seen by `one`")) } }
     /// Is what would have this name in the archive there?
     pub fn on_disk(&self, p: &[u8]) -> bool { self.roots.iter().filter_map(|r| r.real(p)).any(|p| fs::symlink_metadata(p).is_ok()) }
     /// The open file it is, if it has no name on the disk.

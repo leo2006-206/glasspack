@@ -153,7 +153,7 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
         if is_dir != (e.kind == Kind::Dir) { clash = Some(show(p)); return true }
         let same = match (e.kind, i.kind) {
             (Kind::Dir, _) => time && mode,
-            (Kind::Link, Kind::Link) => time && os::read_link(&s.real(i)).is_ok_and(|t| t == ix.target(e)),
+            (Kind::Link, Kind::Link) => time && os::leads_to(&s.real(i), ix.target(e)),
             (Kind::File(_), Kind::File(_)) => time && e.size == i.size && mode,
             _ => false,
         };

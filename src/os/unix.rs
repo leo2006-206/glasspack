@@ -16,6 +16,7 @@ pub fn quote(s: &str) -> String { if s.bytes().all(|c| c.is_ascii_alphanumeric()
 #[inline] pub fn between(c: u8) -> bool { c == b'/' }
 pub fn stands_for(p: &Path) -> Option<Vec<PathBuf>> { Some(vec![p.into()]) }
 pub fn typed_here(help: &str) -> Cow<'_, str> { help.into() }
+pub fn in_order() -> bool { false }
 #[inline] pub fn arguments() -> Vec<OsString> { std::env::args_os().collect() }
 #[inline] pub fn there(p: &Path) -> io::Result<Metadata> { fs::symlink_metadata(p) }
 #[inline] pub fn real(p: &Path) -> io::Result<PathBuf> { p.canonicalize() }
@@ -61,6 +62,7 @@ pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> { let f = File::open(p
 #[inline] pub fn set_mode_at(p: &Path, mode: u32) -> io::Result<()> { fs::set_permissions(p, Permissions::from_mode(mode)) }
 pub fn usual_mode() -> u32 { 0o777 & !unsafe { let u = libc::umask(0o22); libc::umask(u); u as u32 } }
 #[inline] pub fn read_link(p: &Path) -> io::Result<Vec<u8>> { Ok(fs::read_link(p)?.into_os_string().into_vec()) }
+#[inline] pub fn leads_to(p: &Path, target: &[u8]) -> bool { read_link(p).is_ok_and(|t| t == target) }
 
 /// Owner and group. The archive holds neither: what `unpack` makes belongs to whoever runs it, and in some folders to the group of the folder.
 pub type Owner = (u32, u32);

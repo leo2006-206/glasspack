@@ -32,7 +32,7 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
         let x = &scan.items[i]; seen[i] = true; common += 1;
         match (e.kind, x.kind) {
             (Kind::Dir, Kind::Dir) => {}
-            (Kind::Link, Kind::Link) => if !os::read_link(&scan.real(x)).is_ok_and(|t| t == ix.target(e)) { list.push((State::Changed, p.to_vec())) },
+            (Kind::Link, Kind::Link) => if !os::leads_to(&scan.real(x), ix.target(e)) { list.push((State::Changed, p.to_vec())) },
             (Kind::File(_), Kind::File(_)) if e.size == x.size => { real.insert(n, scan.real(x)); }
             _ => list.push((State::Changed, p.to_vec())),
         }
