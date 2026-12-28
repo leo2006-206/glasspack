@@ -268,6 +268,29 @@ fn accents_on(kind: &str, t: &Dir) {
     let t = Dir::new("r-fork"); for n in ["a/..namedfork/rsrc", "..namedfork/rsrc", "z/..namedfork/data"] { t.put("x.glass", made(&[(b"a", 0o644, T, File(b"one\n")), (n.as_bytes(), 0o644, T, File(b"fork\n")), (b"zz", 0o644, T, File(b"last\n"))])); let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); eprintln!("{n}: {:?} {e}", o.status.code());
         assert!(o.status.code() == Some(1) && skipped(&e).len() == 1 || o.status.code() == Some(0) && t.names("o").len() == 3, "{n}: {e}"); assert_eq!((t.get("o/a"), t.get("o/zz")), ("one\n".into(), "last\n".into())); clean(&t.at("o")) }
 }
+/// Paths typed in other letters than the disk has, on APFS and on ExFAT: files go in under their own names, `--exclude` means what the disk means, and an archive is known.
+#[test] fn n1_typed_in_other_letters() {
+    let t = Dir::new("letters"); let _disk = Disk::new(&t, "ExFAT", "60m"); let last = |s: &str| s.trim_end().rsplit('\n').next().unwrap().to_string();
+    assert_eq!(fs::canonicalize({ t.put("d/a.log", "a\n"); t.at("D/A.LOG") }).unwrap().strip_prefix(fs::canonicalize(&t.0).unwrap()).unwrap(), Path::new("d/a.log")); // `twins` and others count on it
+    for (k, top) in ["", "disk/"].iter().enumerate() {
+        let at = |n: &str| format!("{top}{n}"); let x = |n: &str| format!("x{k}-{n}.glass"); for (n, s) in [("d/a.log", "a\n"), ("d/b.log", "b\n"), ("e/c.log", "c\n"), ("e/cafe\u{301}", "d\n"), ("e/empty", "")] { t.put(&at(n), s) }
+        for (typed, is) in [("D/A.log", "a.log"), ("e/CAFE\u{301}", "cafe\u{301}"), ("e/caf\u{e9}", "cafe\u{301}"), ("E/Empty", "empty"), ("d/a.log", "a.log")] { let a = x("one"); t.ok(&["pack", &at(typed), "-o", &a, "--force"]); assert_eq!(last(&t.ok(&["ls", &a])), is, "{top}{typed}") }
+        t.ok(&["pack", &at("D/"), &at("e"), "-o", &x("two"), "--exclude", "D/A.LOG"]); assert_eq!(t.ok(&["ls", &x("two")]), "d/b.log\ne/c.log\ne/cafe\u{301}\ne/empty\n"); t.ok(&["pack", &at("d"), "-o", &x("three"), "--exclude", "A.LOG"]); assert_eq!(t.ok(&["ls", &x("three")]), "b.log\n");
+        t.ok(&["pack", &at("e"), &at("d"), "-o", &x("four"), "--exclude", "d/A.LOG", "--delete-originals"]); assert!(t.at(&at("d/a.log")).exists() && !t.at(&at("d/b.log")).exists() && !t.at(&at("e")).exists());
+        t.ok(&["pack", &at("d"), "-o", &at("d.glass")]); let e = t.says(&["add", &at("D.GLASS"), &at("D")], 2); assert!(e.contains("has the name of the archive"), "{e}");
+    }
+    fs::hard_link(t.at("d/a.log"), t.at("d/other.log")).unwrap(); t.ok(&["pack", "d/A.LOG", "-o", "h.glass"]); assert_eq!(t.ok(&["ls", "h.glass"]), "a.log\n"); t.ok(&["pack", "d/OTHER.LOG", "-o", "h.glass", "--force"]); assert_eq!(t.ok(&["ls", "h.glass"]), "other.log\n");
+}
+/// Letters beyond ASCII that this disk takes for those of `.glass-partial`: nothing goes into the working folder and is deleted with it.
+#[test] fn n1_the_working_folder_in_odd_letters() {
+    let t = Dir::new("odd"); for n in [".gla\u{17f}\u{17f}-partial", ".gla\u{df}-partial", ".GLA\u{1e9e}-partial", ".glas\u{17f}-PARTIAL"] { let one = fs::create_dir(t.at("try/.glass-partial")).or_else(|_| fs::create_dir_all(t.at("try/.glass-partial"))).is_ok() && t.at("try").join(n).exists(); println!("{n}: the same here: {one}");
+        t.put("x.glass", made(&[(format!("{n}/files/x").as_bytes(), 0o644, T, File(b"theirs\n")), (b"good", 0o644, T, File(b"good\n"))])); t.put("there/mine", "mine\n"); t.ok(&["unpack", "x.glass", "-o", "there"]); assert_eq!((t.get(&format!("there/{n}/files/x")), t.get("there/good")), ("theirs\n".into(), "good\n".into())); assert_eq!(sys::files(&t.at("there")).len(), 3); clean(&t.at("there")); }
+}
+/// What `unpack` would leave out here is kept by `--delete-originals`, and named; the rest goes.
+#[test] fn n1_originals_that_do_not_come_back() {
+    let t = Dir::new("stay"); let _disk = Disk::new(&t, "MS-DOS FAT32", "60m"); for top in ["", "disk/"] { let at = |n: &str| format!("{top}{n}"); for (n, s) in [("a/x.log", "one\n"), ("b/X.LOG", "two\n"), ("b/y.log", "y\n")] { t.put(&at(n), s) } let x = at("x.glass");
+        let e = t.says(&["pack", &at("a/x.log"), &at("b/X.LOG"), &at("b/y.log"), "-o", &x, "--delete-originals"], 1); assert!(e.contains("kept x.log: here unpack would leave it out: this disk takes it and X.LOG for the same name"), "{e}"); assert_eq!((t.at(&at("a/x.log")).exists(), t.at(&at("b/X.LOG")).exists(), t.at(&at("b/y.log")).exists()), (true, false, false)); assert_eq!(t.ok(&["cat", &x, "x.log"]), "one\n"); }
+}
 /// Several programs change one archive at once, and one makes it small again and again: what was said to be done is there. On APFS, and on disks without locks or numbers of their own.
 #[test] fn review_many_at_once() {
     let t = Dir::new("r-many"); let mut disks = vec![]; fs::create_dir(t.at("own")).unwrap(); let mut tops = vec!["own".to_string()]; for (i, k) in ["ExFAT", "MS-DOS FAT32"].iter().enumerate() { let u = Dir::new(&format!("r-many-{i}")); disks.push((Disk::new(&u, k, "60m"), u)) } for (_, u) in &disks { tops.push(u.at("disk").to_str().unwrap().into()) }
