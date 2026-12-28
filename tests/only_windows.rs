@@ -499,7 +499,7 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 }
 /// What reads a file must not go through a link that was put in its place a moment ago.
 #[test] fn review_the_file_itself_is_opened() {
-    let t = Dir::new("r-itself"); t.put("out/x", "x\n"); symlink("out/x", t.at("file")).unwrap(); symlink("out", t.at("folder")).unwrap(); t.junction("jump", "out"); assert!(glasspack::os::open_itself(&t.at("out/x")).is_ok()); for n in ["file", "folder", "jump"] { assert!(glasspack::os::open_itself(&t.at(n)).is_err(), "{n}") }
+    let t = Dir::new("r-opened"); t.put("out/x", "x\n"); symlink("out/x", t.at("file")).unwrap(); symlink("out", t.at("folder")).unwrap(); t.junction("jump", "out"); assert!(glasspack::os::open_itself(&t.at("out/x")).is_ok()); for n in ["file", "folder", "jump"] { assert!(glasspack::os::open_itself(&t.at(n)).is_err(), "{n}") }
 }
 /// What Windows says when a disk cannot read a sector. No test noticed when it was not known.
 #[test] fn review_errors_of_a_bad_disk() { for (n, bad) in [(23, true), (27, true), (1117, true), (2, false), (5, false), (32, false), (38, false)] { assert_eq!(glasspack::os::bad_spot(&std::io::Error::from_raw_os_error(n)), bad, "{n}") } }
