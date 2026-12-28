@@ -260,10 +260,13 @@ impl Archive {
         const NEW: u8 = 0; const MAKING: u8 = 1; const MADE: u8 = 2; const FAILED: u8 = 3; let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(NEW)).collect();
         let open = |i: usize| -> Result<File> {
             let p = real(&ix.entries[i])?;
-            if state[i].compare_exchange(NEW, MAKING, AcqRel, Acquire).is_ok() { let f = os::new_file(&p); state[i].store(if f.is_ok() { MADE } else { FAILED }, Release); return f.map_err(same_name(&p)) }
-            while state[i].load(Acquire) == MAKING { std::thread::yield_now() } os::open_to_write(&p).map_err(io_at(&p))
+            if state[i].compare_exchange(NEW, MAKING, AcqRel, Acquire).is_ok() { let f = os::new_file(&p).inspect(os::keep_time); state[i].store(if f.is_ok() { MADE } else { FAILED }, Release); return f.map_err(same_name(&p)) }
+            while state[i].load(Acquire) == MAKING { std::thread::yield_now() } os::open_to_write(&p).inspect(os::keep_time).map_err(io_at(&p))
         };
-        if os::in_order() { for (i, _) in ix.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, Kind::File(_)) && want(e)) { open(i)?; } }
+        // whatever `refused` was told, the disk has the last word: what is another name of something that is there by now is left out
+        const MET: &str = "on this disk it is another name of something else in the archive"; let mut met: HashSet<&[u8]> = HashSet::new();
+        if os::in_order() { for (i, e) in ix.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, Kind::File(_)) && want(e)) { if let Err(x) = open(i) { if fs::symlink_metadata(real(e)?).is_err() { return Err(x) } met.insert(ix.path(e)); refused.push(no_name(ix.path(e), MET).msg) } } }
+        let apart = |e: &Entry| want(e) && !met.contains(ix.path(e)); let want: &dyn Fn(&Entry) -> bool = if met.is_empty() { want } else { &apart };
         let lost = self.none_lost();
         let notes = self.all_of(l, want, &|| {
             let mut held: Option<(usize, File)> = None; // pieces of one file often follow each other
@@ -282,7 +285,7 @@ impl Archive {
         for e in &bad { let p = real(e)?; match fs::remove_file(&p) { Err(x) if x.kind() != std::io::ErrorKind::NotFound => return Err(io_at(&p)(x)), _ => {} } }
         let (mut n, mut bytes) = (0, 0); let mut unlinked: HashSet<&[u8]> = HashSet::new();
         for e in ix.entries.iter().filter(|e| want(e)) { match e.kind {
-            Kind::Link => { let p = real(e)?; if let Some(why) = os::make_link(ix.target(e), &p, &at(dest, ix.path(e))?, (e.meta.mtime, e.meta.nanos)).map_err(same_name(&p))? { unlinked.insert(ix.path(e)); refused.push(no_name(ix.path(e), &why).msg) } }
+            Kind::Link => { let p = real(e)?; let made = os::make_link(ix.target(e), &p, &at(dest, ix.path(e))?, (e.meta.mtime, e.meta.nanos)); let taken = made.is_err() && os::in_order() && fs::symlink_metadata(&p).is_ok(); if let Some(why) = if taken { Some(MET.into()) } else { made.map_err(same_name(&p))? } { unlinked.insert(ix.path(e)); refused.push(no_name(ix.path(e), &why).msg) } }
             Kind::File(_) => { n += 1; bytes += e.size }
             Kind::Dir => {}
         } }

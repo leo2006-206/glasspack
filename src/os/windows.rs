@@ -103,6 +103,10 @@ pub fn one_elsewhere<'a>(names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)
         fold(name, &mut key); for (n, k) in memchr::memchr_iter(b'/', name).zip(memchr::memchr_iter(b'/', &key)).chain([(name.len(), key.len())]) { f(xxhash_rust::xxh3::xxh3_128(&key[..k]), &name[..n], dir || n < name.len()) } };
     // by the sum of the name in capital letters: the first that has it, whether that is a folder, and another one if not both are folders
     let mut have: HashMap<u128, (&[u8], bool, Option<&[u8]>)> = HashMap::new(); for &x in &names { each(x, &mut |k, n, folder| { let h = have.entry(k).or_insert((n, folder, None)); if h.0 != n && !(h.1 && folder) { h.2 = Some(n) } }) }
+    // names in the form of a short one, by the folder in which they are; what else is there and could get that name
+    let part = |n: &'a [u8]| { let k = memchr::memrchr(b'/', n).map_or(0, |k| k + 1); (&n[..k], &n[k..]) }; let mut up = vec![]; let mut folder_of = |n: &'a [u8]| { fold(part(n).0, &mut up); xxhash_rust::xxh3::xxh3_128(&up) };
+    let mut short: HashMap<u128, Vec<(u128, &[u8])>> = HashMap::new(); for (&k, x) in &have { if given(part(x.0).1) { short.entry(folder_of(x.0)).or_default().push((k, x.0)) } }
+    if !short.is_empty() { let mut met = vec![]; for (&k, x) in &have { for &(s, n) in short.get(&folder_of(x.0)).into_iter().flatten() { if s != k && could_get(part(x.0).1, part(n).1) { met.push((k, n)); met.push((s, x.0)) } } } met.sort_unstable(); for (k, n) in met { if let Some(h) = have.get_mut(&k) { h.2.get_or_insert(n); } } }
     let mut v = vec![]; for &x in &names { let mut other = None; each(x, &mut |k, n, _| if let (first, _, Some(o)) = have[&k] { other.get_or_insert(if first == n { o } else { first }); }); if let Some(o) = other { v.push((x.0, String::from_utf8_lossy(o).into_owned())) } } v
 }
 static IN_ORDER: AtomicBool = AtomicBool::new(false);
@@ -114,6 +118,11 @@ fn given(p: &[u8]) -> bool {
     if memchr::memchr(b'~', p).is_none() { return false } let p = String::from_utf8_lossy(p); let (a, b) = p.split_once('.').unwrap_or((&p, "")); let Some((_, n)) = a.rsplit_once('~') else { return false };
     a.chars().count() <= 8 && b.chars().count() <= 3 && !b.contains('.') && !p.contains(' ') && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
 }
+/// Could a disk give the file `name` the short name `short`? That has the first letters (two of them, if many are alike) and the ending. A name that is short itself gets none; what comes of other letters nobody knows.
+fn could_get(name: &[u8], short: &[u8]) -> bool {
+    if !name.is_ascii() { return true } let bare = name.trim_ascii_start(); let bare = &bare[bare.iter().take_while(|c| matches!(c, b'.' | b' ')).count()..]; let odd = |c: &u8| b" +,;=[]".contains(c); let cut = |p: &[u8]| { let k = memchr::memrchr(b'.', p).unwrap_or(p.len()); let clean = |b: &[u8]| -> Vec<u8> { b.iter().filter(|c| !matches!(c, b' ' | b'.')).map(|c| if odd(c) { b'_' } else { c.to_ascii_uppercase() }).collect() }; let mut end = clean(&p[k..]); end.truncate(3); (k, clean(&p[..k]), end) };
+    let ((k, a, end), (_, s, e)) = (cut(bare), cut(short)); if bare.len() == name.len() && k > 0 && k <= 8 && name.len() <= k + 4 && !name[..k].contains(&b'.') && !name.iter().any(odd) { return false } let s = &s[..memchr::memrchr(b'~', &s).unwrap_or(s.len())]; let n = 2.min(a.len()).min(s.len()); end == e && a[..n] == s[..n]
+}
 /// Has it letters of which a disk that is no NTFS may think in its own way? FAT32 takes many with an accent for those without. Of Chinese, Japanese and Korean there are no two forms.
 fn letters(p: &[u8]) -> bool { !p.is_ascii() && String::from_utf8_lossy(p).chars().any(|c| matches!(c as u32, 0x80..0x2e80 | 0xff00..)) }
 /// With what a short name begins that is made of this one; None: nobody knows.
@@ -121,7 +130,7 @@ fn begin_of(p: &[u8]) -> Option<u8> { p.iter().find(|c| !matches!(c, b'.' | b' '
 /// For each name of `list` a number for each part of it, equal where the disk takes two for one; None: it is refused, and why is in `v`. Folder by folder, for what two folders that are one hold can meet too. Where there is
 /// doubt the disk is asked, with the names in the order in which `unpack` makes them: what short name a file gets depends on those before it.
 fn ones<'a>(dest: &Path, there: bool, base: &Path, apart: bool, known: bool, list: &[(usize, &'a [u8], bool)], v: &mut Vec<(usize, String)>) -> Vec<Option<Vec<u32>>> {
-    let mut keys: Vec<Option<Vec<u32>>> = vec![Some(vec![]); list.len()]; let mut last = 0u32; let mut fold_of = vec![];
+    let mut trials = Trials(vec![], known); let mut keys: Vec<Option<Vec<u32>>> = vec![Some(vec![]); list.len()]; let mut last = 0u32; let mut fold_of = vec![];
     for depth in 0.. {
         // the parts at this depth, each once: the folder, by its number; the name up to its end; is it a folder. `one`: their numbers
         struct Part<'a> { up: u32, to: &'a [u8], from: usize, dir: bool }
@@ -140,7 +149,7 @@ fn ones<'a>(dest: &Path, there: bool, base: &Path, apart: bool, known: bool, lis
             let name = |n: usize| &parts[n].to[parts[n].from..]; let units = |p: &[u8]| String::from_utf8_lossy(p).encode_utf16().count(); let (mut begins, mut long): (HashSet<Option<u8>>, HashSet<usize>) = Default::default();
             for &(n, _) in &new { let p = name(n); if given(p) { begins.insert(begin_of(p)); } if !known && letters(p) { long.insert(units(p)); } }
             let some: Vec<(usize, u32)> = new.into_iter().filter(|&(n, _)| { let p = name(n); !begins.is_empty() && { let b = begin_of(p); b.is_none() || begins.contains(&None) || begins.contains(&b) } || !long.is_empty() && long.contains(&units(p)) }).collect();
-            if some.len() > 1 { if let Ok(probe) = Probe::new(base) { let met = probe.meet(some.iter().map(|x| name(x.0))); let same: HashMap<u32, u32> = some.iter().zip(&met).filter(|(x, m)| some[**m].1 != x.1).map(|(x, &m)| (x.1, some[m].1)).collect(); for &n in group { if let Some(&x) = same.get(&one[n]) { one[n] = x } } } }
+            if some.len() > 1 { if let Ok(probe) = Probe::new(base) { let met = probe.meet(some.iter().map(|x| name(x.0))); let same: HashMap<u32, u32> = some.iter().zip(&met).filter(|(x, m)| some[**m].1 != x.1).map(|(x, &m)| (x.1, some[m].1)).collect(); for &n in group { if let Some(&x) = same.get(&one[n]) { one[n] = x } } trials.0.push(probe) } }
             // what is there under another name already
             if there { for &n in group { let p = &parts[n]; let part = &p.to[p.from..]; if !(given(part) || !known && letters(part)) { continue } let Some(real) = path_of(p.to).ok().and_then(|x| called(&dest.join(x))).map(|n| n.to_string_lossy().into_owned()) else { continue };
                 let (mut a, mut b) = (vec![], vec![]); fold(part, &mut a); fold(real.as_bytes(), &mut b); if a != b { why.insert(n, format!("on this disk {} is another name of {real}, which is there already", String::from_utf8_lossy(p.to))); } } }
@@ -169,6 +178,10 @@ impl Probe {
             } }).collect()
     }
 }
+/// All that were made for one question. None may go before the last one is made: FAT remembers for 15 seconds what short names the files in a deleted folder had, and a new folder in the same place that was made in the
+/// same hundredth of a second gets them. For the same reason a moment has to pass before the folders of `unpack` are made. NTFS (`known`) has numbers for its folders that do not come back.
+struct Trials(Vec<Probe>, bool);
+impl Drop for Trials { fn drop(&mut self) { if !self.0.is_empty() { self.0.clear(); if !self.1 { std::thread::sleep(std::time::Duration::from_millis(30)) } } } }
 impl Drop for Probe { fn drop(&mut self) { let _ = patiently(|| fs::remove_dir(&self.dir)); } }
 // SAFETY: the callers give what `as_encoded_bytes` gave, cut beside ASCII, or with ASCII added
 pub fn word(b: &[u8]) -> &OsStr { unsafe { OsStr::from_encoded_bytes_unchecked(b) } }
@@ -332,11 +345,14 @@ pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> {
     let set = |t: i64| { let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }; done(unsafe { SetFileTime(h(f), null(), null(), &t) }) }; let t = steps(t);
     match set(t) { Err(e) if code(&e) == ERROR_INVALID_PARAMETER => { let _ = set(t.clamp(steps((315_619_200, 0)), steps((4_354_732_800, 0)))); Ok(()) } r => r } // FAT holds 1980 to 2107
 }
+/// -1 means: this handle leaves it alone.
+pub fn keep_time(f: &File) { let t = FILETIME { dwLowDateTime: u32::MAX, dwHighDateTime: u32::MAX }; unsafe { SetFileTime(h(f), null(), null(), &t) }; }
 pub fn same_time(a: (i64, u32), b: (i64, u32)) -> bool { a == b || steps(a) == steps(b) }
 fn read_only(attributes: u32) -> bool { attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_READONLY }
 pub fn mode(m: &Metadata) -> u32 { if m.is_dir() { 0o755 } else if read_only(m.file_attributes()) { 0o444 } else { 0o644 } }
 /// All that is left of permissions here is whether the owner may write to a file.
 pub fn same_mode(a: u32, b: u32, dir: bool) -> bool { dir || (a ^ b) & 0o200 == 0 }
+pub fn mode_again(was: u32, now: u32, dir: bool) -> u32 { if same_mode(was, now, dir) { was } else if now & 0o200 == 0 { was & !0o222 } else { was | 0o200 } }
 pub fn set_mode(f: &File, mode: u32) -> io::Result<()> {
     let mut b: FILE_BASIC_INFO = info(f, FileBasicInfo)?; let a = b.FileAttributes; if a & FILE_ATTRIBUTE_DIRECTORY != 0 || read_only(a) == (mode & 0o200 == 0) { return Ok(()) }
     b = FILE_BASIC_INFO { FileAttributes: match a ^ FILE_ATTRIBUTE_READONLY { 0 => FILE_ATTRIBUTE_NORMAL, a => a }, ..unsafe { zeroed() } }; tell(f, FileBasicInfo, &b) // times that are 0 stay as they are
@@ -364,7 +380,7 @@ pub fn make_link(target: &[u8], at: &Path, to_be: &Path, time: (i64, u32)) -> io
     if let Some(why) = far(target) { return Ok(Some(why)) } let name: Vec<u16> = match std::str::from_utf8(target) { Ok(s) => s.encode_utf16().collect(), Err(_) => match halves(target) { Some(v) => v, None => return Ok(Some("the link leads to a name that is not text (UTF-8)".into())) } };
     let folder = target.len() > 1 && target.ends_with(b"/"); let name = if folder && !target.ends_with(b":/") { &name[..name.len() - 1] } else { &name[..] }; let t = PathBuf::from(OsString::from_wide(&name.iter().map(|&c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect::<Vec<_>>()));
     let link = Waiting { leads: leads_where(&t, at, to_be), at: at.into(), t, time }; let folder = folder || link.to_folder();
-    match link.make(folder) { Ok(()) => {} Err(e) => return match code(&e) { ERROR_PRIVILEGE_NOT_HELD => Ok(Some(NO_LINKS.into())), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED => Ok(Some("this disk has no links".into())), _ => Err(e) } }
+    match link.make(folder) { Ok(()) => {} Err(e) => return match code(&e) { ERROR_PRIVILEGE_NOT_HELD => Ok(Some(NO_LINKS.into())), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED => Ok(Some("this disk has no links".into())), ERROR_INVALID_REPARSE_DATA | ERROR_FILENAME_EXCED_RANGE => Ok(Some("it leads to a path that is longer than Windows allows in a link".into())), _ => Err(e) } }
     let mut waiting = WAITING.lock().unwrap(); if !folder { for p in link.leads.clone() { waiting.entry(key(&p)).or_default().push(link.clone()) } return Ok(None) }
     let mut new = vec![link]; while let Some(l) = new.pop() {
         let k = key(&std::path::absolute(&l.at)?); let below = [&k[..], &[b'\\' as u16]].concat(); let mut found: Vec<Vec<u16>> = waiting.contains_key(&k).then(|| k.clone()).into_iter().collect(); found.extend(waiting.range(below.clone()..).map(|x| x.0).take_while(|x| x.starts_with(&below)).cloned());
@@ -561,6 +577,12 @@ pub unsafe fn small_pages(_: *mut u8, _: usize) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn who_could_get_a_short_name() {
+        for (name, short, can) in [("a long file name.txt", "ALONGF~1.TXT", true), ("a long file name.txt", "ALONGF~12.TXT", true), ("a long file name.text", "AL3F2A~1.TEX", true), ("a long file name.txt", "ALONGF~1", false), ("a long folder", "ALONGF~1", true), ("b long folder", "ALONGF~1", false), ("ab.txt", "AB~1.TXT", false), ("ab .txt", "AB~1.TXT", true),
+            ("x.y.txt", "XY~1.TXT", true), (".profile", "PROFIL~1", true), (".a", "A~1", true), (".a.txt", "A~1.TXT", true), ("a+b.c", "A_B~1.C", true), ("\u{e9}t\u{e9}.txt", "T~1.TXT", true), ("ALONGF~2.TXT", "ALONGF~1.TXT", false), ("a", "A~1", false), ("a.html", "A~1.HTM", true)] { assert_eq!(could_get(name.as_bytes(), short.as_bytes()), can, "{name} {short}") }
+        let met = |v: &[(&str, bool)]| -> Vec<usize> { one_elsewhere(&mut v.iter().enumerate().map(|(i, x)| (i, x.0.as_bytes(), x.1))).into_iter().map(|x| x.0).collect() };
+        assert_eq!(met(&[("ALONGF~1.TXT", false), ("a long file name.txt/y", false), ("other name.txt", false), ("in/a long file name.txt", false)]), [0, 1]); assert_eq!(met(&[("D/ALONGF~1.TXT", false), ("d/a long file name.txt", false), ("File", false), ("file", false), ("in/file", false)]), [0, 1, 2, 3]); assert!(met(&[("Sub", true), ("sub", true), ("ALONGF~1.TXT", false)]).is_empty());
+    }
     #[test] fn help_for_cmd() {
         for (a, b) in [("glass rm A '*.csv'  x", "glass rm A \"*.csv\"  x"), ("--where 'path ~ \"^/api\"' -c", "--where \"path ~ '^/api'\" -c"), ("--where \"host = 'om2' and ms > 1\"", ""), ("--parse 'took {ms} ms' --where 'ms > 5'", "--parse \"took {ms} ms\" --where \"ms > 5\""), ("(host = 'om2' or path ~ '^/a b')", ""), ("like 'a%' and that's it, isn't it", ""), ("'[{t}] \"{r}\"'", "\"[{t}] \\\"{r}\\\"\""), ("'", ""), ("''", ""), ("a '*\n*'", "")] { assert_eq!(typed_here(a), if b.is_empty() { a } else { b }) }
     }
