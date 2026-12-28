@@ -134,14 +134,18 @@ fn ones<'a>(dest: &Path, there: bool, base: &Path, apart: bool, known: bool, lis
             let some: Vec<(usize, u32)> = new.into_iter().filter(|&(n, _)| { let p = name(n); !begins.is_empty() && { let b = begin_of(p); b.is_none() || begins.contains(&None) || begins.contains(&b) } || !long.is_empty() && long.contains(&units(p)) }).collect();
             if some.len() > 1 { if let Ok(probe) = Probe::new(base) { let met = probe.meet(some.iter().map(|x| name(x.0))); let same: HashMap<u32, u32> = some.iter().zip(&met).filter(|(x, m)| some[**m].1 != x.1).map(|(x, &m)| (x.1, some[m].1)).collect(); for &n in group { if let Some(&x) = same.get(&one[n]) { one[n] = x } } } }
             // what is there under another name already
-            if there { for &n in group { let p = &parts[n]; let part = &p.to[p.from..]; if !(given(part) || !known && letters(part)) { continue } let Some(real) = path_of(p.to).ok().and_then(|x| called(&dest.join(x))) else { continue };
+            if there { for &n in group { let p = &parts[n]; let part = &p.to[p.from..]; if !(given(part) || !known && letters(part)) { continue } let Some(real) = path_of(p.to).ok().and_then(|x| called(&dest.join(x))).map(|n| n.to_string_lossy().into_owned()) else { continue };
                 let (mut a, mut b) = (vec![], vec![]); fold(part, &mut a); fold(real.as_bytes(), &mut b); if a != b { why.insert(n, format!("on this disk {} is another name of {real}, which is there already", String::from_utf8_lossy(p.to))); } } }
         }
         for (k, &n) in of.iter().enumerate() { if n == usize::MAX { continue } if let Some(w) = why.get(&n) { v.push((list[k].0, w.clone())); keys[k] = None } else { keys[k].as_mut().unwrap().push(one[n]) } }
     } keys
 }
-/// The name that a file or folder has in its folder; None: there is none.
-fn called(p: &Path) -> Option<String> { let w = wide(p).ok()?; unsafe { let mut d: WIN32_FIND_DATAW = zeroed(); let f = FindFirstFileW(w.as_ptr(), &mut d); if f == INVALID_HANDLE_VALUE { return None } FindClose(f); let n = d.cFileName.iter().position(|&c| c == 0).unwrap_or(d.cFileName.len()); Some(String::from_utf16_lossy(&d.cFileName[..n])) } }
+/// The name that the folder has: with its own small and capital letters, and the long one for a short one (`ALONGF~1.TXT`).
+pub fn called(p: &Path) -> Option<OsString> {
+    let w = wide(p).ok()?; let mut d: WIN32_FIND_DATAW = unsafe { zeroed() }; let f = unsafe { FindFirstFileW(w.as_ptr(), &mut d) }; if f == INVALID_HANDLE_VALUE { return None } unsafe { FindClose(f) };
+    let n = d.cFileName.iter().position(|&c| c == 0)?; Some(OsString::from_wide(&d.cFileName[..n]))
+}
+pub fn rules(dir: &Path) -> io::Result<(u64, bool)> { let f = open(dir, 0, false)?; Ok((id_only(&f)?.0, tells_apart(&f))) }
 /// An empty folder of ours for a moment, to ask the disk something. The files in it go when they are closed, however the program ends.
 struct Probe { dir: PathBuf }
 impl Probe {

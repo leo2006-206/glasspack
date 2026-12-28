@@ -4,6 +4,8 @@ use std::{ffi::OsStr, fs::{self, FileTimes}, io::{ErrorKind, Read, Write}, path:
 
 /// Is it `-`, the standard input? A file of that name is `./-`.
 pub fn is_stdin(p: &Path) -> bool { p.as_os_str() == "-" }
+/// The inputs under the names that the disk has for them: so a file goes in under its own name, whatever letters were typed.
+pub fn as_called(paths: &[PathBuf]) -> Vec<PathBuf> { paths.iter().map(|p| if is_stdin(p) { p.clone() } else { os::as_called(p).into_owned() }).collect() }
 /// What to say about links among the inputs: only the link itself goes in. `at`: the folder of the archive for them.
 pub fn links(paths: &[PathBuf], at: &[u8], leave: Option<&crate::names::Leave>) -> Vec<String> {
     let goes = |p: &&PathBuf| leave.is_none_or(|l| crate::add::root(p, at, None).is_ok_and(|r| r.start.as_os_str().is_empty() || !l.out(&[&r.prefix[..], &os::name_of(&r.start)].concat(), false)));

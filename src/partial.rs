@@ -3,7 +3,7 @@
 //! Only that file and `files/` beside it are ever deleted. The folder is made under another name, locked and marked, and then renamed: so one of ours
 //! under its final name is always marked, and locked for as long as its run lives.
 use crate::{os, util::*};
-use std::{ffi::OsStr, fs::{self, File}, io::{ErrorKind, Read, Write}, path::{Path, PathBuf}};
+use std::{collections::HashSet, ffi::OsStr, fs::{self, File}, io::{ErrorKind, Read, Write}, path::{Path, PathBuf}};
 
 /// How the name of a working folder ends. If something else has it, `-2` and so on follow.
 pub const PARTIAL: &str = ".glass-partial";
@@ -40,22 +40,24 @@ fn look(p: &Path) -> Result<Found> {
 /// The working folder of this run. It goes when the run ends, however it ends; a killed one leaves it, and the next run removes it.
 pub struct Partial { dir: PathBuf, _lock: File, keep: bool }
 impl Partial {
-    /// Inside a folder that is there. `taken`: names that the archive will put there. Also returns what to say.
-    pub fn inside(dir: &Path, taken: &dyn Fn(&[u8]) -> bool) -> Result<(Partial, Vec<String>)> { Self::at(dir, "".as_ref(), dir, taken) }
+    /// Inside a folder that is there. `tops`: names that the archive will put there, from `like_ours`. Also returns what to say.
+    pub fn inside(dir: &Path, tops: &HashSet<&[u8]>) -> Result<(Partial, Vec<String>)> { Self::at(dir, "".as_ref(), dir, tops) }
     /// Beside a folder that is to be made.
     pub fn beside(dest: &Path) -> Result<(Partial, Vec<String>)> {
         let mut b = dest.as_os_str().as_encoded_bytes(); while b.len() > 1 && os::between(b[b.len() - 1]) { b = &b[..b.len() - 1] } let (up, name) = b.split_at(b.iter().rposition(|&c| os::between(c)).map_or(0, |k| k + 1)); no_file(dest)?;
         let up = if up.is_empty() { Path::new("") } else { Path::new(os::word(up)) };
         if !up.as_os_str().is_empty() && !up.exists() { return Err(Error::new("io", format!("there is no folder {}", up.display())).fix(format!("make it first: {}", os::to_make_dir(&shell(up))))) }
-        Self::at(up, os::short(os::word(name)), dest, &|_| false) // a longer one leaves no room for the end
+        Self::at(up, os::short(os::word(name)), dest, &HashSet::new()) // a longer one leaves no room for the end
     }
-    fn at(up: &Path, name: &OsStr, dest: &Path, taken: &dyn Fn(&[u8]) -> bool) -> Result<(Partial, Vec<String>)> {
+    fn at(up: &Path, name: &OsStr, dest: &Path, tops: &HashSet<&[u8]>) -> Result<(Partial, Vec<String>)> {
         let busy = || Error::new("busy", format!("another glasspack is unpacking into {}", dest.display())).fix("wait until it is done"); let mut notes = vec![];
         let called = |n: usize| { let mut s = name.to_owned(); s.push(PARTIAL); if n > 1 { s.push(format!("-{n}")) } s };
+        // Does a name of the archive lead to what is at `p`, though it has other letters? The disk knows; what went in there would go with our folder.
+        let id = |p: &Path| fs::symlink_metadata(p).and_then(|m| os::id_of(&m, || p.into())).ok(); let meets = |p: &Path| !tops.is_empty() && id(p).is_some_and(|i| tops.iter().any(|t| os::path_of(t).is_ok_and(|t| id(&up.join(t)) == Some(i))));
         let (mut new, mut n): (Option<Partial>, _) = (None, 1);
         let mine = loop {
             if n > 1000 { return Err(Error::new("exists", format!("{} and all names like it are taken; glasspack needs one while it unpacks", up.join(called(1)).display())).fix("move them away, or unpack into another folder with -o")) }
-            let (s, p) = (called(n), up.join(called(n))); let taken = taken(s.as_encoded_bytes());
+            let (s, p) = (called(n), up.join(called(n))); let taken = tops.contains(s.as_encoded_bytes()) || meets(&p);
             match look(&p)? {
                 Found::Busy => return Err(busy()),
                 Found::Other(folder) => { if folder && !taken { notes.push(format!("{} stays as it is: nothing shows that an interrupted unpack of this glasspack left it; if one of an older glasspack did, delete it", p.display())) } n += 1 }
@@ -63,7 +65,7 @@ impl Partial {
                 Found::Nothing if taken => n += 1,
                 Found::Nothing => {
                     if new.is_none() { new = Some(Self::new(up).map_err(io_at(&p))?) } let mut d = new.take().unwrap();
-                    match os::place(&d.dir, &p) { Ok(()) => { d.dir = p; break d } Err(e) if e.kind() == ErrorKind::AlreadyExists => new = Some(d), Err(e) => return Err(io_at(&p)(e)) }
+                    match os::place(&d.dir, &p) { Ok(()) => { d.dir = p; if !meets(&d.dir) { break d } new = Some(d); n += 1 } Err(e) if e.kind() == ErrorKind::AlreadyExists => new = Some(d), Err(e) => return Err(io_at(&p)(e)) }
                 }
             }
         };
@@ -107,8 +109,10 @@ fn remove(d: &Path) -> std::io::Result<()> {
     while let Some(d) = todo.pop() { if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) { continue } let _ = os::set_mode_at(&d, 0o700); for e in fs::read_dir(&d).into_iter().flatten().flatten() { if e.file_type().is_ok_and(|t| t.is_dir()) { todo.push(e.path()) } } }
     os::remove_dir_all(d)
 }
-/// The names at the top of an archive that a working folder may have.
-pub fn like_ours<'a>(paths: impl Iterator<Item = &'a [u8]>) -> std::collections::HashSet<&'a [u8]> { paths.map(|p| &p[..memchr::memchr(b'/', p).unwrap_or(p.len())]).filter(|p| p.starts_with(PARTIAL.as_bytes())).collect() }
+/// The names at the top of an archive that a working folder may have, or that a disk may take for that: in other letters, and short ones of Windows (`GLASS-~1`).
+pub fn like_ours<'a>(paths: impl Iterator<Item = &'a [u8]>) -> HashSet<&'a [u8]> {
+    paths.map(|p| &p[..memchr::memchr(b'/', p).unwrap_or(p.len())]).filter(|p| p.get(..PARTIAL.len()).is_some_and(|x| x.eq_ignore_ascii_case(PARTIAL.as_bytes())) || os::FOLDERS_MEET && (!p.is_ascii() || p.contains(&b'~'))).collect()
+}
 
 #[cfg(test)]
 mod tests {
@@ -117,9 +121,9 @@ mod tests {
     #[test] fn what_came_along_stays() {
         let d = std::env::temp_dir().join(format!("glass-along-{}", std::process::id())); let _ = fs::remove_dir_all(&d); fs::create_dir(&d).unwrap(); let ours = |p: &[u8]| [&b"logs"[..], b"logs/a"].contains(&p);
         for along in [false, true] {
-            let (p, notes) = Partial::inside(&d, &|_| false).unwrap(); assert!(notes.is_empty()); let f = p.files(); fs::create_dir(f.join("logs")).unwrap(); fs::write(f.join("logs/a"), "a").unwrap(); if along { fs::write(f.join("logs/theirs"), "t").unwrap() }
+            let (p, notes) = Partial::inside(&d, &HashSet::new()).unwrap(); assert!(notes.is_empty()); let f = p.files(); fs::create_dir(f.join("logs")).unwrap(); fs::write(f.join("logs/a"), "a").unwrap(); if along { fs::write(f.join("logs/theirs"), "t").unwrap() }
             let e = p.back(Error::new("io", "no"), &ours); assert_eq!(e.msg.contains("logs/theirs was put there meanwhile"), along, "{}", e.msg); assert_eq!(f.join("logs/theirs").exists(), along); assert_eq!(d.join(PARTIAL).exists(), along);
         }
-        let (p, notes) = Partial::inside(&d, &|_| false).unwrap(); assert_eq!(notes.len(), 1); drop(p); assert_eq!(fs::read(d.join(".glass-partial/files/logs/theirs")).unwrap(), b"t"); fs::remove_dir_all(&d).unwrap(); // and never after
+        let (p, notes) = Partial::inside(&d, &HashSet::new()).unwrap(); assert_eq!(notes.len(), 1); drop(p); assert_eq!(fs::read(d.join(".glass-partial/files/logs/theirs")).unwrap(), b"t"); fs::remove_dir_all(&d).unwrap(); // and never after
     }
 }

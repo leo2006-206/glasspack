@@ -231,7 +231,7 @@ impl Archive {
         for (i, why) in os::refused(dest, &mut ix.entries.iter().enumerate().filter(|(_, e)| want(e)).map(|(i, e)| (i, ix.path(e), e.kind == Kind::Dir))) { let e = no_name(ix.path(&ix.entries[i]), &why); without.insert(ix.path(&ix.entries[i])); refused.push(e.msg) }
         let some = |e: &Entry| want(e) && !without.contains(ix.path(e)); let want: &dyn Fn(&Entry) -> bool = if refused.is_empty() { want } else { &some }; if !refused.is_empty() && !ix.entries.iter().any(want) { return Ok(Unpacked { files: 0, bytes: 0, notes: vec![], refused, lost: vec![] }) }
         if inside { self.room(dest, named, want)? } progress::begin("unpacked", ix.entries.iter().filter(|e| want(e)).fold(0, |n, e| n.saturating_add(e.size)));
-        let (part, mut said) = if inside { let own = like_ours(ix.entries.iter().filter(|e| want(e)).map(|e| ix.path(e))); Partial::inside(dest, &|n| own.contains(n))? } else { Partial::beside(dest)? }; let root = &part.files(); let real = |e: &Entry| at(root, ix.path(e));
+        let (part, mut said) = if inside { let own = like_ours(ix.entries.iter().filter(|e| want(e)).map(|e| ix.path(e))); Partial::inside(dest, &own)? } else { Partial::beside(dest)? }; let root = &part.files(); let real = |e: &Entry| at(root, ix.path(e));
         let mut made: HashSet<&[u8]> = HashSet::new();
         for e in &ix.entries {
             let p = ix.path(e); let d = match e.kind { Kind::Dir if want(e) => p, _ if want(e) => &p[..memchr::memrchr(b'/', p).unwrap_or(0)], _ => continue };
@@ -276,19 +276,19 @@ impl Archive {
         let some = hurts.iter().any(|h| !h.good().is_empty());
         if !bad.is_empty() && !(partial && some) && !ix.entries.iter().any(|e| matches!(e.kind, Kind::File(_)) && want(e)) { return Err(self.none_whole(&hurts, some)) }
         for e in &bad { let p = real(e)?; match fs::remove_file(&p) { Err(x) if x.kind() != std::io::ErrorKind::NotFound => return Err(io_at(&p)(x)), _ => {} } }
-        // the good parts, under names that neither the archive nor the folder has
-        let mut parts: Vec<Option<Vec<u8>>> = vec![]; let mut used: HashSet<Vec<u8>> = HashSet::new(); if partial && some { used.extend(ix.entries.iter().map(|e| ix.path(e).to_vec())) }
-        for h in &hurts {
-            if !partial || h.good().is_empty() { parts.push(None); continue }
-            let name = (1..).map(|k| partial_name(ix.path(&ix.entries[h.entry]), k)).find(|n| !used.contains(n) && !(inside && at(dest, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok())) && !(os::FOLDERS_MEET && at(root, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok()))).unwrap(); used.insert(name.clone());
-            let p = at(root, &name)?; let f = os::new_file(&p).map_err(same_name(&p))?; self.put_part(h, &f, l)?; parts.push(Some(name));
-        }
         let (mut n, mut bytes) = (0, 0); let mut unlinked: HashSet<&[u8]> = HashSet::new();
         for e in ix.entries.iter().filter(|e| want(e)) { match e.kind {
             Kind::Link => { let p = real(e)?; if let Some(why) = os::make_link(ix.target(e), &p, &at(dest, ix.path(e))?, (e.meta.mtime, e.meta.nanos)).map_err(same_name(&p))? { unlinked.insert(ix.path(e)); refused.push(no_name(ix.path(e), &why).msg) } }
             Kind::File(_) => { n += 1; bytes += e.size }
             Kind::Dir => {}
         } }
+        // the good parts, under names that neither the archive nor the folder has; after the links, so that this disk can say which names are taken
+        let mut parts: Vec<Option<Vec<u8>>> = vec![]; let mut used: HashSet<Vec<u8>> = HashSet::new(); if partial && some { used.extend(ix.entries.iter().map(|e| ix.path(e).to_vec())) }
+        for h in &hurts {
+            if !partial || h.good().is_empty() { parts.push(None); continue }
+            let name = (1..).map(|k| partial_name(ix.path(&ix.entries[h.entry]), k)).find(|n| !used.contains(n) && !(inside && at(dest, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok())) && !at(root, n).is_ok_and(|p| fs::symlink_metadata(p).is_ok())).unwrap(); used.insert(name.clone());
+            let p = at(root, &name)?; let f = os::new_file(&p).map_err(same_name(&p))?; self.put_part(h, &f, l)?; parts.push(Some(name));
+        }
         let want = &|e: &Entry| want(e) && !unlinked.contains(ix.path(e));
         // what is moved to its place: whole folders where there is none of that name, and single files and links in those that are there
         let mut moves = Moves { list: vec![], done: false }; let mut new: HashSet<&[u8]> = HashSet::new();

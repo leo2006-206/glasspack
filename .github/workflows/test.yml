@@ -84,6 +84,7 @@ jobs:
         with:
           name: wheel-${{ matrix.os }}
           path: dist/*
+      - run: python3 -m pip install --break-system-packages pandas pyarrow   # else .pandas() and .arrow() are not tested
       - name: Python
         run: GLASS=$PWD/target/release/glass GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
   macos-clean:
