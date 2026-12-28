@@ -436,6 +436,17 @@ class Leaving(Case):
         for i in range(2000): self.assertEqual(a.read_bytes("s.txt"), b"small\n")
         for i in range(300): self.assertEqual(next(a.grep("small")).line, 1); self.assertEqual(a.read_bytes("x[1]"), b"y")
         self.gone(); self.assertEqual([x for x in os.listdir(tempfile.gettempdir()) if x not in self.tmp and x.startswith("tmp")], [])
+    @unittest.skipUnless(WINDOWS, "test_memory asks the same elsewhere")
+    def test_memory_on_windows(self):
+        """A million results, and never many of them at once: the most memory that the process ever had, as Windows counts it."""
+        code = f"""if 1:
+            import ctypes, sys; from ctypes import wintypes as w; sys.path.insert(0, {HERE!r}); sys.dont_write_bytecode = True; import glasspack; a = glasspack.open({self.a.path!r})
+            class Memory(ctypes.Structure): _fields_ = [("size", w.DWORD), ("faults", w.DWORD), *[(f"n{{i}}", ctypes.c_size_t) for i in range(8)]]
+            k = ctypes.WinDLL("kernel32", use_last_error=True); k.GetCurrentProcess.restype = w.HANDLE; k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD]
+            def m():
+                x = Memory(size=ctypes.sizeof(Memory)); assert k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(x), x.size); return x.n0
+            next(a.grep('line')); b = m(); n = sum(1 for _ in a.grep('.')) + sum(1 for _ in a.query('t.csv')) + sum(1 for _ in a.slice('a.log')); print(n, (m() - b) >> 20)"""
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stderr); n, mb = map(int, r.stdout.split()); self.assertEqual(n, 1_000_002); self.assertLess(mb, 12)
     @unittest.skipIf(WINDOWS, "Python does not tell its memory there")
     def test_memory(self):
         """A million results, and never many of them at once."""
@@ -564,6 +575,10 @@ class Wheel(Case):
     def test_program_that_is_not_right(self):
         v = self.copy(); py = f"{v}/bin/python"; exe = f"{v}/bin/glass"; os.chmod(exe, 0o644); out = self.run_in(py, self.WORK); self.assertTrue(out.startswith("no-program") and f"chmod +x {exe}" in out, out); os.chmod(exe, 0o755); self.assertIn("1 x", " ".join(self.run_in(py, self.WORK).split()))
         shutil.copy(f"{self.d}/old/glass", exe + "2"); os.replace(exe + "2", exe); out = self.run_in(py, self.WORK); self.assertIn("something else has replaced it", out); os.remove(exe); out = self.run_in(py, self.WORK); self.assertIn("is gone", out); self.assertIn("1 x", " ".join(self.run_in(py, self.WORK, {"GLASS": EXE}).split())); self.assertIn("version 0.0.9", self.run_in(py, self.WORK, {"GLASS": f"{self.d}/old/glass"})); self.assertIn("there is no such program", self.run_in(py, self.WORK, {"GLASS": "/nowhere"}))
+    def test_program_replaced_or_gone(self):
+        """On every system: the program that was installed is another one now, or is not there. test_program_that_is_not_right asks more, but not on Windows."""
+        v = self.copy(); py, exe = f"{v}/{SCRIPTS}/{PYTHON}", f"{v}/{SCRIPTS}/{PROGRAM}"; os.replace(exe, exe + ".old"); put(exe, "something else\n"); out = self.run_in(py, self.WORK); self.assertTrue(out.startswith("no-program") and "something else has replaced it" in out, out); os.remove(exe); out = self.run_in(py, self.WORK); self.assertTrue(out.startswith("no-program") and "is gone" in out, out)
+        self.assertEqual(self.run_in(py, self.WORK, {"GLASS": EXE}).split()[:2], ["1", "x"]); os.replace(exe + ".old", exe); self.assertEqual(self.run_in(py, self.WORK).split()[:2], ["1", "x"])
     @unittest.skipUnless(os.environ.get("GLASS_BUILD"), "not built from the source: GLASS_BUILD=1 does that")
     def test_from_the_source(self):
         best = os.path.dirname(HERE); was = sorted(tree(best)); v = f"{self.d}/v"; self.uv("venv", "-q", v); self.uv("pip", "install", "-q", "--offline", "--no-index", "--python", v, best); self.assertEqual(sorted(tree(best)), was, "something was left in the folder"); self.assertIn(f"{v}/{SCRIPTS}/{PROGRAM}".replace("\\", "/"), self.run_in(f"{v}/{SCRIPTS}/{PYTHON}", self.WORK))
