@@ -37,9 +37,13 @@ pub fn called(p: &Path) -> Option<OsString> {
     for e in fs::read_dir(up).ok()?.flatten() { let n = e.file_name(); if n == typed { return Some(n) } if (e.ino() == m.ino() || low(&n) == want || odd && !n.as_bytes().is_ascii()) && fs::symlink_metadata(e.path()).is_ok_and(|x| (x.dev(), x.ino()) == (m.dev(), m.ino())) { found.push(n) } }
     let k = if found.len() == 1 { 0 } else { found.iter().position(|n| low(n) == want)? }; Some(found.swap_remove(k)) // a file can have several names in one folder
 }
+/// `apfs`, `hfs`, `exfat`, `msdos`: of the folder that this is in.
+fn disk_kind(p: &Path) -> Option<Vec<u8>> {
+    let up = c(p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).ok()?; unsafe { let mut s: libc::statfs = std::mem::zeroed(); (libc::statfs(up.as_ptr(), &mut s) == 0).then(|| CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes().to_vec()) }
+}
 fn told_name(p: &Path) -> Option<OsString> {
     let c = c(p).ok()?; unsafe {
-        let mut s: libc::statfs = std::mem::zeroed(); let up = super::unix::c(p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).ok()?; if libc::statfs(up.as_ptr(), &mut s) != 0 || !matches!(CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes(), b"apfs" | b"hfs") { return None }
+        if !matches!(disk_kind(p)?.as_slice(), b"apfs" | b"hfs") { return None }
         let mut want: libc::attrlist = std::mem::zeroed(); want.bitmapcount = libc::ATTR_BIT_MAP_COUNT; want.commonattr = libc::ATTR_CMN_NAME; let mut b = [0u32; 512]; // the length of all, then where the name begins, seen from there, and its length with the 0
         if libc::getattrlist(c.as_ptr(), (&raw mut want).cast(), b.as_mut_ptr().cast(), std::mem::size_of_val(&b), libc::FSOPT_NOFOLLOW) != 0 { return None }
         let raw = std::slice::from_raw_parts(b.as_ptr().cast::<u8>(), std::mem::size_of_val(&b)); let from = 4 + b[1] as usize; Some(OsStr::from_bytes(raw.get(from..from + (b[2] as usize).checked_sub(1)?)?).into())
@@ -98,11 +102,15 @@ pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8]
 #[inline] pub fn can_give_name() -> bool { false }
 pub fn give_name(_: &File, _: &Path) -> io::Result<()> { Err(ErrorKind::Unsupported.into()) }
 pub fn scratch(dir: &Path) -> io::Result<File> { unnamed(dir) }
+/// Renamed on FAT, a file gets the time of that, sometimes only when the disk is mounted again: so it always gets its own once more.
 pub fn place(from: &Path, to: &Path) -> io::Result<()> {
+    let was = fs::symlink_metadata(from)?; once(from, to)?; if was.is_dir() || matches!(disk_kind(to).as_deref(), Some(b"apfs" | b"hfs")) { return Ok(()) }
+    let (p, t) = (c(to)?, times((was.mtime(), was.mtime_nsec() as u32))); unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; Ok(())
+}
+fn once(from: &Path, to: &Path) -> io::Result<()> {
     let (a, b) = (c(from)?, c(to)?); if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 { return Ok(()) }
     let e = io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) { return Err(e) }
-    let was = fs::symlink_metadata(from)?; super::place_by_hand(from, to)?; // FAT, and disks in the network
-    if !was.is_dir() { let t = times((was.mtime(), was.mtime_nsec() as u32)); unsafe { libc::utimensat(libc::AT_FDCWD, b.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; } Ok(()) // renamed on FAT32, a file has the time of that
+    super::place_by_hand(from, to) // disks that cannot do it in one step, as in the network
 }
 /// ExFAT here: `é` stored as one letter, as Windows does, is listed as `e` with an accent after it. That name opens the file and renames it, but to delete it by that name fails with "no such file". So it first gets a name without such letters.
 fn gone(p: &Path, delete: fn(&Path) -> io::Result<()>) -> io::Result<()> {
