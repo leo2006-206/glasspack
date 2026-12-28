@@ -156,3 +156,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 #[cfg(target_os = "linux")] #[test] fn review_an_original_that_cannot_be_read_is_no_damage() {
     if !sys::rights() { return } let t = Dir::new("unread"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify"], "chmod 0 d/a.log"); assert!(e.contains("a.log"), "{e}"); assert!(c != 0 && !e.contains("error[damaged]") && !e.contains("may be faulty"), "{c} {e}");
 }
+/// 53. "1 link to a folder was not followed" is said only if the folder can be looked at. If not, the archives behind it are left out without a word, and all is "ok".
+#[cfg(unix)] #[test] fn review_a_link_that_leads_behind_a_closed_door() {
+    if !sys::rights() { return } let t = Dir::four("door"); fs::create_dir_all(t.at("shut/more")).unwrap(); fs::copy(t.at("b/a.glass"), t.at("shut/more/x.glass")).unwrap(); sys::symlink("../shut/more", t.at("b/way")).unwrap();
+    let (c, _, e) = t.run(&["verify", "b"]); assert!(c == 0 && e.contains("1 link to a folder was not followed"), "{e}"); sys::chmod(t.at("shut"), 0).unwrap(); let (c, o, e) = t.run(&["verify", "b"]); sys::chmod(t.at("shut"), 0o755).unwrap(); assert!(c != 0 || e.contains("link"), "{c} {o}{e}");
+}
