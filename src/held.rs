@@ -1,7 +1,7 @@
 //! Has an archive the originals that it was made from? One rule for `pack --verify`, which gives the archive its name after that, and for `--delete-originals`, which deletes them after that.
 //! Everything that was packed is asked for, from the list of what was packed, and never from the archive. What nobody looked at is not the same.
 use crate::{format::*, os::{self, At, Stamp}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, Ordering::Relaxed}}};
+use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}};
 
 /// What is known of an original. `Same`: the archive has what stands there: every byte was compared, and nobody wrote to the file from before its first byte was read until all files were compared; a folder is a folder, a link leads where it led.
 /// `Longer`: it has more bytes now than when it was packed, however that came about, and none that was compared was another one. `Changed`: something else is there now, or nothing. `Unread`: it cannot be read again.
@@ -41,10 +41,8 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     if alone { a.verify(l, &sink)? } else { a.each(l, &|e| known.contains_key(ix.path(e)), &sink, &|_| Ok(()))? };
 
     // Now that nothing is read any more: is each still what was compared?
-    let mut why = std::mem::take(&mut *why.lock().unwrap()); let gone = |e: io::Error| if e.kind() == ErrorKind::NotFound { Now::Changed } else { Now::Unread(e) };
-    let mut now = Vec::with_capacity(items.len());
-    for (k, i) in items.iter().enumerate() {
-        let x = if entry[k] == NONE || of[entry[k]] == NONE { Now::Doubt } else { (|| -> io::Result<Now> {
+    let gone = |e: io::Error| if e.kind() == ErrorKind::NotFound { Now::Changed } else { Now::Unread(e) };
+    let one = |k: usize| -> Now { let i = items[k]; if entry[k] == NONE || of[entry[k]] == NONE { Now::Doubt } else { (|| -> io::Result<Now> {
             let p = scan.real(i); let m = match scan.given(i) { Some(g) => g.metadata()?, None => os::there(&p)? };
             Ok(match i.kind {
                 Kind::Dir => if m.is_dir() { Now::Same } else { Now::Changed },
@@ -54,12 +52,14 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
                     let s = match scan.given(i) { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(&p, &m)? }; let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
                     match (state[k].load(Relaxed), stamp[k].get()) {
                         (0, Some(t)) if *t == s && s.size == i.size => Now::Same, (0, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
-                        (OTHER, Some(t)) if *t == s && as_packed => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
+                        (OTHER, Some(t)) if *t == s && as_packed => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
                     }
                 }
             })
-        })().unwrap_or_else(gone) };
-        if let (Some(f), false) = (stop, matches!(x, Now::Same)) { return Err(f(k, x)) } now.push(x)
-    }
+        })().unwrap_or_else(gone) } };
+    const PART: usize = 1000; let next = AtomicUsize::new(0); let some = || { let mut v = vec![]; loop { let a = next.fetch_add(PART, Relaxed); if a >= items.len() { return v } v.push((a, (a..(a + PART).min(items.len())).map(&one).collect::<Vec<_>>())) } };
+    let mut parts: Vec<_> = team(items.len().div_ceil(PART).clamp(1, l.threads.clamp(1, 8)), some).into_iter().flatten().flatten().collect(); parts.sort_unstable_by_key(|p| p.0);
+    let mut now: Vec<Now> = parts.into_iter().flat_map(|p| p.1).collect(); if now.len() != items.len() { return Err(Error::new("bug", "a comparing thread failed")) }
+    if let (Some(f), Some(k)) = (stop, now.iter().position(|x| !matches!(x, Now::Same))) { return Err(f(k, now.swap_remove(k))) }
     Ok(Held { entry, stamp, now })
 }

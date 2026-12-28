@@ -356,3 +356,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     }
     put(); for a in [&["pack", "d", "-o", "g.glass", "--verify"][..], &["pack", "d", "-o", "h.glass", "--delete-originals"]] { let (c, _, e) = t.run(a); assert_eq!((c, &e[..]), (0, "")) } put(); assert_eq!(run(&["pack", "d", "-o", "i.glass"]).2, "");
 }
+/// Many are looked at again by several threads at the end: each keeps its own name.
+#[cfg(target_os = "linux")] #[test] fn the_right_ones_of_many_are_named() {
+    let t = Dir::new("right-ones"); for n in 0..2500 { t.put(&format!("d/{n}.log"), format!("{n}\n")) } let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "for n in 7 1234 2400; do echo x > d/$n.log; done; rm d/2222.log; echo more >> d/1111.log");
+    let mut v: Vec<&str> = e.lines().filter_map(|l| l.split_once(".log has changed since it was packed").map(|x| x.0)).collect(); v.sort_unstable(); assert!(c == 1 && v == ["1234", "2222", "2400", "7"] && o.contains("2495 files are the same as the originals; 1 is longer now") && e.contains("1111.log is longer now"), "{c} {o}{e}");
+}
