@@ -308,3 +308,13 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("no-folder"); t.put("d/a.log", "one\n"); fs::create_dir(t.at("d/none")).unwrap(); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "rmdir d/none; echo important > d/none"); assert!(t.run(&["verify", "d.glass", "d"]).1.contains("changed: none"));
     assert!(c == 1 && o.contains("1 file is the same") && e.contains("none has changed since it was packed"), "exit code {c}, and all that is said: {o}{e}");
 }
+/// 68. `pack --verify` goes through what the archive has, and nobody asks whether it has everything that was packed. A disk that gives back another whole archive plays the fault here, as in `a_disk_that_lies`: with a file less, "1 file is the same", exit code 0, and the archive gets its name without `b.log`;
+/// with a name that was not packed the program ends with a panic. `--delete-originals` looks for every file, and says so.
+#[cfg(target_os = "linux")] #[test] fn review_a_file_that_is_missing_in_the_new_archive() {
+    for (n, more) in [None, Some("c.log")].iter().enumerate() {
+        let t = Dir::new(&format!("missing-{n}")); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); t.put("s/a.log", "one\n"); if let Some(m) = more { t.put(&format!("s/{m}"), "two\n") } t.ok(&["pack", "s"]);
+        t.put("o.c", "#include <fcntl.h>\n#include <stdlib.h>\n#include <unistd.h>\nint posix_fadvise(int fd, off_t a, off_t n, int how) { if (how == POSIX_FADV_DONTNEED) { static char b[65536]; int o = open(\"s.glass\", O_RDONLY); ssize_t k = read(o, b, sizeof b); ftruncate(fd, 0); pwrite(fd, b, k, 0); close(o); } return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }\n");
+        assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "o.so", "o.c"]).current_dir(&t.0).status().unwrap().success()); let (c, o, e) = said(t.cmd(&["pack", "d", "--verify"]).env("LD_PRELOAD", t.at("o.so")).output().unwrap());
+        assert!(c == 2 && e.contains("error[damaged]") && !t.at("d.glass").exists(), "{more:?}: exit code {c}, archive there: {}; {o}{e}", t.at("d.glass").exists());
+    }
+}
