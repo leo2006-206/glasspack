@@ -18,12 +18,17 @@ impl Dir {
     fn names(&self, d: &str) -> Vec<String> { let mut v: Vec<String> = fs::read_dir(self.at(d)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); v.sort(); v }
     /// The folder `s` and its archive, large enough to be caught at work.
     fn large(&self) { for i in 0..400 { self.put(&format!("s/d{}/f{i}.log", i % 20), (0..1500).map(|j| format!("{i} line {j} took {} ms\n", (i * 7919 + j * 104729) % 9973)).collect::<String>()) } self.ok(&["pack", "s"]); }
+    /// The folder `dest` before the first try, kept beside it; false if there is none.
+    fn keep(&self, dest: &str) -> bool { clean(&self.at("kept")); let is = self.at(dest).exists(); if is { sys::copy_all(&self.at(dest), &self.at("kept")) } is }
+    /// Before another try: `dest` as it was. If it is only deleted, `unpack` finds no folder and works in `dest.glass-partial`, where nobody looks.
+    fn again(&self, dest: &str, was: bool) { clean(&self.at(dest)); if was { sys::copy_all(&self.at("kept"), &self.at(dest)) } }
     /// An `unpack` stopped while it works in the folder `p`.
     fn stopped(&self, a: &[&str], p: &str) -> Child {
+        let dest = a.last().unwrap(); let was = self.keep(dest);
         for _ in 0..50 {
             let mut c = self.cmd(a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); let files = self.at(p).join("files");
             while c.try_wait().unwrap().is_none() { if fs::read_dir(&files).is_ok_and(|mut d| d.next().is_some()) { pause(&c); std::thread::sleep(Duration::from_millis(5)); if files.exists() { return c } go_on(&c) } }
-            clean(&self.at(a.last().unwrap())); // it was too quick
+            self.again(dest, was); // it was too quick
         }
         panic!("{a:?} was never seen at work in {p}")
     }
@@ -62,6 +67,11 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     sys::copy_all(&t.at("k"), &t.at("copy")); t.put("text/.glass-partial/glass-unpack.txt", "working folder of glass unpack, inode 1\n"); fs::create_dir_all(t.at("pipe/.glass-partial")).unwrap(); let pipe = sys::fifo(t.at("pipe/.glass-partial/glass-unpack.txt"));
     for d in ["file", "empty", "link", "copy", "text"] { let p = t.at(d).join(".glass-partial"); let before = state(&p); t.ok(&["unpack", "d.glass", "-o", d]); assert!(before == state(&p), "{d}"); assert_eq!(fs::read(t.at(d).join("a")).unwrap(), b"1\n"); }
     t.ok(&["unpack", "d.glass", "-o", "pipe"]); assert!(!pipe || t.at("pipe/.glass-partial/glass-unpack.txt").exists()); assert_eq!(fs::read(t.at("away/x")).unwrap(), b"far\n");
+}
+/// The helper itself: one try that comes too late must not spoil those after it, as on a busy Mac.
+#[test] fn caught_after_a_miss() {
+    let t = Dir::new("miss"); t.large(); t.put("o/mine", "m\n"); let was = t.keep("o"); t.ok(&["unpack", "s.glass", "-o", "o"]); t.again("o", was); assert_eq!(t.names("o"), ["mine"]);
+    t.killed(&["unpack", "s.glass", "-o", "o"], "o/.glass-partial"); assert_eq!(fs::read(t.at("o/mine")).unwrap(), b"m\n");
 }
 /// What a killed run left is removed by the next one; but nothing that somebody put beside it.
 #[test] fn a_left_over_of_ours_goes() {
