@@ -41,6 +41,15 @@ jobs:
         with:
           name: wheel
           path: dist/*.whl
+      - name: Archives for the other systems, also from the released 0.1.0
+        run: |
+          python3 scripts/exchange.py make "$(which glass)" exchange linux
+          python3 -m venv old && old/bin/pip install --only-binary=glasspack glasspack==0.1.0
+          python3 scripts/exchange.py make old/bin/glass exchange linux-0.1.0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exchange-linux
+          path: exchange/*
   macos:
     if: ${{ !startsWith(github.ref_name, 'port-windows') }}
     strategy:
@@ -86,6 +95,14 @@ jobs:
         with:
           name: wheel-${{ matrix.os }}
           path: dist/*
+      - name: Archives for the other systems
+        run: python3 scripts/exchange.py make target/release/glass exchange ${{ matrix.os }}
+        env:
+          PYTHONUTF8: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exchange-${{ matrix.os }}
+          path: exchange/*
       - run: python3 -m pip install --break-system-packages pandas pyarrow   # else .pandas() and .arrow() are not tested
       - name: Python
         run: GLASS=$PWD/target/release/glass GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
@@ -159,6 +176,14 @@ jobs:
         with:
           name: wheel-${{ matrix.os }}
           path: dist/*
+      - name: Archives for the other systems
+        run: python scripts/exchange.py make target/release/glass.exe exchange ${{ matrix.os }}
+        env:
+          PYTHONUTF8: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exchange-${{ matrix.os }}
+          path: exchange/*
       - run: python -m pip install pandas pyarrow   # else .pandas() and .arrow() are not tested
       - name: Python
         run: D=$(cygpath -m "$PWD"); GLASS=$D/target/release/glass.exe GLASS_WHEEL=$(ls $D/dist/*.whl) PYTHONUTF8=1 python python/test_glasspack.py
@@ -177,3 +202,39 @@ jobs:
       - run: Expand-Archive dist/glass-windows-x86_64.zip here; cd here; glass-windows-x86_64/glass pack glass-windows-x86_64 -o b.glass; if ($LASTEXITCODE) { exit 1 }; glass-windows-x86_64/glass verify b.glass glass-windows-x86_64; if ($LASTEXITCODE) { exit 1 }
       - run: Start-Service docker   # it is not always up yet
       - run: docker run --rm -v "${PWD}\here:C:\here" -w C:\here mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd /c "glass-windows-x86_64\glass.exe --version && glass-windows-x86_64\glass.exe unpack b.glass -o C:\out && glass-windows-x86_64\glass.exe verify b.glass C:\out"
+  exchange:
+    # Every system unpacks what every other one packed, and what the released 0.1.0 did; and 0.1.0 reads what is packed now. What has to be the same, and what a system cannot hold: scripts/exchange.py
+    needs: [package, macos-package, windows-package]
+    if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-macos') && !startsWith(github.ref_name, 'port-windows') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, wheel: wheel, python: python3, bin: bin}
+          - {os: macos-15, wheel: wheel-macos-15, python: python3, bin: bin}
+          - {os: macos-15-intel, wheel: wheel-macos-15-intel, python: python3, bin: bin}
+          - {os: windows-2022, wheel: wheel-windows-2022, python: python, bin: Scripts}
+          - {os: windows-2025, wheel: wheel-windows-2025, python: python, bin: Scripts}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.wheel }}
+          path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: exchange-*
+          path: exchange
+          merge-multiple: true
+      - run: ${{ matrix.python }} -m venv new && new/${{ matrix.bin }}/pip install --no-index dist/*.whl
+      - run: ${{ matrix.python }} scripts/exchange.py check "$(ls new/${{ matrix.bin }}/glass*)" exchange --want 6
+      - if: ${{ !cancelled() && matrix.wheel == 'wheel' }}
+        name: 0.1.0 reads the archives of today
+        run: python3 -m venv old && old/bin/pip install --only-binary=glasspack glasspack==0.1.0 && python3 scripts/exchange.py check old/bin/glass exchange --want 6 --old
