@@ -268,3 +268,13 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 #[test] fn a_way_out_for_many() {
     let t = Dir::four("way-out"); let (_, _, e) = t.run(&["verify", "b/a.glass", "--memory", "10M"]); assert!(e.contains("fix: use --memory"), "{e}"); let (c, o, e) = t.run(&["verify", "b", "--memory", "10M"]); assert_eq!(c, 2); assert!(o.contains("use --memory") || e.contains("use --memory"), "{o}{e}");
 }
+
+// ---- From the fourth hostile review, from 61 on
+
+/// 61. An empty file has no bytes to compare, so nobody looks at what stands in its place now: a folder with files in it counts as "the same as the original", exit code 0, and nothing is said. Who then deletes `d` by hand loses what is in it.
+#[cfg(target_os = "linux")] #[test] fn review_an_empty_file_that_became_a_folder() {
+    for (n, line) in ["rm d/empty; mkdir d/empty; echo important > d/empty/x", "rm d/empty; mkfifo d/empty"].iter().enumerate() {
+        let t = Dir::new(&format!("no-file-{n}")); t.put("d/a.log", "one\n"); t.put("d/empty", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], line); assert_eq!(t.run(&["verify", "d.glass", "d"]).0, 1);
+        assert!(c == 1 && o.contains("1 file is the same") && e.contains("empty has changed since it was packed"), "{line}: exit code {c}, and all that is said: {o}{e}");
+    }
+}
