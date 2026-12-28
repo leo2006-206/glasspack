@@ -414,6 +414,12 @@ class Leaving(Case):
                 kept.close(); print(len(glasspack._live), KIDS, flush=True)""").replace("HERE", repr(HERE)).replace("ARCHIVE", repr(self.a.path)).replace("KIDS", 'open(f"/proc/self/task/{os.getpid()}/children").read().split()' if LINUX else '__import__("subprocess").run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()')
         for work in ("list(a.grep('line'))", "a.read_bytes('a.log')", "a.query('t.csv').pandas()" if "pandas" in sys.modules else "a.read_columns('t.csv')", "a.read_bytes('s.txt')", "glasspack.verify(a)", "sum(map(len, a.slice('a.log')))", "len(a)"):  # no generator of the test's own: the next test
             p = subprocess.Popen([sys.executable, "-c", code.replace("WORK", work)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True); self.assertEqual(p.stdout.readline(), "go\n"); time.sleep(random.uniform(0.02, 0.15)); p.send_signal(signal.SIGINT); out, err = p.communicate(timeout=20); self.assertEqual((out, err), ("0 []\n", ""), work)
+    def test_review_ctrl_c_while_a_large_module_is_loaded(self):
+        """Passes today. `test_ctrl_c` meets that moment about once in 60 runs, so the repair could go and nothing failed: here a module that drops the exception, as pandas and pyarrow do somewhere, gets it for certain."""
+        for name, f in (("pandas", "pandas"), ("pyarrow", "arrow")):
+            put(f"{self.d}/{name}.py", "import signal\ntry: signal.raise_signal(signal.SIGINT)\nexcept KeyboardInterrupt: pass\n")
+            code = f"import sys; sys.path[:0] = [{self.d!r}, {HERE!r}]; sys.dont_write_bytecode = True; import glasspack; r = glasspack.open({self.a.path!r}).query('t.csv')\ntry: r.{f}(); print('lost')\nexcept KeyboardInterrupt: print('came')\nexcept AttributeError: print('lost')"
+            p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20); self.assertEqual((p.stdout, p.stderr), ("came\n", ""), name)
     def test_ctrl_c_in_a_generator_of_the_caller(self):
         """Python keeps that one, and what it loops over, until the exception was dealt with; then nothing may be left."""
         def work(x): raise KeyboardInterrupt
