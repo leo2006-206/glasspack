@@ -45,6 +45,18 @@ fn noise(seed: u64, n: usize) -> String { let mut x = seed + 88172645463325252; 
         assert!(Command::new("rm").args(["-rf", "d", "z", name, &glass]).current_dir(&t.0).status().unwrap().success())
     } } } assert!(bad.is_empty() && kept > 0 && gone > 0, "kept {kept}, gone {gone}: {bad:#?}");
 }
+/// 4. Something else has the name of the working folder, and `unpack` takes one with a longer name: `--delete-originals` keeps what has no room in that one, or `unpack` brings it back in the same place. With 8 bytes of room it goes.
+#[test] fn a_longer_working_folder_costs_no_original() {
+    let t = Dir::new("taken"); let mut bad = vec![]; let whole = fs::canonicalize(&t.0).unwrap().as_os_str().len(); let deep = || Command::new("find").args(["d", "-type", "f", "-name", "fff*"]).current_dir(&t.0).output().is_ok_and(|o| !o.stdout.is_empty());
+    for taken in [1, 999] { for room in 0..=8 {
+        for k in 1..=taken { t.put(&if k == 1 { ".glass-partial/mine".into() } else { format!(".glass-partial-{k}/mine") }, "mine\n") } t.put("z", "z\n");
+        let n = libc::PATH_MAX as usize - 1 - whole - "/.glass-partial/files/".len() - room; let mut parts = vec!["d".to_string()]; let mut left = n - 2; while left > 251 { parts.push("p".repeat(200)); left -= 201 }
+        assert!(Command::new("python3").args(["-c", "import os,sys\nfor p in sys.argv[1].split('/'): os.makedirs(p,exist_ok=True); os.chdir(p)\nopen(sys.argv[2],'w').write('deep\\n')", &parts.join("/"), &"f".repeat(left)]).current_dir(&t.0).status().unwrap().success());
+        let o = t.run(&["pack", "d", "z", "-o", "x.glass", "--delete-originals"]); let e = text(&o.stderr); assert!(!t.at("z").exists());
+        if deep() { if room == 8 || o.status.code() != Some(1) || !e.contains("kept d/") { bad.push(format!("{taken} taken, room {room}: kept, ={:?}", o.status.code())) } } else { let u = t.run(&["unpack", "x.glass", "-o", "."]); if u.status.code() != Some(0) || !deep() { bad.push(format!("{taken} taken, room {room}: deleted, and not back ={:?}", u.status.code())) } }
+        assert_eq!(fs::read(t.at(".glass-partial/mine")).unwrap(), b"mine\n"); assert!(Command::new("rm").args(["-rf", "--"]).args(t.names()).current_dir(&t.0).status().unwrap().success()) // step by step, for paths that are too long for one
+    } } assert!(bad.is_empty(), "{bad:#?}");
+}
 /// 2. Whatever other systems think of a name, here all come back: into a new folder, into one that is there, and one by one.
 #[test] fn names_of_every_kind() {
     let t = Dir::new("names"); let names = ["a\\b", "C:x", "a:b", "*", "?", "<>|\"", "line\nbreak", "\r", "\x01\x1b[31m\x7f", "dot.", "dots..", "space ", " space", "CON", "con.txt", "NUL", "COM1", "COM\u{b9}", "..x", "...", "File", "file", "FILE", "e\u{301}", "\u{e9}", "-x", "--", "~", "$HOME", "'", "\u{feff}", "\u{202e}x", "\u{fffd}"];

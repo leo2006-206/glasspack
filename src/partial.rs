@@ -7,6 +7,8 @@ use std::{collections::HashSet, ffi::{OsStr, OsString}, fs::{self, File}, io::{E
 
 /// How the name of a working folder ends. If something else has it, `-2` and so on follow.
 pub const PARTIAL: &str = ".glass-partial";
+/// The last one that is tried, and the longest.
+const LAST: usize = 1000;
 const MARK: &str = "glass-unpack.txt";
 /// What is being unpacked, so that no name of the archive can meet the mark.
 const FILES: &str = "files";
@@ -21,6 +23,9 @@ fn split(dest: &Path) -> (&Path, &OsStr) {
 fn called(name: &OsStr, n: usize) -> OsString { let mut s = name.to_owned(); s.push(PARTIAL); if n > 1 { s.push(format!("-{n}")) } s }
 /// Where `unpack` puts the files first, if nothing else has the name of its working folder. `inside`: `dest` is there.
 pub fn first(dest: &Path, inside: bool) -> PathBuf { let (up, name) = if inside { (dest, OsStr::new("")) } else { split(dest) }; up.join(called(name, 1)).join(FILES) }
+
+/// The same folder by a path that is longer by as much as the longest name of a working folder in it is longer than the first one: more slashes change nothing.
+pub fn roomy(dir: &Path) -> PathBuf { let more = called(OsStr::new(""), LAST).len() - PARTIAL.len(); let mut s = dir.as_os_str().to_owned(); s.push("/".repeat(1 + more)); s.into() }
 
 /// Did an `unpack` of ours make this folder? `m`: its metadata. A copy of such a folder is not one.
 fn marked(p: &Path, m: &fs::Metadata) -> bool {
@@ -64,7 +69,7 @@ impl Partial {
         let id = |p: &Path| fs::symlink_metadata(p).and_then(|m| os::id_of(&m, || p.into())).ok(); let meets = |p: &Path| !tops.is_empty() && id(p).is_some_and(|i| tops.iter().any(|t| os::path_of(t).is_ok_and(|t| id(&up.join(t)) == Some(i))));
         let (mut new, mut n): (Option<Partial>, _) = (None, 1);
         let mine = loop {
-            if n > 1000 { return Err(Error::new("exists", format!("{} and all names like it are taken; glasspack needs one while it unpacks", up.join(called(1)).display())).fix("move them away, or unpack into another folder with -o")) }
+            if n > LAST { return Err(Error::new("exists", format!("{} and all names like it are taken; glasspack needs one while it unpacks", up.join(called(1)).display())).fix("move them away, or unpack into another folder with -o")) }
             let (s, p) = (called(n), up.join(called(n))); let taken = tops.contains(s.as_encoded_bytes()) || meets(&p);
             match look(&p)? {
                 Found::Busy => return Err(busy()),
