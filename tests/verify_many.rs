@@ -121,3 +121,9 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("short"); t.put("one.log", "one\n"); let (c, o, e) = t.run(&["pack", "/proc/version", "one.log", "-o", "a.glass", "--verify", "--json"]); assert!(c == 1 && e.contains("version has something in it"), "{c} {e}"); assert_eq!(t.ok(&["cat", "a.glass", "version"]), "");
     assert!(o.contains("\"verified\":1"), "only one.log is the same as its original: {o}");
 }
+/// 47. `--verify` is dropped without a word when `--delete-originals` stands beside it, and that one compares nothing as soon as something could not be packed: so nobody has read the archive.
+#[cfg(unix)] #[test] fn review_both_options_compare() {
+    let t = Dir::new("both"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); sys::fifo(t.at("d/pipe"));
+    let (c, o, e) = t.run(&["pack", "d", "--verify", "--delete-originals"]); assert!(c == 1 && e.contains("skipped pipe") && e.contains("no original was deleted") && t.at("d/a.log").exists(), "{c} {e}");
+    assert!(o.contains("2 files are the same") || o.contains("compared with the archive"), "nothing says that the archive was compared, for it was not: {o}{e}");
+}
