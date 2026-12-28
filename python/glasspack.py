@@ -304,6 +304,7 @@ def _end() -> None:
 
 class _Later:
     """Holds Ctrl-C back while a process is being started or ended: in the middle of that nobody would know of the process.
+    Also while Python loads a large module: it drops what is raised in some places there.
     `ending`: Python may be clearing up a loop that was left, where it would drop the exception; so it comes a moment after."""
     def __init__(self, ending: bool = False): self.ending = ending
 
@@ -681,7 +682,8 @@ class Rows(Results["dict[str, Any]"]):
 
             a.query("*.csv", select="host, ms").pandas().groupby("host").ms.mean()
         """
-        try: import pandas as pd
+        try:
+            with _Later(): import pandas as pd  # a Ctrl-C while Python loads it would now and then be lost
         except ImportError as e: raise ImportError(f"Rows.pandas() needs pandas: {e}") from None
         def series(v: list[Any]) -> Any:
             s = pd.Series(v, dtype=None if v else object)
@@ -697,7 +699,8 @@ class Rows(Results["dict[str, Any]"]):
 
             a.query("*.csv").arrow().schema
         """
-        try: import pyarrow as pa
+        try:
+            with _Later(): import pyarrow as pa
         except ImportError as e: raise ImportError(f"Rows.arrow() needs pyarrow: {e}") from None
         def array(v: list[Any]) -> Any:
             try: return pa.array(v)

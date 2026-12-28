@@ -10,6 +10,7 @@ New on every system:
 - A name that is too long for the disk no longer stops `unpack`. The file is left out and named, everything else is unpacked, and the exit code is 1.
 - In patterns, `?` and `[...]` stand for one letter, also if it is more than one byte: `'caf?.txt'` finds `café.txt`. This also holds for `glass rm` and `--exclude`, so there such a pattern can fit more files than before.
 - `--delete-originals` keeps a file whose path is too long to be unpacked in the same place, and says so.
+- Python: a Ctrl-C while `.pandas()` or `.arrow()` loads pandas or pyarrow for the first time is no longer lost now and then.
 - `glass query --avg`, `--std` and `--percentile` are right for very large numbers too. Before, sums and distances beyond about 1.8e308 gave `inf`, `NaN` or a percentile outside of the values, and `--std` did so from about 1e154 on.
 
 ## 0.1.0
