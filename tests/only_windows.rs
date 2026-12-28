@@ -280,7 +280,13 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
         assert!(!t.names(".").iter().any(|n| n.contains("partial") || n.starts_with(".glass")), "{top}: {:?}", t.names("."));
         // while somebody reads the archive: replaced, or left alone with a message, but never half
         let mut f = File::open(t.at("d.glass")).unwrap(); let was = fs::read(t.at("d.glass")).unwrap(); let o = t.run(&["pack", "new", "-o", "d.glass", "--force"]); let mut b = vec![]; f.read_to_end(&mut b).unwrap(); assert!(b == was || o.status.code() != Some(0), "{top}"); drop(f); t.ok(&["verify", "d.glass"]); println!("{top}: {:?} {}", o.status.code(), text(&o.stderr));
-        // a full disk: an error, and everything is as it was
+    }
+}
+/// A full disk: an error, and everything is as it was. `GLASS_FULL` names disks that no other test uses, for these would find them full.
+#[test] fn n19_full_disks() {
+    let all = std::env::var("GLASS_FULL").unwrap_or_default(); if all.is_empty() { println!("no disks here that may be filled"); return }
+    for top in all.split(';') {
+        let d = PathBuf::from(top).join("glass-full"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d); t.put("d/a.log", noise(1, 300_000)); t.ok(&["pack", "d"]);
         t.put("more.log", noise(2, 12_000_000)); t.ok(&["pack", "more.log"]); let f = File::create(t.at("filler")).unwrap(); let (mut n, mut step) = (0u64, 1u64 << 32); while step > 200_000 { if f.set_len(n + step).is_ok() { n += step } else { step /= 2 } } let (was, there) = (fs::read(t.at("d.glass")).unwrap(), t.names("."));
         for a in [&["pack", "more.log", "-o", "x.glass"][..], &["add", "d.glass", "more.log"], &["pack", "more.log", "-o", "d.glass", "--force"], &["unpack", "more.log.glass", "-o", "x"]] { let e = t.says(a, 2); assert!(e.contains("not enough space"), "{top} {a:?}: {e}"); assert_eq!(t.names("."), there, "{top} {a:?}"); assert!(fs::read(t.at("d.glass")).unwrap() == was, "{top} {a:?}"); }
         drop(f); fs::remove_file(t.at("filler")).unwrap(); t.ok(&["add", "d.glass", "more.log"]); t.ok(&["verify", "d.glass"]);
