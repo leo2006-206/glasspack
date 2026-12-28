@@ -197,3 +197,12 @@ fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::colle
             for (n, s) in list.iter().map(|x| (x.0, x.1)).chain([("d", 1_300_000_000)]) { if o.is_empty() && n != "small" { continue } let is = fs::metadata(t.at(o).join(n)).unwrap().mtime(); if (is - s).abs() > 2 { bad.push(format!("{} {a:?}: {n} is {} s later than it was", t.0.display(), is - s)) } } } wipe(&t.at("new")); wipe(&t.at("there")) }
     assert!(bad.is_empty(), "{} of them:\n{}", bad.len(), bad.join("\n"));
 }
+/// `unpack NAME.glass` makes a folder of the name of the archive, and works in one whose name is longer still: with a long name it leaves out paths that are far from the limit where they are. `--delete-originals` keeps these.
+#[cfg(unix)] #[test] fn originals_and_an_archive_with_a_long_name() {
+    let t = Dir::new("long-name"); let most = libc::PATH_MAX as usize - 1; let name = "n".repeat(150); let archive = format!("{name}.glass"); let mut bad = vec![]; let mut kept = 0;
+    for n in [most - 400, most - 200, most - 172, most - 168, most - 150, most - 120] { t.put("z", "z\n"); let mut parts = vec!["d".to_string()]; let mut left = n - 2; while left > 251 { parts.push("p".repeat(200)); left -= 201 } let file = "f".repeat(left);
+        let made = Command::new("python3").args(["-c", "import os,sys\nfor p in sys.argv[1].split('/'): os.makedirs(p,exist_ok=True); os.chdir(p)\nopen(sys.argv[2],'w').write('deep\\n')", &parts.join("/"), &file]).current_dir(&t.0).status().unwrap(); assert!(made.success());
+        let deep = |top: &str| Command::new("find").args([top, "-type", "f", "-name", "fff*"]).current_dir(&t.0).output().is_ok_and(|o| !o.stdout.is_empty()); let (c, _, e) = t.run(&["pack", "d", "z", "-o", &archive, "--delete-originals"]);
+        if deep("d") { kept += 1; if !e.contains("kept ") { bad.push(format!("{n} bytes: kept, and not named ={c}")) } } else { let (u, _, _) = t.run(&["unpack", &archive]); if !deep(&name) { bad.push(format!("{n} bytes: deleted ={c}, and unpack ={u} leaves it out")) } }
+        let _ = Command::new("rm").args(["-rf", "d", "z", &name, &archive]).current_dir(&t.0).status(); } assert!(bad.is_empty() && kept > 0 && kept < 6, "{kept} kept; {bad:#?}");
+}
