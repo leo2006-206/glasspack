@@ -171,10 +171,10 @@ impl Dir { fn names_raw(&self, d: &str) -> Vec<OsString> { fs::read_dir(self.at(
     let t = Dir::new("lists"); let ps = |line: &str| { let o = Command::new("powershell").args(["-NoProfile", "-Command", line]).current_dir(&t.0).output().unwrap(); assert!(o.status.success() && o.stderr.is_empty(), "{line}: {}{}", text(&o.stdout), text(&o.stderr)) };
     fs::create_dir(t.at("own")).unwrap(); ps("$a = Get-Acl own; $a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)', 'Access'); Set-Acl own $a");
     for f in ["own/d/a", "own/d/in/b", "own/one", "own/less/a", "own/less/b", "less/a", "less/b"] { t.put(f, "x\n") }
-    for a in ["own/d", "own/one", "own/less/b"] { let o = t.run(&["pack", a, "-o", "x.glass", "--force", "--delete-originals"]); assert_eq!((o.status.code(), t.at(a).exists()), (Some(0), false), "{a}: {}", text(&o.stderr)) }
+    for a in ["own/d", "own/one", "own/less/b"] { let o = t.run(&["pack", a, "-o", &format!("{}.glass", a.replace('/', "-")), "--delete-originals"]); assert_eq!((o.status.code(), t.at(a).exists()), (Some(0), false), "{a}: {}", text(&o.stderr)) }
     for d in ["own/less", "less"] {
         ps(&format!("$c = Add-Type -PassThru -Name W{} -MemberDefinition '[DllImport(\"advapi32\", CharSet = CharSet.Unicode)] public static extern bool SetFileSecurityW(string f, uint what, byte[] d);'; $s = New-Object Security.AccessControl.RawSecurityDescriptor 'D:(A;;FA;;;BA)(A;;FR;;;OW)'; $b = New-Object byte[] $s.BinaryLength; $s.GetBinaryForm($b, 0); if (-not $c::SetFileSecurityW((Resolve-Path '{d}/a').Path, 4, $b)) {{ throw 'not set' }}", d.len()));
-        let o = t.run(&["pack", d, "-o", "y.glass", "--force", "--delete-originals"]); let e = text(&o.stderr); assert_eq!((o.status.code(), t.at(&format!("{d}/a")).exists(), t.at(&format!("{d}/b")).exists()), (Some(1), true, false), "{d}: {e}"); assert!(e.contains("an access list of its own"), "{e}");
+        let o = t.run(&["pack", d, "-o", &format!("less-{}.glass", d.len()), "--delete-originals"]); let e = text(&o.stderr); assert_eq!((o.status.code(), t.at(&format!("{d}/a")).exists(), t.at(&format!("{d}/b")).exists()), (Some(1), true, false), "{d}: {e}"); assert!(e.contains("an access list of its own"), "{e}");
     }
 }
 /// Of two names that are one elsewhere both stay with `--delete-originals`, and why is said; the others go.
