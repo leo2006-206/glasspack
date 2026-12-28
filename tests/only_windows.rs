@@ -430,3 +430,8 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
         for (a, b) in [("a.txt", "\u{e1}.txt"), ("\u{c0}.txt", "\u{c1}.txt"), ("Abaco.txt", "\u{c1}baco.txt"), ("ano.csv", "a\u{f1}o.csv"), ("cote.log", "c\u{f4}t\u{e9}.log"), ("\u{c0}bc.txt", "\u{c1}bc.txt"), ("a longer name.txt", "\u{e1} longer name.txt")] { let f = |n: &'static str, c: &'static [u8]| (n.as_bytes(), 0o644, T, File_(c)); t.put("x.glass", made(&[f(a, b"1\n"), f(b, b"2\n"), f("z", b"3\n")]));
             let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); let n = if t.at("o").exists() { t.names("o").len() } else { 0 }; if !(o.status.code() == Some(0) && n == 3 || o.status.code() == Some(1) && n == 2 && skipped(&e).len() == 1) { bad.push(format!("{top} {a} {b}: ={:?}, {n} files, {e}", o.status.code())) } clean(&t.at("o")) } } assert!(bad.is_empty(), "{bad:#?}");
 }
+/// A folder that tells `File` from `file` does not come back as one: its files are not deleted if `unpack` cannot bring back both.
+#[test] fn review_originals_where_case_counts() {
+    let t = Dir::new("r-both"); fs::create_dir(t.at("d")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("d").display())).status.success() { println!("no folders here that tell case apart: not tested"); return } t.put("d/File", "1\n"); t.put("d/file", "2\n"); assert_eq!(t.names("d").len(), 2);
+    let o = t.run(&["pack", "d", "--delete-originals"]); if t.at("d/File").exists() && t.at("d/file").exists() { return } let u = t.run(&["unpack", "d.glass"]); assert_eq!((u.status.code(), t.names("d").len()), (Some(0), 2), "pack ={:?} {}, unpack: {}", o.status.code(), text(&o.stderr), text(&u.stderr));
+}
