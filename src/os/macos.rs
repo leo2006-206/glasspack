@@ -147,9 +147,10 @@ pub fn sync(f: &File) -> io::Result<()> {
 // files that are there
 
 /// What this system holds of a file in memory goes to the disk, if it is not there yet, and is then forgotten.
-pub fn forget_cached(f: &File) {
-    let Some(n) = f.metadata().ok().map(|m| m.len() as usize).filter(|&n| n > 0) else { return };
+pub fn from_disk(f: &File) -> io::Result<File> {
+    let n = f.metadata()?.len() as usize; if n == 0 { return f.try_clone() }
     unsafe { let p = libc::mmap(ptr::null_mut(), n, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0); if p != libc::MAP_FAILED { libc::msync(p, n, libc::MS_SYNC | libc::MS_INVALIDATE); libc::munmap(p, n); } }
+    f.try_clone()
 }
 /// APFS counts nanoseconds in 64 bits: from 1677 to 2262. HFS+ has whole seconds, from 1904 to 2040.
 fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] {

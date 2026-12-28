@@ -35,9 +35,12 @@ fn meant(p: &Path) -> Option<(String, Option<Run>)> {
 }
 
 impl Archive {
-    pub fn open(p: &Path, limit: usize) -> Result<Archive> {
+    pub fn open(p: &Path, limit: usize) -> Result<Archive> { Self::open_by(p, limit, Ok) }
+    /// The same, but all that is read of it comes from the disk itself.
+    pub fn from_disk(p: &Path, limit: usize) -> Result<Archive> { Self::open_by(p, limit, |f| os::from_disk(&f)) }
+    fn open_by(p: &Path, limit: usize, by: fn(File) -> std::io::Result<File>) -> Result<Archive> {
         let no = || { let e = Error::new("not-glass", format!("{} is not a file", p.display())).fix("give the .glass file"); match meant(p) { Some((m, r)) => e.fix(m).run(r), None => e } };
-        let f = File::open(p).map_err(|e| if p.is_dir() { no() } else { missing(p)(e) })?; let m = f.metadata()?; if !m.is_file() { return Err(no()) } // not every system opens a folder
+        let f = File::open(p).map_err(|e| if p.is_dir() { no() } else { missing(p)(e) })?; let m = f.metadata()?; if !m.is_file() { return Err(no()) /* not every system opens a folder */ } let f = by(f)?;
         let which = |e: Error| if matches!(e.code, "not-glass" | "format" | "damaged") { Error { msg: format!("{}: {}", p.display(), e.msg), ..e } } else { e }; // of several archives, or of a name and an archive
         let mut a = Self::of(f, m.len(), limit).map_err(which)?;
         // An add may have ended since we looked at the length: what seemed left over is then part of it. While we hold the lock no other can begin.

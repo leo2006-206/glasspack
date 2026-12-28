@@ -41,7 +41,8 @@ pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()
 }
 #[inline] pub fn unfinished(_: Option<&Path>) {}
 
-pub fn forget_cached(f: &File) { unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED); } }
+/// The system drops its copy, however many have the file open.
+pub fn from_disk(f: &File) -> io::Result<File> { unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED); } f.try_clone() }
 
 fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: s, tv_nsec: nanos.min(999_999_999) as _ }; [t, t] }
 #[inline] pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { done(unsafe { libc::futimens(f.as_raw_fd(), times(t).as_ptr()) }) }

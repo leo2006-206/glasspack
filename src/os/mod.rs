@@ -139,8 +139,8 @@ pub fn sync_dir(dir: &Path) { sys::sync_dir(dir) }
 pub use sys::At;
 /// Is this error a spot on the disk that cannot be read? Then the rest of the file may still be good.
 pub fn bad_spot(e: &io::Error) -> bool { sys::bad_spot(e) }
-/// Asks the system to drop its copy of this file from memory, so that what is read next comes from the disk itself, if it can do that.
-pub fn forget_cached(f: &File) { sys::forget_cached(f) }
+/// The same file, to be read from the disk itself and not from the copy that the system has of it in memory; what was written to it is on the disk already (`sync`). A disk that has no way for that (in the network, in memory) is read as usual.
+pub fn from_disk(f: &File) -> io::Result<File> { sys::from_disk(f) }
 
 /// The disk, and the number of the file on it: two paths or open files with the same `Id` are one file, whatever they are called, as long as one of them is open or nothing was deleted meanwhile.
 /// The number also stands in the marks of `partial.rs` and `pack.rs`: it must be the same in the next run.

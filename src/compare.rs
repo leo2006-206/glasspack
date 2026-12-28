@@ -78,9 +78,9 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
 /// How many files are the same, and what could not be compared, for its original has changed since; a log that only grew is the same as far as it was packed.
 /// An error if the archive is damaged, or a file differs whose original has the size and the time that it had.
 pub fn written(f: &File, scan: &Scan, l: &Limits) -> Result<(usize, Vec<Vec<u8>>)> {
-    os::sync(f)?; os::forget_cached(f); let again = "the disk or the memory of this computer may be faulty: try again, and test them if it comes back";
+    os::sync(f)?; let again = "the disk or the memory of this computer may be faulty: try again, and test them if it comes back";
     let not = |e: Error| if matches!(e.code, "damaged" | "not-glass" | "format") { Error::new("damaged", format!("read back from the disk, the new archive is not good, and was not kept: {}", e.msg)).fix(again) } else { e };
-    let l = l.without(crate::plan::Held::Bytes(scan.memory())); let a = Archive::of(f.try_clone()?, f.metadata()?.len(), l.memory).map_err(not)?; let ix = &a.index;
+    let l = l.without(crate::plan::Held::Bytes(scan.memory())); let a = Archive::of(os::from_disk(f)?, f.metadata()?.len(), l.memory).map_err(not)?; let ix = &a.index;
     let of: Vec<Option<&Item>> = { let names: HashMap<&[u8], &Item> = scan.items.iter().map(|i| (scan.path(i), i)).collect(); ix.entries.iter().map(|e| names.get(ix.path(e)).copied()).collect() };
     let other: Vec<AtomicU8> = ix.entries.iter().zip(&of).map(|(e, i)| AtomicU8::new(match i { Some(i) if e.kind == Kind::Link => !os::leads_to(&scan.real(i), ix.target(e)) as u8, Some(_) => 0, None => CHANGED })).collect();
     let (of, st) = (&of, &other); let open = move |n: usize| -> Option<File> { let i = of[n]?; match scan.given(i) { Some(g) => g.try_clone().ok(), None => os::open_itself(&scan.real(i)).ok() } };
