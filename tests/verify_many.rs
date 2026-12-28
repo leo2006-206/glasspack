@@ -211,6 +211,20 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     fs::create_dir_all(t.at("shut/more")).unwrap(); sys::symlink("../../shut/more", t.at("b/in/way")).unwrap(); sys::chmod(t.at("shut"), 0).unwrap(); let (c, _, e) = t.run(&["verify", "b/in"]); sys::chmod(t.at("shut"), 0o755).unwrap(); assert!(c == 0 && e.contains("1 link leads to where nobody could look, so archives may be missing here: b/in/way (Permission denied"), "{e}");
     let (_, _, e) = t.run(&["verify", "b/in"]); assert!(e.contains("1 link to a folder was not followed: b/in/way\n"), "{e}");
 }
+/// 60. What nobody could look at is no bad archive: each has its way out beside it, and the last line tells the two apart.
+#[test] fn not_looked_at_is_not_damaged() {
+    let t = Dir::four("blind"); let (c, o, e) = t.run(&["verify", "b", "--memory", "10M"]); assert!(c == 2 && o.lines().count() == 4 && o.lines().all(|l| l.contains(": not ok, the memory limit is too small") && l.contains("; use --memory ")), "{o}"); assert!(e.contains("... and 1 more; they could not be looked at, so nobody knows whether they are good") && e.contains("fix: use --memory"), "{e}");
+    let (_, o, _) = t.run(&["verify", "b", "--memory", "10M", "--json"]); assert!(o.lines().count() == 4 && o.lines().all(|l| l.contains("\"error\":\"memory\"") && l.contains("\"fix\":\"use --memory ")), "{o}");
+    // a bad one beside one that is not there: the way out is that of the bad one
+    t.hurt("b/a.glass"); let (_, o, e) = t.run(&["verify", "gone.glass", "b/a.glass", "b/z.glass"]); assert!(e.contains("error[damaged]: 2 of 3 archives are not ok: gone.glass, b/a.glass; 1 of them could not be looked at") && e.replace('"', "").contains("fix: what is wrong, and what can be saved: glass verify b/a.glass"), "{o}{e}");
+    let (_, _, e) = t.run(&["verify", "b"]); assert!(e.contains("1 of 4 archives is not ok: b/a.glass\n"), "{e}");
+}
+/// 60, with a program as compressor that this user has not allowed.
+#[cfg(unix)] #[test] fn a_command_that_is_not_allowed_here() {
+    let t = Dir::four("command"); t.put("home/glasspack/config.toml", "[commands]\n\"gzip -1\" = \"gzip -d\"\n"); t.ok(&["pack", "3.log", "-o", "b/own.glass", "--backend", "cmd:gzip -1"]); t.ok(&["verify", "b"]); fs::remove_file(t.at("home/glasspack/config.toml")).unwrap();
+    let (_, _, one) = t.run(&["verify", "b/own.glass"]); let fix = one.split("fix: ").nth(1).unwrap().split_whitespace().take(4).collect::<Vec<_>>().join(" "); let (c, o, e) = t.run(&["verify", "b"]); assert!(c == 2 && o.contains(&fix) && e.contains(&fix) && e.contains("1 of 5 archives is not ok: b/own.glass; it could not be looked at"), "{fix}\n{o}{e}");
+}
+
 // These pass today: each was a line that could be taken out of the program, and no test failed.
 
 /// What is not on the disk yet cannot be forgotten, and would come from the memory: the writing to the disk has to end before that.

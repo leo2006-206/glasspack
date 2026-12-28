@@ -1007,16 +1007,19 @@ fn many(list: Vec<(PathBuf, Option<Error>)>, l: &Limits, json: bool, notes: &dyn
         match r {
             Ok((n, s)) => { files += n; size += s; if json { j.raw("ok", "true").num("files", n).num("bytes", s); } else { say!("{name}: ok, {}, {} checked in {}", glasspack::util::count(n, "file"), show(s), speed(began, s)) } }
             Err(e) => {
-                let msg = e.msg.strip_prefix(&format!("{name}: ")).unwrap_or(&e.msg); if json { j.raw("ok", "false").str("error", e.code.as_bytes()).str("message", msg.as_bytes()); } else { say!("{name}: not ok, {msg}") }
-                bad.push((e.code, name, p))
+                // `seen`: something is wrong with the archive itself; else nobody could look at it, and how that can be done stands beside it
+                let seen = !matches!(e.code, "memory" | "io" | "busy" | "command" | "command-not-allowed"); let msg = e.msg.strip_prefix(&format!("{name}: ")).unwrap_or(&e.msg); let way = e.fix.as_deref().filter(|_| !seen).map(os::typed_here);
+                if json { j.raw("ok", "false").str("error", e.code.as_bytes()).str("message", msg.as_bytes()); if let Some(w) = &way { j.str("fix", w.as_bytes()); } } else { say!("{name}: not ok, {msg}{}", way.as_ref().map_or(String::new(), |w| format!("; {w}"))) }
+                bad.push((e.code, name, p, seen, e.fix))
             }
         }
         if json { j.line(); std::io::stdout().write_all(&b)? }
     }
     if bad.is_empty() { if !json { say!("{} ok: {}, {} checked in {}", if all == 1 { "1 archive is".into() } else { format!("all {all} archives are") }, glasspack::util::count(files, "file"), show(size), speed(start, size)) } return Ok(0) }
-    let code = if bad.iter().any(|b| b.0 == "damaged") { "damaged" } else { bad[0].0 }; let names: Vec<&str> = bad.iter().take(3).map(|b| &b.1[..]).collect(); let first = bad.iter().find(|b| matches!(b.0, "damaged" | "newer" | "unfinished"));
-    let e = Error::new(code, format!("{} of {} {} not ok: {}{}", bad.len(), glasspack::util::count(all as u64, "archive"), if bad.len() == 1 { "is" } else { "are" }, names.join(", "), if bad.len() > 3 { ", ..." } else { "" }));
-    Err(match first { Some(b) => e.fix(format!("what is wrong, and what can be saved: glass verify {}", shell(&b.2))), None => e })
+    let code = if bad.iter().any(|b| b.0 == "damaged") { "damaged" } else { bad[0].0 }; let names: Vec<&str> = bad.iter().take(3).map(|b| &b.1[..]).collect(); let first = bad.iter().find(|b| matches!(b.0, "damaged" | "newer" | "unfinished")); let blind = bad.iter().filter(|b| !b.3).count();
+    let e = Error::new(code, format!("{} of {} {} not ok: {}{}", bad.len(), glasspack::util::count(all as u64, "archive"), if bad.len() == 1 { "is" } else { "are" }, names.join(", "), if bad.len() > 3 { format!(", ... and {} more", bad.len() - 3) } else { String::new() })
+        + &if blind == 0 { String::new() } else if blind == bad.len() { format!("; {} could not be looked at, so nobody knows whether {} good", if blind == 1 { "it" } else { "they" }, if blind == 1 { "it is" } else { "they are" }) } else { format!("; {blind} of them could not be looked at") });
+    Err(match (first, bad.iter().find_map(|b| b.4.as_ref().filter(|_| !b.3))) { (Some(b), _) => e.fix(format!("what is wrong, and what can be saved: glass verify {}", shell(&b.2))), (None, Some(f)) => e.fix(f.clone()), _ => e })
 }
 
 fn info(archive: &Path, a: &Archive, json: bool) -> Result<()> {
