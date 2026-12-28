@@ -9,9 +9,28 @@ on:
 permissions:
   contents: read
 jobs:
-  draft:
+  version:
     if: github.event_name == 'push'
-    # The oldest system we support: a program built on a newer one asks for a newer C library.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag, Cargo.toml and CHANGELOG.md name the same version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          awk -v v="## ${TAG#v}" 'index($0, "## ") == 1 {on = ($0 == v || index($0, v " ") == 1); next} on' CHANGELOG.md > notes.md
+          grep -q . notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+  # All tests on Linux, macOS and Windows. They build the wheels too: what is released are the files that passed.
+  test:
+    needs: version
+    uses: ./.github/workflows/test.yml
+  draft:
+    needs: test
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -20,23 +39,28 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
-      - name: The tag, Cargo.toml and CHANGELOG.md name the same version
+      - uses: actions/download-artifact@v7
+        with:
+          name: notes
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: wheel*
+          path: built
+      - name: One wheel for each system
         run: |
-          test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-          awk -v v="## ${TAG#v}" 'index($0, "## ") == 1 {on = ($0 == v || index($0, v " ") == 1); next} on' CHANGELOG.md > notes.md
-          grep -q . notes.md
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --locked
-      - run: python3 python/backend.py dist
-      - run: ls dist/*manylinux_2_34_*   # what README.md promises
+          mkdir dist
+          cp built/wheel/*.whl built/wheel-macos-15/*.whl built/wheel-macos-15-intel/*.whl built/wheel-windows-2022/*.whl dist/
+          ls dist/*manylinux_2_34_x86_64.whl dist/*macosx_11_0_arm64.whl dist/*macosx_10_13_x86_64.whl dist/*win_amd64.whl   # what README.md promises
+          test "$(ls dist | wc -l)" = 4
       - run: python3 scripts/download.py dist
       - name: Try the download and the wheel
         run: |
+          (cd dist && sha256sum -c SHA256SUMS)
           tar -xzf dist/glass-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/glass-linux-x86_64/glass" pack src -o "$RUNNER_TEMP/src.glass"
           "$RUNNER_TEMP/glass-linux-x86_64/glass" verify "$RUNNER_TEMP/src.glass" src
-          pip install dist/*.whl uv
-          GLASS=$(command -v glass) GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
+          pip install dist/*manylinux*.whl uv
+          GLASS=$(command -v glass) GLASS_WHEEL=$(ls $PWD/dist/*manylinux*.whl) python3 python/test_glasspack.py
       - run: gh release create "$TAG" --draft --verify-tag --title "glasspack ${TAG#v}" --notes-file notes.md dist/*
   pypi:
     if: github.event_name == 'release' && !github.event.repository.private

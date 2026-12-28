@@ -12,21 +12,45 @@ First aid: when a command fails, read the line that begins with `fix:`. If there
 | `glass grep --examples` | more examples of one command |
 | `glass help agents` | one page for AI agents |
 
-**On this page:** [install problems](#install-problems) · [packing](#packing) · [searching](#searching) · [querying tables](#querying-tables) · [damaged archives](#damaged-archives) · [report a problem](#report-a-problem)
+**On this page:** [install problems](#install-problems) · [other systems](#other-systems) · [packing](#packing) · [searching](#searching) · [querying tables](#querying-tables) · [damaged archives](#damaged-archives) · [report a problem](#report-a-problem)
 
 ## Install problems
 
-**`pip` finds no matching version.** There are ready packages only for Linux on x86-64 with glibc 2.34 or later, and Python 3.10 or later. Elsewhere build it from the source; that needs [Rust](https://rustup.rs) and a C compiler.
+**`pip` finds no matching version.** It needs Python 3.10 or later. There are ready packages for Linux on x86-64 with glibc 2.34 or later, for macOS, and for Windows on x86-64. Elsewhere build it from the source; that needs [Rust](https://rustup.rs) and a C compiler.
 
-**`glass: command not found`.** The command is where `pip` puts programs, often `~/.local/bin` or the `bin` folder of a virtual environment. Activate that environment, or add the folder to your `PATH`.
+**`glass: command not found`.** The command is where `pip` puts programs, often `~/.local/bin` or the `bin` folder of a virtual environment, on Windows `Scripts`. Activate that environment, or add the folder to your `PATH`.
 
-**Does it run on macOS or Windows?** Not yet.
+**macOS does not open the program, because it cannot check it.** That happens to a download made with a browser. Use the `curl` line of the [README](https://github.com/leo2006-206/glasspack#install) or `pip`, or take the mark off: `xattr -d com.apple.quarantine glass`.
+
+**Windows warns of an unknown program.** glasspack is not signed. Use `pip`, or compare the file with `SHA256SUMS` of the release before you allow it: `Get-FileHash glass-windows-x86_64.zip`.
+
+## Other systems
+
+An archive opens on Linux, macOS and Windows. What a system cannot hold is said when you unpack.
+
+**`not unpacked: ...`, and exit code 1.** This name cannot be a file here; everything else was unpacked. `glass cat ARCHIVE NAME` reads it all the same.
+
+| | is left out |
+|---|---|
+| Windows | names with `\ : * ? " < > \|` or a line break, with a dot or a space at the end, and names of devices such as `CON` and `nul.log` |
+| Windows, macOS | the second of two names that are one for the disk, such as `File` and `file`, on macOS also `é` written in two ways; names that are not UTF-8 |
+| everywhere | names longer than the disk allows: 255 bytes on Linux, 255 letters on Windows and macOS |
+
+**Links are missing on Windows.** Making them needs the developer mode (*Settings, System, For developers*) or an administrator.
+
+**Permissions on Windows.** There is only "read-only". What an archive from Linux or macOS knows beyond that stays in it when you change it on Windows.
+
+**`--delete-originals` keeps more on macOS and Windows.** It deletes only what `unpack` brings back whole. Files with a quarantine mark, tags, more streams or access lists of their own stay, and it says why.
+
+**Quotes on Windows.** PowerShell knows `'*.log'`; the old command prompt knows only `"*.log"`.
+
+**There is a file `....partial-...` or a folder `.glass-names-...`.** glasspack was ended by force while it worked. If none is running, delete it. It never holds the only copy of anything.
 
 ## Packing
 
 **The archive is hardly smaller.** Pictures, videos, PDF and zip files are compressed already. Source code and plain text gain little; try `--small`. `glass info logs.glass` shows what each kind of file takes.
 
-**It uses too much memory or too many cores.** Set limits: `glass pack logs --memory 1G --threads 4`. To set them for good, write them into `~/.config/glasspack/config.toml`:
+**It uses too much memory or too many cores.** Set limits: `glass pack logs --memory 1G --threads 4`. To set them for good, write them into `~/.config/glasspack/config.toml`, on Windows `%APPDATA%\glasspack\config.toml`:
 ```toml
 threads = 4
 memory = "1G"

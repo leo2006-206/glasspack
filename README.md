@@ -30,7 +30,13 @@ time,host,path,status,ms
 
 ## Install
 
-**Linux on x86-64 only, for now**, with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9, and newer). macOS and Windows are planned.
+| System | |
+|---|---|
+| **Linux** | x86-64, with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9, and newer) |
+| **macOS** | Apple silicon from macOS 11, Intel from 10.13. Tested on macOS 15 |
+| **Windows** | x86-64, Windows 10 and later. Tested on Windows Server 2022 and 2025 |
+
+An archive made on one of them opens on all others.
 
 **With Python 3.10 or later:** the command `glass` and the Python module `glasspack`.
 ```bash
@@ -38,12 +44,25 @@ pip install glasspack
 ```
 
 **Without Python:** only the command, as one file.
+
+Linux:
 ```bash
 curl -L https://github.com/leo2006-206/glasspack/releases/latest/download/glass-linux-x86_64.tar.gz | tar -xz
 install -D glass-linux-x86_64/glass ~/.local/bin/glass
 ```
+macOS, with Apple silicon (for Intel write `x86_64` in place of `arm64`):
+```bash
+curl -L https://github.com/leo2006-206/glasspack/releases/latest/download/glass-macos-arm64.tar.gz | tar -xz
+sudo mkdir -p /usr/local/bin && sudo cp glass-macos-arm64/glass /usr/local/bin/
+```
+Windows, in PowerShell. Then move `glass.exe` to a folder that is in your `Path`:
+```powershell
+curl.exe -LO https://github.com/leo2006-206/glasspack/releases/latest/download/glass-windows-x86_64.zip
+tar -xf glass-windows-x86_64.zip
+glass-windows-x86_64\glass.exe --version
+```
 
-**With [Rust](https://rustup.rs):** only the command, built on your computer. This also needs a C compiler, because Zstandard and other libraries inside glasspack are written in C. On Ubuntu and Debian: `sudo apt install build-essential`.
+**With [Rust](https://rustup.rs):** only the command, built on your computer. This also needs a C compiler, because Zstandard and other libraries inside glasspack are written in C. On Ubuntu and Debian: `sudo apt install build-essential`, on macOS: `xcode-select --install`, on Windows: the Build Tools for Visual Studio with C++.
 ```bash
 cargo install glasspack
 ```
@@ -154,6 +173,7 @@ glass cat logs.glass web/requests.csv | duckdb -c "select host, avg(ms) from rea
 
 - **Your files come back byte for byte,** with name, time and permissions. Owner, hard links and extended attributes are not kept.
 - **Nothing is overwritten or deleted** unless you ask for it.
+- **Not every system can hold every name.** Windows has no file `a:b.log` or `CON`, and on Windows and macOS `File` and `file` are usually one. Such a file is left out when you unpack, with a message, and everything else is there; `glass cat` still reads it. [More](HELP.md#other-systems)
 - **A program that needs its logs in place cannot read them from an archive.** Unpack them first.
 - **Plain files are still faster to search.** If you search something all day, leave it unpacked.
 - Pictures, videos and other files that are already compressed do not get smaller.

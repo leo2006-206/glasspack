@@ -6,6 +6,7 @@ on:
   pull_request:
     paths-ignore: [README.md, HELP.md, CHANGELOG.md, "docs/**", "design/**"]
   workflow_dispatch:
+  workflow_call:   # release.yml: what is released is what passed all this
 permissions:
   contents: read
 # The branches port-macos* and port-windows* run only the jobs of their system, all others run everything.

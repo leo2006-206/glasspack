@@ -13,6 +13,6 @@ For the owner of the repository. Nothing becomes public before step 4.
    ```bash
    git tag v0.1.0 && git push origin v0.1.0
    ```
-3. GitHub builds and tests, and makes a **draft** under *Releases*. Look at it, download it, try it.
-4. Press **Publish release**. This also sends the wheel to PyPI. **It cannot be taken back:** a version number can never be used twice there.
+3. GitHub runs all tests on Linux, macOS and Windows, and makes a **draft** under *Releases* from the files that passed. Look at it, download it, try it. That can take an hour or more, for there are few Macs. If a job was cancelled because it got no machine, press **Re-run failed jobs**.
+4. Press **Publish release**. This also sends the four wheels to PyPI. **It cannot be taken back:** a version number can never be used twice there.
 5. **crates.io, first version only:** `cargo login`, then `cargo publish`. After that, on crates.io under *Settings, Trusted Publishing* add this repository with workflow `release.yml` and environment `crates`, and in the GitHub repository set the variable `CRATES_IO` to `yes`. From then on step 4 does it.

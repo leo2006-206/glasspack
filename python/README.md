@@ -6,7 +6,7 @@ Small archives of text-like files (logs, CSV, JSON, text) that can be read, sear
 
     pip install glasspack
 
-That brings both the module, `import glasspack`, and the program, `glass` in the shell. It needs Python 3.10 or later and nothing else, on Linux with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9).
+That brings both the module, `import glasspack`, and the program, `glass` in the shell. It needs Python 3.10 or later and nothing else, on Linux (x86-64, glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9), macOS (11 or later, on Intel 10.13) or Windows (x86-64).
 From the source, where Rust is installed: `pip install FOLDER`, the folder with `pyproject.toml`.
 
 ```python
