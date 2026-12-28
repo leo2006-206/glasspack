@@ -101,7 +101,8 @@ pub fn scratch(dir: &Path) -> io::Result<File> { unnamed(dir) }
 pub fn place(from: &Path, to: &Path) -> io::Result<()> {
     let (a, b) = (c(from)?, c(to)?); if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 { return Ok(()) }
     let e = io::Error::last_os_error(); if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)) { return Err(e) }
-    super::place_by_hand(from, to) // FAT, and disks in the network
+    let was = fs::symlink_metadata(from)?; super::place_by_hand(from, to)?; // FAT, and disks in the network
+    if !was.is_dir() { let t = times((was.mtime(), was.mtime_nsec() as u32)); unsafe { libc::utimensat(libc::AT_FDCWD, b.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }; } Ok(()) // renamed on FAT32, a file has the time of that
 }
 /// ExFAT here: `é` stored as one letter, as Windows does, is listed as `e` with an accent after it. That name opens the file and renames it, but to delete it by that name fails with "no such file". So it first gets a name without such letters.
 fn gone(p: &Path, delete: fn(&Path) -> io::Result<()>) -> io::Result<()> {
@@ -153,7 +154,7 @@ fn time_as_near(t: (i64, u32), set: impl Fn(&[libc::timespec; 2]) -> io::Result<
 }
 pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { time_as_near(t, |t| done(unsafe { libc::futimens(f.as_raw_fd(), t.as_ptr()) }), || f.metadata().ok().map(|m| m.mtime())) }
 pub fn make_link(target: &[u8], at: &Path, _: &Path, time: (i64, u32)) -> io::Result<Option<String>> {
-    match std::os::unix::fs::symlink(OsStr::from_bytes(target), at) { Ok(()) => {} Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EPERM)) => return Ok(Some("this disk has no links".into())), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => return Ok(Some("it is a link to a name that is not UTF-8, and this disk takes no such link".into())), Err(e) => return Err(e) }
+    match std::os::unix::fs::symlink(OsStr::from_bytes(target), at) { Ok(()) => {} Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EPERM)) => return Ok(Some("this disk has no links".into())), Err(e) if e.raw_os_error() == Some(libc::EILSEQ) => return Ok(Some("it is a link to a name that is not UTF-8, and this disk takes no such link".into())), Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(Some(format!("it is a link to a path of {} bytes, and that is longer than macOS allows", target.len()))), Err(e) => return Err(e) }
     let p = c(at)?; let _ = time_as_near(time, |t| done(unsafe { libc::utimensat(libc::AT_FDCWD, p.as_ptr(), t.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) }), || fs::symlink_metadata(at).ok().map(|m| m.mtime())); Ok(None)
 }
 

@@ -17,7 +17,7 @@ const UNREAD: u8 = 2;
 pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result<Compared> {
     let ix = &a.index; let reading = a.reading(ix.pieces.iter().map(|p| p.block))?; let me = os::id(a.file())?;
     if !fs::metadata(folder).map_err(io_at(folder))?.is_dir() { return Err(Error::new("folder", format!("{} is not a folder", folder.display())).fix(format!("give the folder that was packed; one file: glass cat {} FILE | cmp - {}", shell(archive), shell(folder)))) }
-    let scan = Scan::new(vec![Root::contents(folder)], &[Own::new(me, archive, true)], None, (l.memory / 2).max(32 << 20), l.threads.min(8), &|n, list, said| crate::plan::least_to_read(&reading, ix.memory() + list * 2 + said * 2 + n * 200))?;
+    let mut scan = Scan::new(vec![Root::contents(folder)], &[Own::new(me, archive, true)], None, (l.memory / 2).max(32 << 20), l.threads.min(8), &|n, list, said| crate::plan::least_to_read(&reading, ix.memory() + list * 2 + said * 2 + n * 200))?; scan.as_in(ix);
     let there: HashMap<&[u8], usize> = scan.items.iter().enumerate().map(|(i, x)| (scan.path(x), i)).collect();
     let mut inner: HashSet<&[u8]> = HashSet::new(); // folders that have something in them, on one side or the other
     for p in ix.entries.iter().map(|e| ix.path(e)).chain(scan.items.iter().map(|i| scan.path(i))) { let mut p = p; while let Some(k) = memchr::memrchr(b'/', p) { p = &p[..k]; if !inner.insert(p) { break } } }
@@ -28,7 +28,7 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(0)).collect(); let mut real: HashMap<usize, PathBuf> = HashMap::new(); // files to compare
     for (n, e) in ix.entries.iter().enumerate() {
         let p = ix.path(e);
-        let Some(&i) = there.get(p) else { if hidden(p) { list.push((State::Unread, p.to_vec())) } else if e.kind != Kind::Dir || !inner.contains(p) { list.push((State::Missing, p.to_vec())) } continue };
+        let Some(&i) = there.get(p) else { if hidden(p) { list.push((State::Unread, p.to_vec())) } else if e.kind != Kind::Dir || !inner.contains(p) && !(os::FOLDERS_MEET && os::path_of(p).is_ok_and(|p| os::there(&folder.join(p)).is_ok_and(|m| m.is_dir()))) { list.push((State::Missing, p.to_vec())) } continue };
         let x = &scan.items[i]; seen[i] = true; common += 1;
         match (e.kind, x.kind) {
             (Kind::Dir, Kind::Dir) => {}

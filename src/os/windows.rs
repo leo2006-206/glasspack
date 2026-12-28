@@ -313,6 +313,7 @@ fn id_only(f: &File) -> io::Result<Id> {
 }
 pub fn id(f: &File) -> io::Result<Id> { known(f) }
 pub fn id_at(p: &Path) -> io::Result<Id> { known(&open(p, 0, false)?) }
+pub fn one_name(_: &Metadata) -> bool { false }
 pub fn id_of(_: &Metadata, p: impl FnOnce() -> PathBuf) -> io::Result<Id> { known(&open(&p(), 0, true)?) }
 /// Opened is only what was made at the same moment: that stands in the folder, and is the same under every name of a file.
 pub fn is(m: &Metadata, p: impl FnOnce() -> PathBuf, id: Id) -> bool { if MADE.lock().unwrap().as_ref().and_then(|k| k.get(&id)).is_some_and(|&t| t != m.creation_time()) { return false } open(&p(), 0, true).and_then(|f| id_only(&f)).is_ok_and(|x| x == id) }

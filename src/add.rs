@@ -91,7 +91,7 @@ pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
     let backend = match &o.backend { Some(b) => b, None => a.backend(ix.main())? }; let reading = a.readable(); let held = ix.memory() + plan::recall(&reading, backend) / 2;
     let roots = paths.iter().map(|p| match (&taken, &o.stdin) { (Some(t), Some(n)) if input::is_stdin(p) => Ok(input::root(t, &o.at, n)), _ => root(p, &o.at, Some(archive)) }).collect::<Result<Vec<_>>>()?;
     let mut scan = Scan::new(roots, &[Own::new(me, archive, true)], leave, (o.limits.memory / 2).max(32 << 20), o.limits.threads.min(8), &|n, list, said| plan::least(backend, n, list, said * 3, held))?;
-    let left = scan.leave.as_ref().map(|l| l.check(o.deletes)).transpose()?.unwrap_or_default();
+    scan.as_in(ix); let left = scan.leave.as_ref().map(|l| l.check(o.deletes)).transpose()?.unwrap_or_default();
     let (dropped, same) = compare(ix, &mut scan, o.force)?;
     let files = |n: &HashSet<u32>| n.iter().filter(|&&i| matches!(ix.entries[i as usize].kind, Kind::File(_))).count(); let replaced = files(&dropped);
 

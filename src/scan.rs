@@ -1,6 +1,6 @@
 //! Lists folders and files to pack. Symbolic links are kept as links and never followed.
-use crate::{format::{Kind, Meta}, names::{Leave, Left}, os, plan, transform::Class, util::*};
-use std::{ffi::OsString, fs, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex}};
+use crate::{format::{Index, Kind, Meta}, names::{Leave, Left}, os, plan, transform::Class, util::*};
+use std::{collections::{HashMap, HashSet}, ffi::OsString, fs, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex}};
 
 /// `root`: number of the `Root` it was found under.
 pub struct Item { at: usize, len: u32, root: u32, pub kind: Kind, pub meta: Meta, pub size: u64 }
@@ -163,14 +163,66 @@ impl Scan {
         if t.held > limit / JOINED { return Err(plan::too_small((t.held * JOINED * 2).max(least(t.files, t.held - t.said, t.said)) as u64, "only to list the files")) }
         s.roots = roots; s.leave = leave;
         s.skipped.sort_unstable(); s.notes.sort_unstable();
-        // files first, those of one kind together and siblings side by side; then folders and links
-        let names = &s.names; let path = |i: &Item| &names[i.at..i.at + i.len as usize];
-        s.items.sort_unstable_by(|a, b| {
+        s.sort(); Ok(s)
+    }
+    /// Files first, those of one kind together and siblings side by side; then folders and links.
+    fn sort(&mut self) {
+        let names = &self.names; let path = |i: &Item| &names[i.at..i.at + i.len as usize];
+        self.items.sort_unstable_by(|a, b| {
             let (fa, fb) = (matches!(a.kind, Kind::File(_)), matches!(b.kind, Kind::File(_)));
             fb.cmp(&fa).then_with(|| if fa && fb { extension(path(a)).cmp(extension(path(b))) } else { std::cmp::Ordering::Equal }).then_with(|| path(a).cmp(path(b)))
         });
-        Ok(s)
     }
+
+    /// Where a disk takes two names for one: what the archive has under another form of its name gets the name that it has there, for that leads to the same file. `Folder/two.txt` is `folder/two.txt` of the archive,
+    /// and `é` in one letter is `é` in two. What is new in such a folder goes into the one of the archive. A name that both have stays; else the first one of the archive counts, as for `unpack`. The disk decides, not a table.
+    pub fn as_in(&mut self, ix: &Index) {
+        if !os::FOLDERS_MEET { return } let parents = |p: &'_ [u8]| -> Vec<usize> { memchr::memrchr_iter(b'/', p).collect() };
+        let mut known: HashSet<&[u8]> = HashSet::new(); for e in &ix.entries { let p = ix.path(e); known.insert(p); for k in parents(p) { if !known.insert(&p[..k]) { break } } }
+        let new: Vec<usize> = (0..self.items.len()).filter(|&n| { let i = &self.items[n]; self.given(i).is_none() && !known.contains(self.path(i)) }).collect(); if new.is_empty() { return } drop(known);
+        let here: HashSet<&[u8]> = self.items.iter().map(|i| self.path(i)).collect(); let path = |n: usize| self.path(&self.items[n]);
+        // equal but for A to Z: these are looked up. For other letters every disk has its own rules, and there the numbers of the files tell
+        let low = |p: &[u8]| p.to_ascii_lowercase(); let mut alike: HashMap<Vec<u8>, Vec<usize>> = HashMap::new(); for &n in &new { alike.entry(low(path(n))).or_default().push(n) } let any = new.iter().any(|&n| odd(path(n)));
+        let mut tops: Vec<(&Path, &[u8])> = new.iter().map(|&n| { let r = self.root(&self.items[n]).1; (&*r.base, &r.prefix[..]) }).collect(); tops.sort_unstable(); tops.dedup();
+        let id = |n: usize| { let p = self.real(&self.items[n]); os::there(&p).and_then(|m| os::id_of(&m, || p.clone())).ok() }; let under = |n: usize, t: (&Path, &[u8])| { let r = self.root(&self.items[n]).1; (&*r.base, &r.prefix[..]) == t };
+        let ids = std::cell::OnceCell::new(); let by_id = || { let mut m: HashMap<os::Id, Vec<usize>> = HashMap::new(); for &n in &new { if let Some(i) = id(n) { m.entry(i).or_default().push(n) } } m };
+        let mut folders: HashMap<(usize, &[u8]), bool> = HashMap::new(); let mut seen: HashSet<&[u8]> = HashSet::new();
+        // the item, a name in the archive that leads to it, the number of the place where both begin; those of `ask` are not certain: a file can have several names, and on FAT all empty files have one number
+        let (mut found, mut ask): (Vec<(usize, usize, &[u8])>, Vec<(usize, usize, &[u8], usize)>) = (vec![], vec![]); let mut order = 0;
+        for e in &ix.entries { let whole = ix.path(e); for end in std::iter::once(whole.len()).chain(parents(whole)) {
+            let p = &whole[..end]; if !seen.insert(p) { break } order += 1; if here.contains(p) { continue }
+            let same = alike.get(&low(p)); let strange = any || odd(p); if same.is_none() && !strange { continue }
+            for (k, &top) in tops.iter().enumerate() {
+                let Some(rest) = p.strip_prefix(top.1).filter(|r| !r.is_empty()) else { continue }; let Ok(rel) = os::path_of(rest) else { continue }; let q = top.0.join(rel); let Ok(m) = os::there(&q) else { continue }; let Ok(i) = os::id_of(&m, || q.clone()) else { continue };
+                // not by way of a link
+                let from = p.len() - rest.len(); if !memchr::memchr_iter(b'/', rest).all(|e| *folders.entry((k, &p[..from + e])).or_insert_with(|| os::path_of(&rest[..e]).is_ok_and(|r| os::there(&top.0.join(r)).is_ok_and(|m| m.is_dir())))) { continue }
+                if let Some(&n) = same.and_then(|v| v.iter().find(|&&n| under(n, top) && id(n) == Some(i))) { found.push((n, order, p)); continue } if !strange { continue }
+                for &n in ids.get_or_init(by_id).get(&i).into_iter().flatten().filter(|&&n| under(n, top) && may_be_one(path(n), p)) { if os::one_name(&m) { found.push((n, order, p)) } else { ask.push((n, order, p, k)) } }
+            }
+        } }
+        for (k, top) in tops.iter().enumerate() {
+            let mine: Vec<_> = ask.iter().filter(|a| a.3 == k).collect(); if mine.is_empty() { continue }
+            let pairs: Vec<Vec<u8>> = mine.iter().enumerate().flat_map(|(j, a)| [path(a.0), a.2].map(|p| [format!("{j}/").as_bytes(), &p[top.1.len()..]].concat())).collect(); // each two in a folder of their own
+            let no: HashSet<usize> = os::refused(top.0, &mut pairs.iter().enumerate().map(|(j, p)| (j, &p[..], false))).into_iter().map(|x| x.0).collect();
+            found.extend(mine.iter().enumerate().filter(|(j, _)| !no.contains(&(2 * j)) && no.contains(&(2 * j + 1))).map(|(_, a)| (a.0, a.1, a.2)));
+        }
+        if found.is_empty() { return } found.sort_unstable(); found.dedup_by_key(|f| f.0); let found: HashMap<usize, &[u8]> = found.into_iter().map(|f| (f.0, f.2)).collect();
+        let mut sorted = new.clone(); sorted.sort_unstable_by_key(|&n| path(n).len()); let mut to: HashMap<&[u8], Vec<u8>> = HashMap::new(); // a folder comes before what is in it
+        let below = |to: &HashMap<&[u8], Vec<u8>>, p: &[u8]| { let k = memchr::memrchr(b'/', p)?; Some([&to.get(&p[..k])?[..], &p[k..]].concat()) };
+        for n in sorted { let p = path(n); if let Some(t) = found.get(&n).map(|t| t.to_vec()).or_else(|| below(&to, p)) { to.insert(p, t); } }
+        let unread = self.unread.iter().map(|p| to.get(&p[..]).cloned().or_else(|| below(&to, p)).unwrap_or_else(|| p.clone())).collect(); let names: Vec<(usize, Vec<u8>)> = new.iter().filter_map(|&n| Some((n, to.get(path(n))?.clone()))).collect();
+        self.unread = unread; for (n, t) in names { self.items[n].at = self.names.len(); self.items[n].len = t.len() as u32; self.names.extend_from_slice(&t) } self.sort()
+    }
+}
+/// May a disk take another name for this one, that is not equal but for upper and lower case of A to Z? CJK ideographs have no other form.
+fn odd(p: &[u8]) -> bool {
+    if p.is_ascii() { return p.iter().any(|c| *c < 32 || *c == 127 || b"\"*:<>?\\|".contains(c)) || p.split(|&c| c == b'/').any(|p| matches!(p.last(), Some(b'.' | b' '))) }
+    std::str::from_utf8(p).map_or(true, |s| s.chars().any(|c| !c.is_ascii() && !('\u{4e00}'..='\u{9fff}').contains(&c)))
+}
+/// Two names that lead to one file: may that be so because the disk takes them for one, and not because the file has both? The letters without an accent that the one has are all in the other, folder by folder.
+fn may_be_one(a: &[u8], b: &[u8]) -> bool {
+    let part = |a: &[u8], b: &[u8]| { let mut b = b.iter().map(u8::to_ascii_lowercase); a.iter().filter(|c| c.is_ascii_alphanumeric()).all(|c| b.any(|x| x == c.to_ascii_lowercase())) };
+    let (x, y) = (a.split(|&c| c == b'/'), b.split(|&c| c == b'/')); x.clone().count() == y.clone().count() && x.zip(y).all(|(a, b)| part(a, b) || part(b, a))
 }
 /// `app.log` and `app.log.3` are both `log`.
 fn extension(p: &[u8]) -> &[u8] {

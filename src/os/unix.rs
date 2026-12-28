@@ -61,6 +61,7 @@ pub fn bad_spot(e: &io::Error) -> bool { e.raw_os_error() == Some(libc::EIO) }
 #[inline] fn of(m: &Metadata) -> Id { (m.dev(), m.ino()) }
 #[inline] pub fn id(f: &File) -> io::Result<Id> { Ok(of(&f.metadata()?)) }
 #[inline] pub fn id_at(p: &Path) -> io::Result<Id> { Ok(of(&fs::metadata(p)?)) }
+#[inline] pub fn one_name(m: &Metadata) -> bool { m.is_dir() || m.len() > 0 && m.nlink() == 1 }
 #[inline] pub fn id_of(m: &Metadata, _: impl FnOnce() -> PathBuf) -> io::Result<Id> { Ok(of(m)) }
 #[inline] pub fn is(m: &Metadata, _: impl FnOnce() -> PathBuf, id: Id) -> bool { of(m) == id }
 #[inline] pub fn disk_of(m: &Metadata, _: &Path) -> io::Result<u64> { Ok(m.dev()) }

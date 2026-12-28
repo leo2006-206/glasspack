@@ -151,6 +151,8 @@ pub type Id = (u64, u64);
 #[inline] pub fn id_at(p: &Path) -> io::Result<Id> { sys::id_at(p) }
 /// Of what `symlink_metadata` gave `m` for at the path `p`: a link itself. Linux knows it from `m` alone and never asks for the path; Windows has to open the file.
 #[inline] pub fn id_of(m: &Metadata, p: impl FnOnce() -> PathBuf) -> io::Result<Id> { sys::id_of(m, p) }
+/// Can only one name lead to what has this `Id`, but for other forms of it? False if nobody can tell.
+#[inline] pub fn one_name(m: &Metadata) -> bool { sys::one_name(m) }
 /// Is it that file? Asked for every file that is packed: Windows should look at what `m` tells first, and open only what may be it.
 #[inline] pub fn is(m: &Metadata, p: impl FnOnce() -> PathBuf, id: Id) -> bool { sys::is(m, p, id) }
 /// The first half of the `Id`: can a file be renamed from one place to the other?
