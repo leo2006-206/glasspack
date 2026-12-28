@@ -187,3 +187,11 @@ fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::colle
         let lost: Vec<_> = all.iter().filter(|s| !here.contains(*s) && !back.contains(*s)).collect(); if !lost.is_empty() { bad.push(format!("{} {k}: add ={c} {e} deleted and not back: {lost:?}; unpack ={u} {ue}", t.0.display())) } for d in ["d", "o"] { wipe(&t.at(d)) } } }
     assert!(bad.is_empty(), "{} of them:\n{}", bad.len(), bad.join("\n"));
 }
+/// A file has its own time after `unpack`, on every disk, as near as that can hold it (FAT32: two seconds); not that of the moment in which it was unpacked. Into a new folder, into one that is there, and one file alone.
+#[test] fn times_on_every_disk() {
+    use sys::Meta; let mut bad = vec![]; for t in tops("times") { let text = "a line of a log\n".repeat(200_000); let list = [("small", 1_700_000_000, "x\n"), ("empty", 1_600_000_000, ""), ("large", 1_500_000_000, &text[..]), ("d/in", 1_400_000_000, "y\n")];
+        let mut v: Vec<(&[u8], u32, (i64, u32), forge::What)> = list.iter().map(|(n, s, c)| (n.as_bytes(), 0o644, (*s, 0), File(c.as_bytes()))).collect(); v.push((b"d", 0o755, (1_300_000_000, 0), Folder)); t.put("x.glass", made(&v)); t.put("small.glass", made(&v[..1])); t.put("there/mine", "mine\n");
+        for (a, o) in [(&["unpack", "x.glass", "-o", "new"][..], "new"), (&["unpack", "x.glass", "-o", "there"], "there"), (&["unpack", "small.glass"], "")] { let (c, _, e) = t.run(a); assert_eq!(c, 0, "{e}");
+            for (n, s) in list.iter().map(|x| (x.0, x.1)).chain([("d", 1_300_000_000)]) { if o.is_empty() && n != "small" { continue } let is = fs::metadata(t.at(o).join(n)).unwrap().mtime(); if (is - s).abs() > 2 { bad.push(format!("{} {a:?}: {n} is {} s later than it was", t.0.display(), is - s)) } } } wipe(&t.at("new")); wipe(&t.at("there")) }
+    assert!(bad.is_empty(), "{} of them:\n{}", bad.len(), bad.join("\n"));
+}
