@@ -763,7 +763,7 @@ fn run(cli: Cli) -> Result<u8> {
             let l = limits.get()?; let dirs = |v: &[PathBuf]| v.iter().filter(|p| p.is_dir()).count();
             let one_kind = |v: &[PathBuf]| if v.len() > 2 && !matches!(dirs(v), n if n == 0 || n == v.len()) { Err(Error::new("usage", "a folder is compared with one archive, and here are several").fix("one archive and its whole folder: glass verify ARCHIVE FOLDER; one file: glass cat ARCHIVE FILE | cmp - FILE; all archives in folders: give only folders")) } else { Ok(()) };
             one_kind(&archives)?; let mut given = stars(archives)?; one_kind(&given)?; let dirs = dirs(&given); // as it was typed first: `ARCHIVE FOLDER *.log` means files in the archive
-            let named = |p: &Path| bytes(p).to_ascii_lowercase().ends_with(b".glass") || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && std::fs::File::open(p).is_ok_and(|f| glasspack::format::like_archive(&f).unwrap_or(false));
+            let named = |p: &Path| bytes(p).to_ascii_lowercase().ends_with(b".glass") || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && os::open_at_once(p).is_ok_and(|f| glasspack::format::like_archive(&f).unwrap_or(false));
             // one alone, or one and what it is compared with; two that are the wrong way round are told so below
             let pair = given.len() == 2 && dirs < 2 && (dirs == 1 || !named(&given[1]));
             if dirs > 0 && !pair {

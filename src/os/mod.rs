@@ -127,6 +127,11 @@ pub fn sync_dir(dir: &Path) { sys::sync_dir(dir) }
 
 /// Opens a file to read; if the name is that of a link, that is an error: the link is not followed. Never waits, as opening a pipe would. A file that others have open, even to write, can be opened as far as the system allows it.
 #[inline] pub fn open_itself(p: &Path) -> io::Result<File> { sys::open_itself(p) }
+/// The same, but a link is followed. What it is then stands in the metadata of the open file: somebody may have put a pipe there just now.
+#[inline] pub fn open_at_once(p: &Path) -> io::Result<File> { sys::open_at_once(p) }
+/// What something is that is neither a file nor a folder, in words: "a pipe".
+#[cfg(unix)] pub fn what(m: &Metadata) -> &'static str { sys::what(m) }
+#[cfg(windows)] pub fn what(_: &Metadata) -> &'static str { "a pipe or a device" }
 /// Opens a file that this run has made, to write; a link is not followed.
 #[inline] pub fn open_to_write(p: &Path) -> io::Result<File> { sys::open_to_write(p) }
 /// What is written through `f` does not change the time of the file any more: FAT32, exFAT and some ReFS do that only when the file is closed, and that may be after `set_time` by another handle. Unix: nothing to do.

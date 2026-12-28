@@ -288,6 +288,7 @@ fn itself(p: &Path, o: &mut OpenOptions) -> io::Result<File> {
     let g = o.open(p)?; if id(&f)? == id(&g)? { Ok(g) } else { Err(io::Error::other("it is a link")) } // read as every program does, so that its content is fetched
 }
 pub fn open_itself(p: &Path) -> io::Result<File> { itself(p, OpenOptions::new().read(true)) }
+pub fn open_at_once(p: &Path) -> io::Result<File> { File::open(p) }
 pub fn open_to_write(p: &Path) -> io::Result<File> { itself(p, OpenOptions::new().write(true)) }
 pub fn open_dir(p: &Path) -> io::Result<File> { open(p, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, false) }
 /// As `std::os::unix::fs::FileExt`. Every call has its own place, so threads do not disturb each other; but where the file stands for `Read` and `Write` is moved.

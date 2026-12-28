@@ -193,6 +193,17 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("length"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "touch -r d/a.log t; echo something else > d/a.log; touch -r t d/a.log"); assert!(c == 1 && o.contains("1 file is the same") && e.contains("a.log has changed since it was packed"), "{c} {o}{e}");
 }
 
+/// 49. A pipe is said to be one wherever it stands: typed, alone or not, behind a link; and if somebody puts it there in the moment after the program has looked.
+#[cfg(unix)] #[test] fn pipes_are_never_waited_for() {
+    let t = Dir::four("pipes"); sys::fifo(t.at("b/b.glass")); sys::symlink("b.glass", t.at("b/way.glass")).unwrap(); let _s = std::os::unix::net::UnixListener::bind(t.at("b/in/s.glass")).ok(); let it = "not ok, it is a pipe, not a file\n";
+    let (c, o, e) = within(t.cmd(&["verify", "b"])); assert!(c == 2 && list(&o).iter().filter(|x| x.1).count() == 4 && o.contains(&format!("b/b.glass: {it}")) && o.contains(&format!("b/way.glass: {it}")), "{c} {o}{e}"); if _s.is_some() { assert!(o.contains("b/in/s.glass: not ok, it is a socket, not a file\n"), "{o}") }
+    for a in [&["verify", "b/b.glass"][..], &["verify", "b/way.glass"], &["ls", "b/b.glass"], &["verify", "b/b.glass", "b/in"]] { let (c, o, e) = within(t.cmd(a)); assert!(c == 2 && o.is_empty() && e.contains("error[not-glass]: b/") && e.contains(".glass: it is a pipe, not a file"), "{a:?} {o}{e}") }
+    let (c, o, e) = within(t.cmd(&["verify", "b/z.glass", "b/b.glass", "b/a.glass"])); assert!(c == 2 && list(&o).iter().map(|x| x.1).eq([true, false, true]), "{o}{e}"); let (_, _, e) = t.run(&["verify", "/dev/null"]); assert!(e.contains("/dev/null: it is a device, not a file"), "{e}");
+}
+#[cfg(target_os = "linux")] #[test] fn a_pipe_that_comes_at_the_last_moment() {
+    let t = Dir::four("moment"); t.put("w.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nint open64(const char *p, int how, int mode) { static int (*real)(const char *, int, int); if (!real) real = dlsym(RTLD_NEXT, \"open64\"); size_t n = strlen(p); if (n >= 7 && !strcmp(p + n - 7, \"z.glass\")) { unlink(p); mkfifo(p, 0600); } return real(p, how, mode); }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "w.so", "w.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); let mut c = t.cmd(&["verify", "b"]); c.env("LD_PRELOAD", t.at("w.so")); let (c, o, e) = within(c); assert!(c == 2 && list(&o).len() == 4 && o.contains("b/z.glass: not ok, it is a pipe, not a file"), "{c} {o}{e}");
+}
 // These pass today: each was a line that could be taken out of the program, and no test failed.
 
 /// What is not on the disk yet cannot be forgotten, and would come from the memory: the writing to the disk has to end before that.
