@@ -152,3 +152,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("named"); t.put("d/a.log", "one\n"); t.put("d/skipped", "two\n"); sys::fifo(t.at("d/pipe")); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "echo other > d/skipped");
     assert!(c == 1 && o.contains("1 file is the same") && e.contains("skipped pipe: "), "{c} {o}{e}"); assert!(e.contains("skipped has changed since it was packed"), "2 files were packed, 1 is the same, and nobody says which one is not: {e}");
 }
+/// 52. An original that cannot be opened any more (other rights; on Windows another program that has it for itself) says nothing about the archive. It is called damaged and thrown away, and the user is sent to test the memory of the computer.
+#[cfg(target_os = "linux")] #[test] fn review_an_original_that_cannot_be_read_is_no_damage() {
+    if !sys::rights() { return } let t = Dir::new("unread"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify"], "chmod 0 d/a.log"); assert!(e.contains("a.log"), "{e}"); assert!(c != 0 && !e.contains("error[damaged]") && !e.contains("may be faulty"), "{c} {e}");
+}
