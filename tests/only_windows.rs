@@ -329,6 +329,10 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let t = Dir::new("r-version"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d"]); t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "d.glass", "d/App.log", "--force", "--delete-originals"]); let deleted = !t.at("d/app.log").exists(); let e = text(&t.run(&["unpack", "d.glass", "-o", "o"]).stderr);
     assert!(!deleted || t.get("o/app.log") == "new and longer\n", "add ={:?} deleted the new version, and unpack brings back {:?}: {e}", o.status.code(), t.get("o/app.log"));
 }
+/// `--at` with a folder in other letters: a file that `unpack` would leave out here, for another one has its place, is not deleted.
+#[test] fn review_a_folder_typed_in_other_letters() {
+    let t = Dir::new("r-at"); t.put("logs/new.log", "one\n"); t.ok(&["pack", "logs", "-o", "x.glass"]); t.ok(&["pack", "logs/new.log", "logs", "-o", "y.glass"]); t.put("b/new.log", "two\n"); let o = t.run(&["add", "y.glass", "b/new.log", "--at", "LOGS", "--delete-originals"]); let deleted = !t.at("b/new.log").exists(); let e = text(&t.run(&["unpack", "y.glass", "-o", "o"]).stderr); assert!(!deleted || skipped(&e).is_empty(), "add ={:?} deleted it, and unpack: {e}", o.status.code());
+}
 /// The same file by two ways, once in other letters: what `--exclude` leaves out by one of them stays, as it does where every file has only one name.
 #[test] fn review_exclude_in_other_letters() {
     let t = Dir::new("r-exclude"); t.put("d/a.log", "a\n"); t.put("d/b.log", "b\n"); let o = t.run(&["pack", "d", "D/A.LOG", "-o", "x.glass", "--exclude", "d/a.log", "--delete-originals"]); assert!(t.at("d/a.log").exists(), "={:?} {}", o.status.code(), text(&o.stderr));
@@ -401,4 +405,22 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     for t in &tops { for i in 0..4 { t.put(&format!("d/{i}"), noise(i, 200_000)) } t.ok(&["pack", "d"]); let whole = fs::read(t.at("d.glass")).unwrap(); let mut killed = 0;
         for i in 0..40u64 { fs::write(t.at("d.glass"), &whole).unwrap(); t.ok(&["rm", "d.glass", "3"]); let a: &[&str] = if i % 2 == 0 { &["compact", "d.glass"] } else { &["pack", "d", "--force"] }; let mut c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(i * 1500)); let _ = c.kill(); killed += (!c.wait().unwrap().success()) as usize; t.ok(&["verify", "d.glass"]); let ls = t.ok(&["ls", "d.glass"]); assert!(ls.starts_with("0\n1\n2\n"), "{i} {ls}") }
         println!("{}: {killed} killed, left: {:?}", t.0.display(), t.names(".")); t.ok(&["compact", "d.glass"]); t.ok(&["verify", "d.glass"]); }
+}
+/// Extended attributes of NTFS, where the Linux inside Windows keeps permissions: the archive has them not, so such a file is kept, as on the other systems.
+#[test] fn review_extended_attributes() {
+    #[link(name = "ntdll")] extern "system" { fn NtSetEaFile(h: *mut std::ffi::c_void, io: *mut [usize; 2], b: *const u8, n: u32) -> i32; }
+    let t = Dir::new("r-ea"); t.put("d/plain", "1\n"); t.put("d/marked", "2\n"); let mut b = vec![0u8; 5]; b.extend([6u8, 3, 0]); b.extend(b"MYNOTE\0abc"); b.resize(b.len().next_multiple_of(4), 0); let f = File::options().read(true).write(true).access_mode(0x10 | 0x8 | 0x10_0000).open(t.at("d/marked")).unwrap(); let r = unsafe { NtSetEaFile(std::os::windows::io::AsRawHandle::as_raw_handle(&f), &mut [0; 2], b.as_ptr(), b.len() as u32) }; assert_eq!(r, 0, "0x{r:x}"); drop(f);
+    let o = t.run(&["pack", "d", "--delete-originals"]); assert!(t.at("d/marked").exists() && text(&o.stderr).contains("kept marked"), "={:?} {}", o.status.code(), text(&o.stderr));
+}
+/// Which letters are one is known by a table of the system. The disk has a table of its own: both have to say the same, or `unpack` stops at a name that it took for free, or leaves one out that is.
+#[test] fn review_the_letters_of_each_disk() {
+    let mut tops = vec![Dir::new("r-letters")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-letters"); clean(&d); fs::create_dir_all(&d).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    let names: Vec<String> = (0x80..0x1_0000u32).filter_map(char::from_u32).filter(|c| c.to_uppercase().ne([*c]) || c.to_lowercase().ne([*c])).chain(['\u{1e9e}', '\u{df}', 'k', 's', 'i', '\u{10400}', '\u{10428}']).map(|c| c.to_string()).collect();
+    for t in &tops { let d = t.at("all"); fs::create_dir_all(&d).unwrap(); let no: std::collections::HashSet<usize> = glasspack::os::refused(&d, &mut names.iter().enumerate().map(|(i, n)| (i, n.as_bytes(), false))).into_iter().map(|x| x.0).collect(); let (mut free, mut taken) = (vec![], vec![]);
+        for (i, n) in names.iter().enumerate() { match File::create_new(d.join(n)) { Ok(_) => if no.contains(&i) { free.push(format!("{:x}", n.chars().next().unwrap() as u32)) }, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => if !no.contains(&i) { taken.push(format!("{:x}", n.chars().next().unwrap() as u32)) }, Err(e) => panic!("{n:?} {e}") } }
+        println!("{}: {} names, {} left out; free but left out: {} {:?}; taken but not seen: {} {:?}", t.0.display(), names.len(), no.len(), free.len(), &free[..free.len().min(20)], taken.len(), &taken[..taken.len().min(20)]); if free.len() + taken.len() > 0 { bad.push(t.0.display().to_string()) } } assert!(bad.is_empty(), "{bad:?}");
+}
+/// An archive by way of a link to it: the archive is changed and made small, and the link stays one.
+#[test] fn review_an_archive_behind_a_link() {
+    let t = Dir::new("r-behind"); t.put("d/a", "a\n"); t.put("e", "e\n"); t.put("deep/in/x", ""); t.ok(&["pack", "d", "-o", "deep/in/d.glass"]); symlink("deep/in/d.glass", t.at("l.glass")).unwrap(); t.ok(&["add", "l.glass", "e"]); t.ok(&["rm", "l.glass", "a"]); t.ok(&["compact", "l.glass"]); assert!(fs::symlink_metadata(t.at("l.glass")).unwrap().is_symlink()); assert_eq!(t.ok(&["ls", "deep/in/d.glass"]), "e\n"); assert_eq!(t.names("deep/in"), ["d.glass", "x"]);
 }

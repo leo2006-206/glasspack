@@ -243,6 +243,10 @@ fn accents_on(kind: &str, t: &Dir) {
     let t = Dir::new("r-version"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d"]); t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "d.glass", "d/App.log", "--force", "--delete-originals"]); let deleted = !t.at("d/app.log").exists(); let e = text(&t.run(&["unpack", "d.glass", "-o", "o"]).stderr);
     assert!(!deleted || t.get("o/app.log") == "new and longer\n", "add ={:?} deleted the new version, and unpack brings back {:?}: {e}", o.status.code(), t.get("o/app.log"));
 }
+/// `--at` with a folder in other letters: a file that `unpack` would leave out here, for another one has its place, is not deleted.
+#[test] fn review_a_folder_typed_in_other_letters() {
+    let t = Dir::new("r-at"); t.put("logs/new.log", "one\n"); t.ok(&["pack", "logs", "-o", "x.glass"]); t.ok(&["pack", "logs/new.log", "logs", "-o", "y.glass"]); t.put("b/new.log", "two\n"); let o = t.run(&["add", "y.glass", "b/new.log", "--at", "LOGS", "--delete-originals"]); let deleted = !t.at("b/new.log").exists(); let e = text(&t.run(&["unpack", "y.glass", "-o", "o"]).stderr); assert!(!deleted || skipped(&e).is_empty(), "add ={:?} deleted it, and unpack: {e}", o.status.code());
+}
 /// The same file by two ways, once in other letters: what `--exclude` leaves out by one of them stays, as it does where every file has only one name.
 #[test] fn review_exclude_in_other_letters() {
     let t = Dir::new("r-exclude"); t.put("d/a.log", "a\n"); t.put("d/b.log", "b\n"); let o = t.run(&["pack", "d", "D/A.LOG", "-o", "x.glass", "--exclude", "d/a.log", "--delete-originals"]); assert!(t.at("d/a.log").exists(), "={:?} {}", o.status.code(), text(&o.stderr));
