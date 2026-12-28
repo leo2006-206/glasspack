@@ -147,3 +147,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("grew"); t.put("d/a.log", "one\n"); t.put("d/later.log", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "echo important >> d/later.log"); assert!(matches!(c, 0 | 1), "{c} {e}"); assert_eq!(t.ok(&["cat", "d.glass", "later.log"]), "");
     assert_eq!(t.run(&["verify", "d.glass", "d"]).0, 1); assert!(e.contains("later.log") || o.contains("later.log"), "exit code {c}, and all that is said: {o}{e}");
 }
+/// 51. A file that changed after packing is not named if another message begins with its name and a space, here "skipped pipe: ...".
+#[cfg(target_os = "linux")] #[test] fn review_every_changed_file_is_named() {
+    let t = Dir::new("named"); t.put("d/a.log", "one\n"); t.put("d/skipped", "two\n"); sys::fifo(t.at("d/pipe")); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "echo other > d/skipped");
+    assert!(c == 1 && o.contains("1 file is the same") && e.contains("skipped pipe: "), "{c} {o}{e}"); assert!(e.contains("skipped has changed since it was packed"), "2 files were packed, 1 is the same, and nobody says which one is not: {e}");
+}
