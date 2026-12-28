@@ -39,7 +39,13 @@ fn seed(n: u64) -> Rng { Rng(n + 1_000_003 * std::env::var("FUZZ").ok().and_then
 
 fn random(n: u64) { random_on(n, "zstd:1") }
 fn random_on(n: u64, backend: &str) {
-    let (mut r, mut w) = (seed(n), Worker::new(&Backend::parse(backend).unwrap()).unwrap()); let mut shaped = 0;
+    let shaped = blocks(seed(n), backend);
+    // `small` packs both forms in full, and in such short blocks the plain one mostly wins
+    assert!(shaped > 5 || backend == "small" && (shaped > 0 || std::env::var_os("FUZZ").is_some()), "the transform was hardly used: {shaped}");
+}
+/// Every block comes back, and a damaged one gives no more than its length. Returns for how many the transform was used.
+fn blocks(mut r: Rng, backend: &str) -> usize {
+    let mut w = Worker::new(&Backend::parse(backend).unwrap()).unwrap(); let mut shaped = 0;
     for _ in 0..150 {
         let (b, breaks) = block(&mut r); let class = if r.below(3) == 0 { CLASSES[r.below(6)] } else { classify(&b) };
         let p = round_trip(&mut w, &b, &breaks, class); shaped += p[0] as usize;
@@ -50,9 +56,10 @@ fn random_on(n: u64, backend: &str) {
             let _ = w.unpack(&q, b.len(), &mut out); assert!(out.len() <= b.len() + 1);
         }
     }
-    // `small` packs both forms in full, and in such short blocks the plain one mostly wins
-    assert!(shaped > 5 || backend == "small" && (shaped > 0 || std::env::var_os("FUZZ").is_some()), "the transform was hardly used: {shaped}");
+    shaped
 }
+/// `random_small` with FUZZ=328702, found on a real Windows 11: `small` takes the plain form for all 150 blocks. That is allowed, for it is the smaller one, and everything comes back; with zstd the same blocks do get their shapes.
+#[test] fn random_small_all_plain() { let r = || Rng(8 + 1_000_003 * 328_702); let n = blocks(r(), "small"); println!("small: {n}"); assert!(blocks(r(), "zstd:1") > 5) }
 #[test] fn random_1() { random(1) }
 #[test] fn random_2() { random(22) }
 #[test] fn random_3() { random(333) }
