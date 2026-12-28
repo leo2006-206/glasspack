@@ -249,7 +249,7 @@ def one(program, path, a, t, old, say):
         else: said.remove(l)
     names = {n.rsplit(b"/", i)[0] for n in [*want, *(folders or {})] for i in range(n.count(b"/") + 1)} - set(out); meet = SYSTEM != "linux" and len({one_name(n) for n in names if not cannot(n)}) < len([n for n in names if not cannot(n)])
     said = [l for l in said if not (meet and l.startswith("this disk takes the folders "))]
-    said = [l for l in said if not re.fullmatch(r"unpacked \d+%, [\d.]+ of [\d.]+ \w+", l)] # how far it is, on a slow computer
+    said = [l for l in said if not re.fullmatch(r"unpacked \d+%, [\d.]+ of [\d.]+ \w+(, finishing|, about [\d.]+ (s|min|h) left)?", l)] # how far it is, on a slow computer
     if said: say("unpack said more than it had to:", said)
     p = run(program, "verify", path, o, "--json", codes=(0, 1)); v = json.loads(p.stdout.splitlines()[-1])
     if p.returncode != (1 if left else 0) or (v["missing"], v["changed"], v["new"], v["unread"], v["touched"]) != (left, 0, 0, 0, 0): say("verify with the folder: exit code", p.returncode, v, "and", left, "stayed out")
