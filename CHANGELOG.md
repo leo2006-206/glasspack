@@ -11,7 +11,7 @@ New on every system:
 - In patterns, `?` and `[...]` stand for one letter, also if it is more than one byte: `'caf?.txt'` finds `café.txt`. This also holds for `glass rm` and `--exclude`, so there such a pattern can fit more files than before.
 - `--delete-originals` keeps a file whose path is too long to be unpacked in the same place, and says so.
 - Python: a Ctrl-C while `.pandas()` or `.arrow()` loads pandas or pyarrow for the first time is no longer lost now and then.
-- `glass query --avg`, `--std` and `--percentile` are right for very large and very small numbers too. Before, sums and distances beyond about 1.8e308 gave `inf`, `NaN` or a percentile outside of the values, `--std` did so from about 1e154 on, and was 0 below about 1e-162. `--avg` no longer loses small numbers beside large ones that cancel out.
+- `glass query --avg`, `--std` and `--percentile` are right for very large and very small numbers too. Before, sums and distances beyond about 1.8e308 gave `inf`, `NaN` or a percentile outside of the values, `--std` did so from about 1e154 on, and was 0 below about 1e-162. (A deviation that is itself beyond 1.8e308 stays `inf`.) `--avg` no longer loses small numbers beside large ones that cancel out.
 
 ## 0.1.0
 

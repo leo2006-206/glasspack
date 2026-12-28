@@ -158,6 +158,8 @@ mod tests {
             let mut v = v; for _ in 0..v.len() { v.rotate_left(1); assert_eq!(avg(&v), want, "{v:?}"); v.reverse(); assert_eq!(avg(&v), want, "{v:?}"); v.swap(0, 1) }
         }
     }
+    /// The one thing that is still not a number, as CHANGELOG says: a deviation that no float can hold.
+    #[test] fn beyond_a_float() { let mut a = Acc::default(); for x in [1.7e308, -1.7e308] { a.add(x) } assert_eq!((a.get(What::Avg), a.get(What::Std)), (Some(0.), Some(f64::INFINITY))) }
     /// What such sums take counts for `--memory`.
     #[test] fn odd_sums_are_counted() {
         let s = Stats { list: vec![], cols: vec![(0, false)] }; let grown = |t: &'static str| { let mut g = Groups::new(&s, 1 << 20); let n = g.open(); let was = g.held(); for _ in 0..9 { g.add(n, [(Kind::Text, t.as_bytes())].into_iter(), 0).unwrap() } g.held() - was }; assert_eq!((grown("0.1"), grown("1e300")), (0, 200));

@@ -229,6 +229,11 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     t.hurt("b/a.glass"); let (_, o, e) = t.run(&["verify", "gone.glass", "b/a.glass", "b/z.glass"]); assert!(e.contains("error[damaged]: 2 of 3 archives are not ok: gone.glass, b/a.glass; 1 of them could not be looked at") && e.replace('"', "").contains("fix: what is wrong, and what can be saved: glass verify b/a.glass"), "{o}{e}");
     let (_, _, e) = t.run(&["verify", "b"]); assert!(e.contains("1 of 4 archives is not ok: b/a.glass\n"), "{e}");
 }
+/// The help says what the last line holds, and it does.
+#[test] fn the_first_three_and_how_many_more() {
+    let t = Dir::four("words"); let h = t.ok(&["verify", "--help"]).split_whitespace().collect::<Vec<_>>().join(" "); assert!(h.contains("the last line names the first three, and says how many more there are") && h.contains("links to folders are not followed, but named"), "{h}"); for n in 0..5 { t.put(&format!("c/{n}.glass"), "no archive") }
+    let (_, _, e) = t.run(&["verify", "c", "b"]); assert!(e.contains("5 of 9 archives are not ok: c/0.glass, c/1.glass, c/2.glass, ... and 2 more\n"), "{e}"); fs::remove_file(t.at("c/3.glass")).unwrap(); fs::remove_file(t.at("c/4.glass")).unwrap(); let (_, _, e) = t.run(&["verify", "c", "b"]); assert!(e.contains("3 of 7 archives are not ok: c/0.glass, c/1.glass, c/2.glass\n"), "{e}");
+}
 /// 60, with a program as compressor that this user has not allowed.
 #[cfg(unix)] #[test] fn a_command_that_is_not_allowed_here() {
     let t = Dir::four("command"); t.put("home/glasspack/config.toml", "[commands]\n\"gzip -1\" = \"gzip -d\"\n"); t.ok(&["pack", "3.log", "-o", "b/own.glass", "--backend", "cmd:gzip -1"]); t.ok(&["verify", "b"]); fs::remove_file(t.at("home/glasspack/config.toml")).unwrap();
