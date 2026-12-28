@@ -98,7 +98,10 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
 
 const ODD: [&str; 26] = ["a", "A", "\u{e9}", "\u{c9}", "e\u{301}", "E\u{301}", "\u{e1}", "\u{df}", "SS", "ss", "\u{1e9e}", "i", "I", "\u{130}", "\u{131}", "k", "\u{212a}", "\u{3c3}", "\u{3c2}", "\u{3a3}", "a long file name.txt", "ALONGF~1.TXT", "ALONGF~1", "a long folder", "\u{fb01}", "fi"];
 /// `clean`, also where macOS does not delete each name that it gives itself (ExFAT).
-fn wipe(p: &Path) { let _ = glasspack::os::remove_dir_all(p); clean(p); assert!(fs::symlink_metadata(p).is_err(), "{} is still there", p.display()) }
+fn wipe(p: &Path) {
+    fn all(d: &Path, v: &mut Vec<String>) { for e in fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); v.push(format!("{p:?} there: {:?}, deleted: {:?}", fs::symlink_metadata(&p).map(|m| m.is_dir()), glasspack::os::remove_file(&p))); all(&p, v) } }
+    let r = glasspack::os::remove_dir_all(p); clean(p); if fs::symlink_metadata(p).is_ok() { let mut v = vec![]; all(p, &mut v); panic!("{} is still there: {r:?} {v:#?}", p.display()) }
+}
 fn dice(x: &mut u64, n: usize) -> usize { *x ^= *x << 13; *x ^= *x >> 7; *x ^= *x << 17; (*x >> 20) as usize % n }
 fn tops(name: &str) -> Vec<Dir> { let mut v = vec![Dir::new(name)]; for d in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = Path::new(d).join(format!("glass-{name}")); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); v.push(Dir(d)) } v }
 /// All files below, by what they hold.
