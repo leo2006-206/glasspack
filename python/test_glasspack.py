@@ -327,6 +327,9 @@ class Changing(Case):
         """57. "with `verify` also verified", says the text of `pack`; not if `delete_originals` stands beside it, and then nothing says whether anything was compared."""
         put(f"{self.d}/s/a.log", "x\n"); r = glasspack.pack(f"{self.d}/s", verify=True, delete_originals=True); self.assertEqual(r.get("verified"), 1, r)
         put(f"{self.d}/t/a.log", "x\n"); os.mkfifo(f"{self.d}/t/pipe"); r, n = self.notes(glasspack.pack, f"{self.d}/t", verify=True, delete_originals=True); self.assertEqual((r["files"], r.get("verified")), (1, 1), (r, n))
+    def test_review_verify_very_many(self):
+        """58. A list as long as that of the user who asked for this (37,766 archives) does not fit in a command line; then the error says that glasspack does not run, and to install it again."""
+        put(f"{self.d}/one.log", "x\n"); a = f"{self.d}/{'n' * 60}.glass"; glasspack.pack(f"{self.d}/one.log", a); self.assertEqual(glasspack.verify([a] * 40_000), {"ok": True, "archives": 40_000, "files": 40_000, "bytes": 80_000})
     def test_boolean(self): self.assertEqual([c["types"] for c in self.make({"a.jsonl": '{"a":true}\n{"a":false}\n'}).schema("a.jsonl")], [["boolean"]])
     def test_compact_repairs(self):
         """A damaged list of files: reading works, changing does not, `compact` repairs it in place, and not if a block is damaged too."""
