@@ -411,28 +411,31 @@ unsafe fn entries(acl: *const ACL) -> Vec<Entry> {
     } v
 }
 /// What a new file, or folder, would get in the folder of this one.
-fn usual(p: &Path, dir: bool) -> io::Result<Vec<Entry>> {
+fn usual(p: &Path, dir: bool, owner: Option<&[u64]>) -> io::Result<Vec<Entry>> {
     let up = p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); let from = security(&open(up, READ_CONTROL, false)?, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?;
     unsafe {
         let mut t = null_mut(); done(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t))?; let t = File::from_raw_handle(t as _); let map = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: FILE_ALL_ACCESS };
-        let mut new: PSECURITY_DESCRIPTOR = null_mut(); done(CreatePrivateObjectSecurityEx(from.as_ptr() as _, null_mut(), &mut new, null(), dir as i32, SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK, h(&t), &map))?;
+        let mut new: PSECURITY_DESCRIPTOR = null_mut(); done(CreatePrivateObjectSecurityEx(from.as_ptr() as _, owner.map_or(null_mut(), |o| o.as_ptr() as _), &mut new, null(), dir as i32, SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK, h(&t), &map))?;
         let v = list_of(new).map(|l| entries(l)); DestroyPrivateObjectSecurity(&raw mut new); Ok(v.unwrap_or_default())
     }
 }
 /// The entries of a list. None: there is no list, and everybody may do everything.
 unsafe fn list_of(d: PSECURITY_DESCRIPTOR) -> Option<*mut ACL> { let (mut acl, mut is, mut x) = (null_mut::<ACL>(), 0, 0); (GetSecurityDescriptorDacl(d, &mut is, &mut acl, &mut x) != 0 && is != 0 && !acl.is_null()).then_some(acl) }
+/// Does it belong to this user, or to a group of this user? The descriptor holds the owner.
+fn ours(d: &[u64]) -> bool { let (mut o, mut x, mut is) = (null_mut(), 0, 0); unsafe { GetSecurityDescriptorOwner(d.as_ptr() as PSECURITY_DESCRIPTOR, &mut o, &mut x) != 0 && !o.is_null() && CheckTokenMembership(null_mut(), o, &mut is) != 0 && is != 0 } }
 /// Does it hold more than what a new one in its place would get? Entries that came from a folder mostly say so; on some disks they do not, and have to be compared.
-fn of_its_own(list: &[u64], p: &Path, dir: bool) -> io::Result<bool> {
+fn of_its_own(f: &File, list: &[u64], p: &Path, dir: bool) -> io::Result<bool> {
     let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if unsafe { GetSecurityDescriptorControl(d, &mut control, &mut x) } != 0 && control & SE_DACL_PROTECTED != 0 { return Ok(true) }
     let Some(l) = (unsafe { list_of(d) }) else { return Ok(true) }; let mut v = unsafe { entries(l) }; v.retain(|e| e.1 as u32 & INHERITED_ACE == 0); if v.is_empty() { return Ok(false) }
-    let new = usual(p, dir)?; Ok(v.iter().any(|e| !new.iter().any(|n| (n.0, n.1 & !(INHERITED_ACE as u8), n.2, &n.3) == (e.0, e.1, e.2, &e.3))))
+    // the owner has an entry too, which does not say so; and who comes by the network can be another owner here, such as the group of administrators
+    let mut new = usual(p, dir, None)?; if let Some(o) = security(f, OWNER_SECURITY_INFORMATION).ok().filter(|o| ours(o)) { new.extend(usual(p, dir, Some(&o))?) } Ok(v.iter().any(|e| !new.iter().any(|n| (n.0, n.1 & !(INHERITED_ACE as u8), n.2, &n.3) == (e.0, e.1, e.2, &e.3))))
 }
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {
     let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
     match streams(p) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has more than its content ({}), which the archive cannot keep", v.iter().map(|s| s.trim_start_matches(':').trim_end_matches(":$DATA")).collect::<Vec<_>>().join(", "))), Err(e) => return Some(format!("its streams cannot be read: {e}")) }
     if m.is_dir() && open(p, 0, true).is_ok_and(|f| tells_apart(&f)) { return Some("it tells upper and lower case apart, which the archive cannot keep".into()) }
     match open(p, FILE_READ_EA, true).and_then(|f| attributes(&f)) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has extended attributes ({}), which the archive cannot keep", v.join(", "))), Err(e) => return Some(format!("its extended attributes cannot be read: {e}")) }
-    match open(p, READ_CONTROL, true).and_then(|f| access(&f)).and_then(|l| l.map_or(Ok(false), |l| of_its_own(&l, p, m.is_dir()))) { Ok(true) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(false) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
+    match open(p, READ_CONTROL, true).and_then(|f| access(&f)?.map_or(Ok(false), |l| of_its_own(&f, &l, p, m.is_dir()))) { Ok(true) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(false) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
 }
 pub fn special_link(p: &Path) -> Option<String> {
     if open(p, 0, true).ok().and_then(|f| leads(&f)) == Some(JUNCTION) { return Some("it is a junction, and unpack would make a link of it".into()) }
