@@ -124,5 +124,7 @@ mod tests {
         for v in [vec![1., 2., 4.], vec![1e149, -3e149, 2.5e149], vec![0.1; 9]] { let (a, k) = (of(&v), 2f64.powi(40)); let b = of(&v.iter().map(|x| x * k).collect::<Vec<_>>()); for w in [What::Avg, What::Std, What::At(3300)] { assert_eq!(a.get(w).unwrap() * k, b.get(w).unwrap(), "{v:?} {w:?}") } } // the same digits on both ways
         let mut last = f64::MIN; let a = of(&[-m, -1e300, 0., 1e300, m]); for p in 0..=10_000 { let x = a.get(What::At(p)).unwrap(); assert!(x.is_finite() && x >= last, "{p}: {x} after {last}"); last = x }
     }
+    /// From the third hostile review, 54: 0.1.0 gives 3.3333333333333334e-151. Times 2^-600 a value under about 1e-143 is nothing, and where the large ones cancel out, it was all there was.
+    #[test] fn review_small_beside_far() { let mut a = Acc::default(); for x in [1e200, -1e200, 1e-150] { a.add(x) } assert_eq!(a.get(What::Avg), Some(1e-150 / 3.)) }
     #[test] fn in_text() { for (x, t) in [(0., "0"), (-0., "0"), (5., "5"), (0.1 + 0.2, "0.30000000000000004"), (1e16, "1e16"), (1e-5, "1e-5"), (0.0001, "0.0001"), (-2.5e-300, "-2.5e-300"), (123456789012345., "123456789012345")] { assert_eq!(text(x), t) } }
 }
