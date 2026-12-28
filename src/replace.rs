@@ -63,10 +63,10 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         lost.entry(k).or_insert_with(|| os::refused(&near.join(format!(".glass-new-{}", std::process::id())), &mut all()).into_iter().collect());
     } }
     let elsewhere: HashMap<usize, String> = os::one_elsewhere(&mut all()).into_iter().collect();
-    // Too long with the folders in which `unpack` works: in the same place, or in a folder with the name of the archive beside it.
+    // Too long with the folders in which `unpack` works: in the same place, by its whole path as `unpack` takes a folder that is there, or in one with the name of the archive beside it.
     let mut far: HashMap<usize, String> = HashMap::new(); if os::PATHS_END {
         let mut at: HashMap<(&Path, bool), Vec<usize>> = HashMap::new(); for (i, &n) in items.iter().zip(&found) { let r = scan.root(i).1; at.entry((&r.base, r.start.as_os_str().is_empty())).or_default().push(n) }
-        for ((base, whole), v) in at { let base = here(base); let beside = if whole { base.parent().map_or(PathBuf::from("."), here) } else { base.clone() }.join(archive.file_stem().unwrap_or_default());
+        for ((base, whole), v) in at { let base = here(base); let base = os::real(&base).unwrap_or(base); let beside = if whole { base.parent().map_or(PathBuf::from("."), here) } else { base.clone() }.join(archive.file_stem().unwrap_or_default());
             for to in [base, beside] { far.extend(os::refused(&to, &mut v.iter().map(|&n| (n, ix.path(&ix.entries[n]), ix.entries[n].kind == Kind::Dir)).filter(|x| to.as_os_str().len() + x.1.len() > 143 /* less is enough on every disk */))) } }
     }
     let lost = |i: &Item, n: usize| rule.get(&scan.root(i).0).and_then(|k| lost[k].get(&n)).or_else(|| far.get(&n)).map(|why| format!("here unpack would leave it out: {why}")).or_else(|| elsewhere.get(&n).map(|other| format!("unpack would make only one of it and {other} in another place")));

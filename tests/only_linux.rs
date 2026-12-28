@@ -33,6 +33,18 @@ fn program() -> std::ffi::OsString { std::env::var_os("GLASS_BIN").unwrap_or(env
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 fn noise(seed: u64, n: usize) -> String { let mut x = seed + 88172645463325252; (0..n / 17).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; format!("{x:016x}\n") }).collect() }
 
+/// 4. Two inputs, one with a path that is nearly too long: `--delete-originals` keeps it, or it comes back both ways, in a new folder with the name of the archive and in the same place (`-o .`, which is a much longer path). One that is far from that goes, as always.
+#[test] fn long_paths_come_back_or_stay() {
+    let t = Dir::new("far"); let mut bad = vec![]; let (mut kept, mut gone) = (0, 0); let deep = |top: &str| Command::new("find").args([top, "-type", "f", "-name", "fff*"]).current_dir(&t.0).output().is_ok_and(|o| !o.stdout.is_empty()); let whole = fs::canonicalize(&t.0).unwrap().as_os_str().len();
+    let most = libc::PATH_MAX as usize - 1; for name in ["x", "an-archive-with-a-longer-name"] { let glass = format!("{name}.glass"); for n in [3000, most - whole - 70, most - whole - 30, most - whole - 22, most - whole - 10, most - 60, most - 40, most - 23, most - 15, most - 3] { // longer ones `pack` cannot read
+        for (way, top) in [(&[][..], &format!("{name}/d")[..]), (&["-o", "."], "d")] {
+        let mut parts = vec!["d".to_string()]; let mut left = n - 2; while left > 251 { parts.push("p".repeat(200)); left -= 201 } t.put("z", "z\n");
+        assert!(Command::new("python3").args(["-c", "import os,sys\nfor p in sys.argv[1].split('/'): os.makedirs(p,exist_ok=True); os.chdir(p)\nopen(sys.argv[2],'w').write('deep\\n')", &parts.join("/"), &"f".repeat(left)]).current_dir(&t.0).status().unwrap().success());
+        let o = t.run(&["pack", "d", "z", "-o", &glass, "--delete-originals"]); let e = text(&o.stderr); let end = |e: &str| e.chars().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect::<String>(); assert!(!t.at("z").exists(), "{}", end(&e));
+        if deep("d") { kept += 1; if n == 3000 || o.status.code() != Some(1) || !e.contains("kept d/") { bad.push(format!("{n} {way:?}: kept, ={:?} {}", o.status.code(), end(&e))) } } else { gone += 1; let u = t.run(&[&["unpack", &glass], way].concat()); if u.status.code() != Some(0) || !deep(top) { bad.push(format!("{n} {way:?}: deleted, and not back ={:?} {}", u.status.code(), end(&text(&u.stderr)))) } }
+        assert!(Command::new("rm").args(["-rf", "d", "z", name, &glass]).current_dir(&t.0).status().unwrap().success())
+    } } } assert!(bad.is_empty() && kept > 0 && gone > 0, "kept {kept}, gone {gone}: {bad:#?}");
+}
 /// 2. Whatever other systems think of a name, here all come back: into a new folder, into one that is there, and one by one.
 #[test] fn names_of_every_kind() {
     let t = Dir::new("names"); let names = ["a\\b", "C:x", "a:b", "*", "?", "<>|\"", "line\nbreak", "\r", "\x01\x1b[31m\x7f", "dot.", "dots..", "space ", " space", "CON", "con.txt", "NUL", "COM1", "COM\u{b9}", "..x", "...", "File", "file", "FILE", "e\u{301}", "\u{e9}", "-x", "--", "~", "$HOME", "'", "\u{feff}", "\u{202e}x", "\u{fffd}"];
