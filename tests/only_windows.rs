@@ -435,13 +435,34 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let t = Dir::new("r-both"); fs::create_dir(t.at("d")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("d").display())).status.success() { println!("no folders here that tell case apart: not tested"); return } t.put("d/File", "1\n"); t.put("d/file", "2\n"); assert_eq!(t.names("d").len(), 2);
     let o = t.run(&["pack", "d", "--delete-originals"]); if t.at("d/File").exists() && t.at("d/file").exists() { return } let u = t.run(&["unpack", "d.glass"]); assert_eq!((u.status.code(), t.names("d").len()), (Some(0), 2), "pack ={:?} {}, unpack: {}", o.status.code(), text(&o.stderr), text(&u.stderr));
 }
-/// `unpack` would make a link of a junction: with `--delete-originals` it stays, and it is named. No test noticed when it was deleted.
+/// `unpack` would make a link of a junction: with `--delete-originals` it stays, and why is said. No test noticed when that was not looked at.
 #[test] fn review_a_junction_stays() {
-    let t = Dir::new("r-junction"); t.put("out/x", "x\n"); t.put("d/f", "f\n"); t.junction("d/junction", "out"); let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr);
-    assert!(fs::symlink_metadata(t.at("d/junction")).is_ok(), "the junction was deleted: ={:?} {e}", o.status.code()); assert!(e.contains("junction"), "{e}"); assert_eq!(t.get("out/x"), "x\n"); assert!(!t.at("d/f").exists());
+    let t = Dir::new("r-jct"); t.put("out/x", "x\n"); t.put("d/f", "f\n"); t.junction("d/jump", "out"); let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr); println!("{e}");
+    assert!(fs::symlink_metadata(t.at("d/jump")).is_ok(), "it was deleted: ={:?} {e}", o.status.code()); assert!(e.contains("jump") && e.contains("a junction"), "{e}"); assert_eq!(t.get("out/x"), "x\n"); assert!(!t.at("d/f").exists());
 }
 /// A virus scanner or the search of Windows has the archive open for a moment, so that it cannot be replaced: that is waited for. No test noticed when it was not.
 #[test] fn review_an_archive_that_is_held_for_a_moment() {
     let t = Dir::new("r-moment"); t.put("d/a", "a\n"); t.put("d/b", "b\n");
     for a in [&["compact", "d.glass"][..], &["pack", "d", "--force"]] { t.ok(&["pack", "d", "--force"]); t.ok(&["rm", "d.glass", "b"]); let f = File::options().read(true).share_mode(3).open(t.at("d.glass")).unwrap(); let wait = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(500)); drop(f) }); let o = t.run(a); wait.join().unwrap(); assert_eq!(o.status.code(), Some(0), "{a:?} {}", text(&o.stderr)); t.ok(&["verify", "d.glass"]); }
+}
+/// The last file cannot be put in its place: all is taken back, and files in two folders that this disk calls the same are not taken for those of somebody else. No test noticed when they were.
+#[test] fn review_all_is_taken_back() {
+    let t = Dir::new("r-undo"); t.put("x.glass", made(&[(b"LOGS/x", 0o644, T, File_(b"1\n")), (b"logs/y", 0o644, T, File_(b"2\n")), (b"z/f", 0o644, T, File_(b"3\n"))])); fs::create_dir_all(t.at("there/z")).unwrap(); let z = t.at("there/z").display().to_string().replace('/', "\\"); assert!(t.shell(&format!("icacls \"{z}\" /deny *S-1-1-0:(WD,AD)")).status.success());
+    let o = t.run(&["unpack", "x.glass", "-o", "there"]); let e = text(&o.stderr); assert!(t.shell(&format!("icacls \"{z}\" /remove:d *S-1-1-0")).status.success()); let left: Vec<_> = fs::read_dir(t.at("there")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); assert!(o.status.code() == Some(2) && !e.contains("meanwhile") && left == ["z"], "={:?} {left:?} {e}", o.status.code());
+}
+/// The system deletes what is not complete however the program ends: on NTFS nothing is left, also when it is killed. No test noticed when it was.
+#[test] fn review_nothing_is_left_on_ntfs() {
+    let t = Dir::new("r-ntfs"); let top = t.0.display().to_string(); let fs_ = text(&t.shell(&format!("fsutil fsinfo volumeinfo {}\\", &top[..2])).stdout); if !fs_.contains("NTFS") { println!("no NTFS here: not tested"); return } let how = t.slowly(); let names = t.names("");
+    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none(), "too quick for this test"); assert!(t.names("").iter().any(|n| n.starts_with("d.glass.partial-"))); c.kill().unwrap(); c.wait().unwrap(); std::thread::sleep(Duration::from_millis(500)); assert_eq!(t.names(""), names);
+}
+/// What reads a file must not go through a link that was put in its place a moment ago. No test noticed when it did.
+#[test] fn review_the_file_itself_is_opened() {
+    let t = Dir::new("r-itself"); t.put("out/x", "x\n"); symlink("out/x", t.at("file")).unwrap(); symlink("out", t.at("folder")).unwrap(); t.junction("jump", "out"); assert!(glasspack::os::open_itself(&t.at("out/x")).is_ok()); for n in ["file", "folder", "jump"] { assert!(glasspack::os::open_itself(&t.at(n)).is_err(), "{n}") }
+}
+/// What Windows says when a disk cannot read a sector. No test noticed when it was not known.
+#[test] fn review_errors_of_a_bad_disk() { for (n, bad) in [(23, true), (27, true), (1117, true), (2, false), (5, false), (32, false), (38, false)] { assert_eq!(glasspack::os::bad_spot(&std::io::Error::from_raw_os_error(n)), bad, "{n}") } }
+/// A name for a new archive that Windows would change or take for something else: refused, and nothing is written. No test noticed when it was not.
+#[test] fn review_names_for_a_new_archive() {
+    let t = Dir::new("r-new"); t.put("d/a", "a\n"); let names = t.names(""); let mut bad = vec![];
+    for n in ["x.glass.", "x.glass ", "x.glass:s", "con.glass", "nul", "aux.glass"] { for a in [&["pack", "d", "-o", n][..], &["pack", "d", "-o", n, "--force"]] { let o = t.run(a); let now = t.names(""); if o.status.code() != Some(2) || !text(&o.stderr).contains("error[name]") || now != names { bad.push(format!("{a:?} ={:?} {now:?} {}", o.status.code(), text(&o.stderr))) } } } assert!(bad.is_empty(), "{bad:#?}");
 }

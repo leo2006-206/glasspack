@@ -278,3 +278,8 @@ fn accents_on(kind: &str, t: &Dir) {
         let done = done.into_inner().unwrap(); eprintln!("{top}: {} added", done.len()); t.ok(&["verify", &a]); let ls = t.ok(&["ls", &a]); for n in &done { assert!(ls.lines().any(|l| l == n), "{top}: add said that {n} is in the archive, and it is not") } assert!(done.len() > 10, "{top}: {}", done.len());
     }
 }
+/// The last file cannot be put in its place: all is taken back, and files in two folders that this disk calls the same are not taken for those of somebody else. No test noticed when they were.
+#[test] fn review_all_is_taken_back() {
+    let t = Dir::new("r-undo"); t.put("x.glass", made(&[(b"LOGS/x", 0o644, T, File(b"1\n")), (b"logs/y", 0o644, T, File(b"2\n")), (b"z/f", 0o644, T, File(b"3\n"))])); fs::create_dir_all(t.at("there/z")).unwrap(); let z = t.at("there/z"); fs::set_permissions(&z, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    let o = t.run(&["unpack", "x.glass", "-o", "there"]); let e = text(&o.stderr); fs::set_permissions(&z, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap(); let left: Vec<_> = fs::read_dir(t.at("there")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); assert!(o.status.code() == Some(2) && !e.contains("meanwhile") && left == ["z"], "={:?} {left:?} {e}", o.status.code());
+}
