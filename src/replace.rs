@@ -74,7 +74,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         if i.kind != Kind::Dir && !ours() { r.kept.push(format!("kept {} and what comes after it: {} is no longer the archive that was compared", String::from_utf8_lossy(scan.path(i)), archive.display())); break }
         let gone = if let Some(e) = twin(i) { Err(e) } else { match i.kind {
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
-            Kind::Link => if !os::leads_to(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_file(&p).map_err(|e| e.to_string()) } } },
+            Kind::Link => if !os::leads_to(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_link(&p).map_err(|e| e.to_string()) } } },
             Kind::File(_) => match fs::symlink_metadata(&p) {
                 Ok(m) if of[&n].1.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),

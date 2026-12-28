@@ -50,6 +50,7 @@ pub fn bad_spot(e: &io::Error) -> bool { e.raw_os_error() == Some(libc::EIO) }
 #[inline] pub fn is(m: &Metadata, _: impl FnOnce() -> PathBuf, id: Id) -> bool { of(m) == id }
 #[inline] pub fn disk_of(m: &Metadata, _: &Path) -> io::Result<u64> { Ok(m.dev()) }
 #[inline] pub fn stamp(_: &File, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
+pub fn remove_link(p: &Path) -> io::Result<()> { super::remove_file(p) }
 pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> { let f = File::open(p).ok(); super::remove_file(p)?; Ok(f.and_then(|f| stamp(&f, &f.metadata().ok()?).ok())) }
 #[inline] pub fn stamp_at(_: &Path, m: &Metadata) -> io::Result<Stamp> { Ok(Stamp { id: of(m), size: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), links: m.nlink() }) }
 #[inline] pub fn metadata(e: &DirEntry) -> io::Result<Metadata> { e.metadata() }
