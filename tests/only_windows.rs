@@ -499,7 +499,7 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 }
 /// What reads a file must not go through a link that was put in its place a moment ago.
 #[test] fn review_the_file_itself_is_opened() {
-    let t = Dir::new("r-itself"); t.put("out/x", "x\n"); symlink("out/x", t.at("file")).unwrap(); symlink("out", t.at("folder")).unwrap(); t.junction("jump", "out"); assert!(glasspack::os::open_itself(&t.at("out/x")).is_ok()); for n in ["file", "folder", "jump"] { assert!(glasspack::os::open_itself(&t.at(n)).is_err(), "{n}") }
+    let t = Dir::new("r-opened"); t.put("out/x", "x\n"); symlink("out/x", t.at("file")).unwrap(); symlink("out", t.at("folder")).unwrap(); t.junction("jump", "out"); assert!(glasspack::os::open_itself(&t.at("out/x")).is_ok()); for n in ["file", "folder", "jump"] { assert!(glasspack::os::open_itself(&t.at(n)).is_err(), "{n}") }
 }
 /// What Windows says when a disk cannot read a sector. No test noticed when it was not known.
 #[test] fn review_errors_of_a_bad_disk() { for (n, bad) in [(23, true), (27, true), (1117, true), (2, false), (5, false), (32, false), (38, false)] { assert_eq!(glasspack::os::bad_spot(&std::io::Error::from_raw_os_error(n)), bad, "{n}") } }
@@ -507,4 +507,28 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn review_names_for_a_new_archive() {
     let t = Dir::new("r-new"); t.put("d/a", "a\n"); let names = t.names(""); let mut bad = vec![];
     for n in ["x.glass.", "x.glass ", "x.glass:s", "con.glass", "nul", "aux.glass"] { for a in [&["pack", "d", "-o", n][..], &["pack", "d", "-o", n, "--force"]] { let o = t.run(a); let now = t.names(""); if o.status.code() != Some(2) || !text(&o.stderr).contains("error[name]") || now != names { bad.push(format!("{a:?} ={:?} {now:?} {}", o.status.code(), text(&o.stderr))) } } } assert!(bad.is_empty(), "{bad:#?}");
+}
+/// `<`, `>` and `"` are signs for patterns too when Windows looks for a file, though no name can have them: they lead to no file, and none is packed or deleted, and no archive changed, that was not named.
+#[test] fn review_signs_that_name_nothing() {
+    let t = Dir::new("r-signs"); t.put("new", "new\n"); let mut bad = vec![]; for typed in ["d/a<", "d/<", "d/ab>.txt", "d/ab\"txt", "d/>>>>>>>"] { t.put("d/abc.txt", "abc\n"); for more in [&[][..], &["--delete-originals"]] { let o = t.run(&[&["pack", typed, "-o", "x.glass"], more].concat()); if o.status.code() != Some(2) || !t.at("d/abc.txt").exists() || t.at("x.glass").exists() { bad.push(format!("{typed} {more:?}: ={:?}, the file is {}there; {}", o.status.code(), if t.at("d/abc.txt").exists() { "" } else { "not " }, text(&o.stderr))) } let _ = fs::remove_file(t.at("x.glass")); t.put("d/abc.txt", "abc\n"); } }
+    t.ok(&["pack", "d", "-o", "one.glass"]); for a in ["<.glass", "on>.glass", "*.glass", "on?.glass"] { let o = t.run(&["add", a, "new"]); if t.ok(&["ls", "one.glass"]).contains("new") { bad.push(format!("add {a}: ={:?} changed one.glass", o.status.code())); t.ok(&["rm", "one.glass", "new"]); } } assert!(bad.is_empty(), "{bad:#?}");
+}
+/// Two folders `Sub` and `sub` in one that tells upper and lower case apart, each with a file `x`: in another place `unpack` makes only one of the files, so both stay, as `File` and `file` do.
+#[test] fn review_folders_where_case_counts() {
+    let mut bad = vec![]; for a in [&["d/Sub", "d/sub"][..], &["d/."], &["d"], &["d/.", "e"]] { let t = Dir::new("r-subs"); t.put("e", "e\n"); fs::create_dir(t.at("d")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("d").display())).status.success() { println!("no folders here that tell case apart: not tested"); return } t.put("d/Sub/x", "1\n"); t.put("d/sub/x", "2\n"); assert_eq!(t.names("d"), ["Sub", "sub"]);
+        let o = t.run(&[&["pack"], a, &["-o", "x.glass", "--delete-originals"]].concat()); let mut have: Vec<String> = ["d/Sub/x", "d/sub/x"].iter().filter_map(|p| fs::read_to_string(t.at(p)).ok()).collect(); let kept = have.len(); let u = t.run(&["unpack", "x.glass"]); for p in ["x/Sub/x", "x/sub/x", "x/d/Sub/x", "x/d/sub/x"] { have.extend(fs::read_to_string(t.at(p))) } for s in ["1\n", "2\n"] { if !have.iter().any(|h| h == s) { bad.push(format!("{a:?}: pack ={:?}, {kept} kept, {s:?} is lost to unpack ={:?}: {} {}", o.status.code(), u.status.code(), text(&o.stderr), text(&u.stderr))) } } }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+/// Two files from two folders whose names are one on a disk that is no NTFS: what is left out by `unpack` is what is kept, also when the folder of the first input holds the other one of the two.
+#[test] fn review_two_inputs_on_other_disks() {
+    let mut bad = vec![]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-two"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d);
+        let letters = ["\u{131}", "\u{130}", "i", "\u{df}", "\u{1e9e}", "\u{c1}", "\u{c0}", "a", "\u{e1}", "\u{3c3}", "\u{3c2}"]; let all = letters.iter().flat_map(|a| letters.iter().map(move |b| (a, b))).filter(|x| x.0 != x.1).flat_map(|(a, b)| ["", ".txt"].map(|e| (format!("{a}{e}"), format!("{b}{e}")))).collect::<Vec<_>>();
+        for (a, b) in &all { t.put(&format!("one/{a}"), "1\n"); t.put(&format!("two/{b}"), "2\n"); let (p, q) = (format!("one/{a}"), format!("two/{b}")); t.put("one/0", "0\n"); /* the first in the archive: its folder is the one that is asked */ let o = t.run(&["pack", "one/0", &p, &q, "-o", "x.glass", "--delete-originals"]); let mut have: Vec<String> = [&p, &q].iter().filter_map(|p| fs::read_to_string(t.at(p)).ok()).collect(); let u = t.run(&["unpack", "x.glass", "-o", "o"]); if t.at("o").exists() { for n in t.names("o") { have.push(t.get(&format!("o/{n}"))) } }
+            for s in ["1\n", "2\n"] { if !have.iter().any(|h| h == s) { bad.push(format!("{p} {q}: pack ={:?}, {s:?} was deleted and does not come back ={:?}: {} {}", o.status.code(), u.status.code(), text(&o.stderr), text(&u.stderr))) } } for k in ["one", "two", "o"] { clean(&t.at(k)) } let _ = fs::remove_file(t.at("x.glass")); } }
+    assert!(bad.is_empty(), "{} of them: {:#?}", bad.len(), &bad[..bad.len().min(8)]);
+}
+/// With several archives in the folder a pattern in place of the archive changes none of them, and deletes nothing.
+#[test] fn review_a_pattern_is_no_archive() {
+    let t = Dir::new("r-which"); t.put("new", "new\n"); t.put("d/a", "a\n"); for n in ["one", "two"] { t.ok(&["pack", "d", "-o", &format!("{n}.glass")]); } let mut bad = vec![];
+    for cmd in ["add", "rm", "compact"] { for p in ["*.glass", "<.glass", "???.glass"] { t.put("new", "new\n"); let before = [fs::read(t.at("one.glass")).unwrap(), fs::read(t.at("two.glass")).unwrap()]; let o = t.run(&match cmd { "add" => vec!["add", p, "new", "--delete-originals"], "rm" => vec!["rm", p, "a"], _ => vec!["compact", p] }); let now = [fs::read(t.at("one.glass")).unwrap(), fs::read(t.at("two.glass")).unwrap()]; if o.status.success() || now != before || !t.at("new").exists() { bad.push(format!("{cmd} {p}: ={:?}, changed: {:?}, new is {}there {}", o.status.code(), [now[0] != before[0], now[1] != before[1]], if t.at("new").exists() { "" } else { "not " }, text(&o.stderr))) } } } assert!(bad.is_empty(), "{bad:#?}");
 }
