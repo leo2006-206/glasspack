@@ -97,6 +97,13 @@ pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8]
         for &(n, k) in &ends { have.entry(sum(k)).or_insert((name, n, dir || n < name.len())); }
     } v.sort_by_key(|x| x.0); v
 }
+pub fn one_elsewhere<'a>(names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> {
+    let names: Vec<_> = names.collect(); let mut key = vec![]; let mut each = |(_, name, dir): (usize, &'a [u8], bool), f: &mut dyn FnMut(u128, &'a [u8], bool)| {
+        fold(name, &mut key); for (n, k) in memchr::memchr_iter(b'/', name).zip(memchr::memchr_iter(b'/', &key)).chain([(name.len(), key.len())]) { f(xxhash_rust::xxh3::xxh3_128(&key[..k]), &name[..n], dir || n < name.len()) } };
+    // by the sum of the name in capital letters: the first that has it, whether that is a folder, and another one if not both are folders
+    let mut have: HashMap<u128, (&[u8], bool, Option<&[u8]>)> = HashMap::new(); for &x in &names { each(x, &mut |k, n, folder| { let h = have.entry(k).or_insert((n, folder, None)); if h.0 != n && !(h.1 && folder) { h.2 = Some(n) } }) }
+    let mut v = vec![]; for &x in &names { let mut other = None; each(x, &mut |k, n, _| if let (first, _, Some(o)) = have[&k] { other.get_or_insert(if first == n { o } else { first }); }); if let Some(o) = other { v.push((x.0, String::from_utf8_lossy(o).into_owned())) } } v
+}
 static IN_ORDER: AtomicBool = AtomicBool::new(false);
 pub fn in_order() -> bool { IN_ORDER.load(Relaxed) }
 /// What kind of file system: `NTFS`, `FAT32`, `exFAT`.
@@ -142,6 +149,7 @@ fn ones<'a>(dest: &Path, there: bool, base: &Path, apart: bool, known: bool, lis
 }
 /// The name that the folder has: with its own small and capital letters, and the long one for a short one (`ALONGF~1.TXT`).
 pub fn called(p: &Path) -> Option<OsString> {
+    if p.file_name()?.as_encoded_bytes().iter().any(|c| b"*?<>\"".contains(c)) { return None } // no name has these: `FindFirstFileW` takes them for a pattern
     let w = wide(p).ok()?; let mut d: WIN32_FIND_DATAW = unsafe { zeroed() }; let f = unsafe { FindFirstFileW(w.as_ptr(), &mut d) }; if f == INVALID_HANDLE_VALUE { return None } unsafe { FindClose(f) };
     let n = d.cFileName.iter().position(|&c| c == 0)?; Some(OsString::from_wide(&d.cFileName[..n]))
 }
@@ -441,16 +449,9 @@ fn of_its_own(f: &File, list: &[u64], p: &Path, dir: bool) -> io::Result<bool> {
     // the owner has an entry too; and who comes by the network can be another owner here, such as the group of administrators. If the system does not say what that one would get, it stays a list of its own
     Ok(!security(f, OWNER_SECURITY_INFORMATION).ok().filter(|o| ours(o)).and_then(|o| usual(p, dir, Some(&o)).ok()).is_some_and(same))
 }
-/// In a folder that tells upper and lower case apart: another file there with this name in other letters. Of the two `unpack` makes only one elsewhere, so both stay. The last folder that was asked for is remembered.
-fn twin(p: &Path) -> Option<String> {
-    static LAST: Mutex<Option<(PathBuf, HashMap<Vec<u8>, Vec<OsString>>)>> = Mutex::new(None); let up = p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); let name = p.file_name()?; let mut last = LAST.lock().unwrap(); let mut key = vec![];
-    if last.as_ref().is_none_or(|l| l.0 != up) { let mut all: HashMap<Vec<u8>, Vec<OsString>> = HashMap::new(); if open(up, 0, false).is_ok_and(|f| tells_apart(&f)) { for e in fs::read_dir(up).into_iter().flatten().flatten() { let n = e.file_name(); fold(n.as_encoded_bytes(), &mut key); all.entry(key.clone()).or_default().push(n) } } *last = Some((up.into(), all)) }
-    fold(name.as_encoded_bytes(), &mut key); let other = last.as_ref()?.1.get(&key)?.iter().find(|n| *n != name)?; Some(format!("its folder tells upper and lower case apart and holds {} too: unpack would make only one of them in another place", other.to_string_lossy()))
-}
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {
     let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
     match streams(p) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has more than its content ({}), which the archive cannot keep", v.iter().map(|s| s.trim_start_matches(':').trim_end_matches(":$DATA")).collect::<Vec<_>>().join(", "))), Err(e) => return Some(format!("its streams cannot be read: {e}")) }
-    if let Some(why) = if m.is_dir() { None } else { twin(p) } { return Some(why) }
     if m.is_dir() && open(p, 0, true).is_ok_and(|f| tells_apart(&f)) { return Some("it tells upper and lower case apart, which the archive cannot keep".into()) }
     match open(p, FILE_READ_EA, true).and_then(|f| attributes(&f)) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has extended attributes ({}), which the archive cannot keep", v.join(", "))), Err(e) => return Some(format!("its extended attributes cannot be read: {e}")) }
     match open(p, READ_CONTROL, true).and_then(|f| access(&f)?.map_or(Ok(false), |l| of_its_own(&f, &l, p, m.is_dir()))) { Ok(true) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(false) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
@@ -458,7 +459,7 @@ pub fn special(p: &Path, m: &Metadata) -> Option<String> {
 pub fn special_link(p: &Path) -> Option<String> {
     if open(p, 0, true).ok().and_then(|f| leads(&f)) == Some(JUNCTION) { return Some("it is a junction, and unpack would make a link of it".into()) }
     if fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0) { return Some("it is hidden, which the archive cannot keep".into()) }
-    match read_link(p) { Ok(t) => far(&t).or_else(|| (!may_link()).then(|| NO_LINKS.into())).map(|why| format!("unpack would leave it out: {why}")).or_else(|| twin(p)), Err(e) => Some(e.to_string()) }
+    match read_link(p) { Ok(t) => far(&t).or_else(|| (!may_link()).then(|| NO_LINKS.into())).map(|why| format!("unpack would leave it out: {why}")), Err(e) => Some(e.to_string()) }
 }
 /// May this user make links? Tried once.
 fn may_link() -> bool {

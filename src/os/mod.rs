@@ -32,6 +32,12 @@ pub fn in_order() -> bool { sys::in_order() }
 pub const FOLDERS_MEET: bool = cfg!(not(target_os = "linux"));
 /// Two folders with the same answer take the same names for one: the disk, and whether it is a folder with rules of its own.
 pub fn rules(dir: &Path) -> io::Result<(u64, bool)> { sys::rules(dir) }
+/// Of these names (as for `refused`) those that a usual folder of this system takes for the name of another one, though perhaps one here does not (Windows: a folder can be set to tell upper and lower case apart, and a
+/// new one elsewhere does not); each with one of the others. Both of two are there. Linux and macOS: none, for there that is a matter of the disk, and `refused` asks it.
+#[cfg(not(target_os = "windows"))] pub fn one_elsewhere<'a>(_: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { vec![] }
+#[cfg(target_os = "windows")] pub use sys::one_elsewhere;
+/// Is the length of a whole path limited, so that a file can be there by a shorter path that `unpack` could not make by a longer one? Windows has room for 32,767 letters, and `path_of` leaves enough of it.
+pub const PATHS_END: bool = cfg!(not(target_os = "windows"));
 /// A path as it was typed, but its last name as the folder has it: `App.log` leads to `app.log` where upper and lower case are one. A link is not followed; what is not there, and `.` and `..`, stay as they are. Linux: always as it is.
 #[cfg(target_os = "linux")] #[inline] pub fn as_called(p: &Path) -> Cow<'_, Path> { p.into() }
 #[cfg(not(target_os = "linux"))] pub fn as_called(p: &Path) -> Cow<'_, Path> {

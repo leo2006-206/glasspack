@@ -55,13 +55,21 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         let (top, beside) = match folder { Some(p) => (p.to_path_buf(), beside), None if r.start.as_os_str().is_empty() => return os::born(&r.base), None => (r.base.join(&r.start), os::born(&r.base)) };
         let stays = fs::symlink_metadata(&top).is_ok_and(|m| m.is_dir() && (os::special(&top, &m).is_some() || os::foreign(&m, beside, &mut names_of).is_some())); if stays { os::born(&top) } else { beside }
     }); }
-    // What `unpack` would leave out where it was, for another one has its name on this disk, is kept. `lost`: for each kind of disk.
-    let mut lost: HashMap<(u64, bool), HashMap<usize, String>> = HashMap::new(); let mut rule: HashMap<usize, (u64, bool)> = HashMap::new();
+    // What `unpack` would leave out is kept. `rule`: how the disk of each input takes names, `lost`: for each of these what has the name of another one there, in a new folder.
+    let all = || ix.entries.iter().enumerate().map(|(i, e)| (i, ix.path(e), e.kind == Kind::Dir));
+    let mut lost: HashMap<(u64, bool), HashMap<usize, String>> = HashMap::new(); let mut rule: HashMap<usize, (u64, bool)> = HashMap::new(); let here = |p: &Path| if p.as_os_str().is_empty() { PathBuf::from(".") } else { p.to_path_buf() };
     if os::FOLDERS_MEET { for (n, r) in items.iter().map(|i| scan.root(i)) { if rule.contains_key(&n) { continue }
-        let around = folder.and_then(up); let near = around.as_deref().unwrap_or(if r.base.as_os_str().is_empty() { Path::new(".") } else { &r.base }); let k = os::rules(near).map_err(io_at(near))?; rule.insert(n, k);
-        lost.entry(k).or_insert_with(|| os::refused(near, &mut ix.entries.iter().enumerate().map(|(i, e)| (i, ix.path(e), e.kind == Kind::Dir))).into_iter().collect());
+        let near = folder.and_then(up).unwrap_or_else(|| here(&r.base)); let k = os::rules(&near).map_err(io_at(&near))?; rule.insert(n, k);
+        lost.entry(k).or_insert_with(|| os::refused(&near.join(format!(".glass-new-{}", std::process::id())), &mut all()).into_iter().collect());
     } }
-    let lost = |i: &Item, n: usize| rule.get(&scan.root(i).0).and_then(|k| lost[k].get(&n)).map(|why| format!("here unpack would leave it out: {why}"));
+    let elsewhere: HashMap<usize, String> = os::one_elsewhere(&mut all()).into_iter().collect();
+    // Too long with the folders in which `unpack` works: in the same place, or in a folder with the name of the archive beside it.
+    let mut far: HashMap<usize, String> = HashMap::new(); if os::PATHS_END {
+        let mut at: HashMap<(&Path, bool), Vec<usize>> = HashMap::new(); for (i, &n) in items.iter().zip(&found) { let r = scan.root(i).1; at.entry((&r.base, r.start.as_os_str().is_empty())).or_default().push(n) }
+        for ((base, whole), v) in at { let base = here(base); let beside = if whole { base.parent().map_or(PathBuf::from("."), here) } else { base.clone() }.join(archive.file_stem().unwrap_or_default());
+            for to in [base, beside] { far.extend(os::refused(&to, &mut v.iter().map(|&n| (n, ix.path(&ix.entries[n]), ix.entries[n].kind == Kind::Dir)).filter(|x| to.as_os_str().len() + x.1.len() > 143 /* less is enough on every disk */))) } }
+    }
+    let lost = |i: &Item, n: usize| rule.get(&scan.root(i).0).and_then(|k| lost[k].get(&n)).or_else(|| far.get(&n)).map(|why| format!("here unpack would leave it out: {why}")).or_else(|| elsewhere.get(&n).map(|other| format!("unpack would make only one of it and {other} in another place")));
     // a folder gets another name first: an interrupted run then cannot be taken for a folder with few files in it
     let moved = folder.map(|p| -> Result<(PathBuf, PathBuf)> { let real = os::real(p).map_err(io_at(p))?; let to = leaving(&real);
         if fs::symlink_metadata(&to).is_ok() { return Err(Error::new("exists", format!("{} is in the way; no original was deleted", to.display())).fix("if an interrupted --delete-originals left it, it may hold files that are nowhere else: look at it, then move it away")) }
