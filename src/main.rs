@@ -1,5 +1,4 @@
 use clap::{Args, Parser, Subcommand};
-use globset::Candidate;
 use std::{ffi::OsString, io::Write, path::{Path, PathBuf}, process::ExitCode};
 use glasspack::{add, holes, backend::Backend, change, compare, config, format::{Entry, Kind}, grep, out::Obj, pack, query, query::table::Table, screen, plan::{self, show, Limits}, progress, read::{Archive, ANOTHER}, scan::Scan, util::*, replace, walk, input, os, names::{self, from_top, patterns, Tops}};
 
@@ -429,7 +428,7 @@ fn chosen<'g>(a: &Archive, path: &Path, globs: &'g [std::ffi::OsString]) -> Resu
     let named = names(a, globs); let mut rest = vec![]; // the patterns
     for (g, _) in globs.iter().zip(&named).filter(|x| !x.1) { rest.push(g.to_str().ok_or_else(|| Error::new("no-match", format!("the archive has no {}, and as a pattern it is not UTF-8", g.display())).fix("a pattern can have ? in place of each odd character; glass ls shows the names"))?) }
     let set = patterns(rest.iter().copied())?; let all = globs.is_empty(); let (mut seen, mut hits) = (vec![false; rest.len()], vec![]);
-    if !rest.is_empty() { for e in &a.index.entries { set.matches_candidate_into(&Candidate::from_bytes(a.index.path(e)), &mut hits); for h in &hits { seen[h / 2] = true } } }
+    if !rest.is_empty() { for e in &a.index.entries { set.fitting(a.index.path(e), &mut hits); for h in &hits { seen[h / 2] = true } } }
     if let Some(i) = seen.iter().position(|s| !s) {
         let g = rest[i]; let (like, run) = suggest(a, g, path); let run = run.filter(|_| like.starts_with("did")); let jq = g.trim(); let jq = jq.strip_prefix("select(").and_then(|r| r.strip_suffix(')')).unwrap_or(jq);
         return Err(Error::new("no-match", format!("no file in the archive matches '{g}'")).fix(
@@ -441,7 +440,7 @@ fn chosen<'g>(a: &Archive, path: &Path, globs: &'g [std::ffi::OsString]) -> Resu
             else if like.starts_with("see") && Path::new(g).exists() { format!("{like}; a pattern like *.log needs quotes, '*.log', or the shell puts in the names of the files here") } else { like }).run(run))
     }
     let whole = Tops::new(globs.iter().zip(&named).filter(|x| *x.1).map(|x| from_top(x.0))); let some = !rest.is_empty();
-    Ok(move |p: &[u8]| all || whole.of(p, &mut |_| true) || some && set.is_match_candidate(&Candidate::from_bytes(p)))
+    Ok(move |p: &[u8]| all || whole.of(p, &mut |_| true) || some && set.fits(p))
 }
 
 fn range(msg: String, was: &str, want: &str) -> Error { Error::new("lines", msg).fix(format!("-L {want}")).run(Run::Swap(was.into(), want.into())) }

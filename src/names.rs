@@ -1,17 +1,42 @@
 //! Names and patterns of files in an archive, and `--exclude`, which leaves out what they fit.
 use crate::{scan::Root, util::*};
 use globset::Candidate;
-use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, path::Path, sync::atomic::{AtomicBool, Ordering::Relaxed}};
+use regex::{RegexSet, RegexSetBuilder};
+use std::{borrow::Cow, collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, path::Path, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
+/// Patterns by their numbers. For `globset` `?` and `[..]` are one byte. That is one letter only in names of ASCII: for others the patterns with such signs, whose numbers are in `odd`, are asked in `letters`.
+pub struct Patterns { set: globset::GlobSet, letters: RegexSet, odd: Vec<usize> }
+impl Patterns {
+    fn none() -> Patterns { Patterns { set: globset::GlobSet::empty(), letters: RegexSet::empty(), odd: vec![] } }
+    /// The numbers of those that fit.
+    pub fn fitting(&self, p: &[u8], v: &mut Vec<usize>) {
+        self.set.matches_candidate_into(&Candidate::from_bytes(p), v); if self.odd.is_empty() || p.is_ascii() { return }
+        v.retain(|i| self.odd.binary_search(i).is_err()); v.extend(self.letters.matches(&text(p)).iter().map(|k| self.odd[k]));
+    }
+    pub fn fits(&self, p: &[u8]) -> bool { if self.odd.is_empty() || p.is_ascii() { return self.set.is_match_candidate(&Candidate::from_bytes(p)) } let mut v = vec![]; self.fitting(p, &mut v); !v.is_empty() }
+}
+/// A name as text: a byte that is not UTF-8 becomes one letter, of those that nobody uses.
+fn text(p: &[u8]) -> Cow<'_, str> {
+    if let Ok(s) = std::str::from_utf8(p) { return s.into() }
+    p.utf8_chunks().flat_map(|c| c.valid().chars().chain(c.invalid().iter().map(|&b| char::from_u32(0x10_ff00 + b as u32).unwrap()))).collect::<String>().into()
+}
+/// The expression that `globset` makes of a pattern, for bytes, made one for letters: it writes those beyond ASCII as the bytes that they have, such as `\xc3\xa9`.
+fn for_letters(re: &str) -> String {
+    let (mut o, mut bytes, mut c) = (String::from("(?s)"), vec![], re.trim_start_matches("(?-u)").chars());
+    while let Some(x) = c.next() {
+        let next = if x == '\\' { c.next() } else { None }; if next != Some('x') { o.push(x); o.extend(next); continue }
+        bytes.extend(u8::from_str_radix(&c.by_ref().take(2).collect::<String>(), 16)); if let Ok(s) = std::str::from_utf8(&bytes) { o.push_str(s); bytes.clear() }
+    } o
+}
 /// The patterns, two for each: the files it names, and what is in the folders it names.
-pub fn patterns<'g>(globs: impl Iterator<Item = &'g str>) -> Result<globset::GlobSet> {
-    let bad = |e: globset::Error| Error::new("glob", e.to_string()); let mut b = globset::GlobSetBuilder::new();
+pub fn patterns<'g>(globs: impl Iterator<Item = &'g str>) -> Result<Patterns> {
+    let bad = |e: globset::Error| Error::new("glob", e.to_string()); let mut b = globset::GlobSetBuilder::new(); let (mut n, mut odd, mut letters) = (0, vec![], vec![]);
     for g in globs {
         // like .gitignore: a pattern without a slash matches the name in any folder, and one that begins with a slash, or with ./ as in the shell, only at the top
         let here = g.starts_with("./"); let g = g.trim_start_matches("./").trim_end_matches('/'); let p = match g.strip_prefix('/') { Some(top) => top.to_string(), None if here || g.contains('/') => g.to_string(), None => format!("**/{g}") };
-        for p in [format!("{p}/**"), p] { b.add(globset::GlobBuilder::new(&p).literal_separator(true).build().map_err(bad)?); }
+        for p in [format!("{p}/**"), p] { let g = globset::GlobBuilder::new(&p).literal_separator(true).build().map_err(bad)?; if p.contains(['?', '[']) { odd.push(n); letters.push(for_letters(g.regex())) } n += 1; b.add(g); }
     }
-    b.build().map_err(bad)
+    Ok(Patterns { set: b.build().map_err(bad)?, letters: RegexSetBuilder::new(letters).size_limit(100 << 20).build().map_err(|e| Error::new("glob", e.to_string()))?, odd })
 }
 /// A name from the top of the archive: without `./` or slashes around it.
 pub fn from_top(g: &OsStr) -> &[u8] {
@@ -34,12 +59,12 @@ impl<'g> Tops<'g> {
 /// What `--exclude` leaves out of an archive that is made. The patterns mean what they mean for `ls`, `grep` and the others: a name wins over a pattern, and a folder is all that is in it; as for `rm`, with a slash
 /// at the end only folders are meant. `names`: which of them are names of something that would go in; the others are patterns, `folders`: only of folders. `seen`: which fitted something;
 /// `more`: names of which there is another, elsewhere, that went in.
-pub struct Leave { pub given: Vec<OsString>, names: HashMap<Vec<u8>, Vec<usize>>, rest: Vec<usize>, set: globset::GlobSet, folders: Vec<bool>, seen: Vec<AtomicBool>, more: Vec<AtomicBool> }
+pub struct Leave { pub given: Vec<OsString>, names: HashMap<Vec<u8>, Vec<usize>>, rest: Vec<usize>, set: Patterns, folders: Vec<bool>, seen: Vec<AtomicBool>, more: Vec<AtomicBool> }
 impl Leave {
     /// `stdin`: the name that the standard input gets; if that were left out it is an error, for it cannot be read again. None: nothing is left out.
     pub fn new(given: &[OsString], roots: &[Root], stdin: Option<&[u8]>) -> Result<Option<Leave>> {
         if given.is_empty() { return Ok(None) } let own: Vec<OsString> = given.iter().map(|g| crate::os::with_slashes(g).unwrap_or_else(|| g.clone())).collect(); let given = &own[..];
-        let mut l = Leave { given: given.to_vec(), names: HashMap::new(), rest: vec![], set: globset::GlobSet::empty(), folders: given.iter().map(|g| g.as_encoded_bytes().ends_with(b"/")).collect(), seen: given.iter().map(|_| AtomicBool::new(false)).collect(), more: given.iter().map(|_| AtomicBool::new(false)).collect() };
+        let mut l = Leave { given: given.to_vec(), names: HashMap::new(), rest: vec![], set: Patterns::none(), folders: given.iter().map(|g| g.as_encoded_bytes().ends_with(b"/")).collect(), seen: given.iter().map(|_| AtomicBool::new(false)).collect(), more: given.iter().map(|_| AtomicBool::new(false)).collect() };
         let mut text = vec![];
         for (i, g) in given.iter().enumerate() {
             let top = from_top(g); let folder = l.folders[i];
@@ -58,8 +83,8 @@ impl Leave {
         let mut any = false; let mut hit = |i: usize| { any = true; if !self.seen[i].load(Relaxed) { self.seen[i].store(true, Relaxed) } };
         if !self.names.is_empty() { for k in memchr::memchr_iter(b'/', p).chain([p.len()]) { for &i in self.names.get(&p[..k]).into_iter().flatten() { hit(i) } } }
         if !self.rest.is_empty() {
-            let mut found = vec![]; self.set.matches_candidate_into(&Candidate::from_bytes(p), &mut found); for k in &found { let i = self.rest[k / 2]; if dir || !self.folders[i] { hit(i) } }
-            if self.rest.iter().any(|&i| self.folders[i]) { for k in memchr::memchr_iter(b'/', p) { self.set.matches_candidate_into(&Candidate::from_bytes(&p[..k]), &mut found); for k in &found { let i = self.rest[k / 2]; if self.folders[i] { hit(i) } } } }
+            let mut found = vec![]; self.set.fitting(p, &mut found); for k in &found { let i = self.rest[k / 2]; if dir || !self.folders[i] { hit(i) } }
+            if self.rest.iter().any(|&i| self.folders[i]) { for k in memchr::memchr_iter(b'/', p) { self.set.fitting(&p[..k], &mut found); for k in &found { let i = self.rest[k / 2]; if self.folders[i] { hit(i) } } } }
         }
         any
     }
