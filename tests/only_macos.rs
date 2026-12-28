@@ -29,19 +29,23 @@ fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 fn noise(seed: u64, n: usize) -> String { let mut x = seed + 88172645463325252; (0..n / 17).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; format!("{x:016x}\n") }).collect() }
 const T: (i64, u32) = (1_700_000_000, 0);
 fn skipped(e: &str) -> Vec<&str> { e.lines().filter_map(|l| l.strip_prefix("not unpacked: ")).collect() }
-/// A disk of its own, in a file, for as long as this lives.
-struct Disk(PathBuf);
+/// A disk of its own, in a file, for as long as this lives: where it is seen, and its device.
+struct Disk(PathBuf, std::cell::RefCell<String>);
 impl Disk {
     fn new(t: &Dir, kind: &str, size: &str) -> Disk {
-        let at = t.at("disk"); fs::create_dir(&at).unwrap(); t.tool("hdiutil", &["create", "-quiet", "-size", size, "-fs", kind, "-volname", "glass-test", "disk.dmg"]); Disk::attach(t); Disk(at)
+        let at = t.at("disk"); fs::create_dir(&at).unwrap(); t.tool("hdiutil", &["create", "-quiet", "-size", size, "-fs", kind, "-volname", "glass-test", "disk.dmg"]); let d = Disk::attach(t); Disk(at, d.into())
     }
-    fn attach(t: &Dir) {
-        let at = t.at("disk"); for i in 0.. { let o = Command::new("hdiutil").args(["attach", "-quiet", "-nobrowse", "-mountpoint"]).arg(&at).arg(t.at("disk.dmg")).output().unwrap(); if o.status.success() { break } assert!(i < 10, "{}", text(&o.stderr)); std::thread::sleep(Duration::from_secs(1)) }
+    fn attach(t: &Dir) -> String {
+        let at = t.at("disk"); for i in 0.. { let o = Command::new("hdiutil").args(["attach", "-nobrowse", "-mountpoint"]).arg(&at).arg(t.at("disk.dmg")).output().unwrap(); if o.status.success() { let o = text(&o.stdout); let d = o.split_whitespace().next().unwrap_or(""); assert!(d.starts_with("/dev/disk"), "{o}"); return d.into() } assert!(i < 10, "{}", text(&o.stderr)); std::thread::sleep(Duration::from_secs(1)) }
+        unreachable!()
     }
-    /// Taken out and put in again: then it is seen what is really on it.
-    fn again(&self, t: &Dir) { for i in 0.. { if Command::new("hdiutil").args(["detach", "-quiet"]).arg(&self.0).status().unwrap().success() { break } assert!(i < 20, "it cannot be taken out"); std::thread::sleep(Duration::from_millis(500)) } Disk::attach(t) }
+    /// Taken out and put in again: then it is seen what is really on it. By its device, for macOS can take the folder away and still keep the disk; never by force, but with patience, for macOS itself looks at new files for a while.
+    fn again(&self, t: &Dir) {
+        let d = self.1.borrow().clone(); for i in 0.. { let o = Command::new("hdiutil").args(["detach", &d]).output().unwrap(); if o.status.success() { break } if i == 0 || i == 60 { println!("{d} is not taken out, try {i}: {}{}", text(&o.stderr), text(&Command::new("lsof").arg("+f").arg("--").arg(&self.0).output().unwrap().stdout)) } assert!(i < 60, "it cannot be taken out"); std::thread::sleep(Duration::from_secs(1)) }
+        *self.1.borrow_mut() = Disk::attach(t)
+    }
 }
-impl Drop for Disk { fn drop(&mut self) { for _ in 0..10 { if Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.0).status().is_ok_and(|s| s.success()) { return } std::thread::sleep(Duration::from_millis(500)) } } }
+impl Drop for Disk { fn drop(&mut self) { for _ in 0..10 { if Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&*self.1.borrow()).status().is_ok_and(|s| s.success()) { return } std::thread::sleep(Duration::from_millis(500)) } } }
 
 /// 1. é as one letter, or as e with an accent after it: alone each comes back so that it opens under both.
 #[test] fn n1_accents_open_again() {
