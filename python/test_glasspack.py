@@ -356,6 +356,11 @@ class Changing(Case):
     def test_review_many_folders_with_a_space_and_a_backslash(self):
         """66. As `glob.glob("*/")` gives them: `my folder\\`. In quotes the backslash at the end is written twice, and nobody counts that: thousands of them do not fit, and `verify`, which "takes a list of any length", says that so many names do not fit."""
         put(f"{self.d}/one.log", "x\n"); os.makedirs(f"{self.d}/a b"); glasspack.pack(f"{self.d}/one.log", f"{self.d}/a b/x.glass"); was = os.getcwd(); os.chdir(self.d); self.addCleanup(os.chdir, was); self.assertEqual(glasspack.verify(["a b\\"] * 12_000)["archives"], 12_000)
+    @unittest.skipUnless(WINDOWS, "the command line of Windows")
+    def test_as_long_as_windows_counts(self):
+        """66. Whatever is in a word: it never takes more in the command line than is counted for it."""
+        r = random.Random(66)
+        for _ in range(20_000): w = "".join(r.choice('\\\\\\" \ta\u00e9\u65e5\U0001f600') for _ in range(r.randrange(12))); self.assertLessEqual(len(subprocess.list2cmdline([w]).encode("utf-16-le")) // 2, glasspack._in_command(w.encode()) + 2, repr(w))
     def test_exchange_says_what_it_did_not_test(self):
         """scripts/exchange.py without the right to make links: the last line says so, and on GitHub, where nobody reads it, that is an error."""
         script = os.path.join(HERE, "..", "scripts", "exchange.py"); env = {k: v for k, v in os.environ.items() if k not in ("GLASS_NO_LINKS", "GITHUB_ACTIONS")}; os.makedirs(f"{self.d}/none")
