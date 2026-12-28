@@ -165,10 +165,10 @@ pub fn schema(a: &Archive, files: &[u32], header: Option<bool>, js: bool, window
         if i > 0 { b.push(b'\n') }
         let _ = write!(b, "{}: {} file{}, {}, e.g. ", g.kind, g.files, if g.files == 1 { "" } else { "s" }, show(g.bytes)); b.extend_from_slice(&printable(path, window.is_some())); b.push(b'\n');
         if text {
-            let rule = window.is_some(); let head = format!("shape of the line, as --parse takes it ({kinds} shapes in {} lines read)", g.rows); let _ = writeln!(b, "  {:>7}  {head}", "lines"); if rule { let _ = writeln!(b, "  {0:->7}  {0:-<1$}", "", head.len()); }
+            let rule = window.is_some(); let head = format!("shape of the line, as --parse takes it ({} in {} read)", count(kinds as u64, "shape"), count(g.rows as u64, "line")); let _ = writeln!(b, "  {:>7}  {head}", "lines"); if rule { let _ = writeln!(b, "  {0:->7}  {0:-<1$}", "", head.len()); }
             for (s, (n, _)) in shapes { let t = template(s); let t = String::from_utf8_lossy(&printable(t.as_bytes(), window.is_some())).into_owned(); let (x, y) = out::window(t.as_bytes(), 0, 300); let _ = writeln!(b, "  {n:>7}  {}{}", &t[x..y], if y < t.len() { " ..." } else { "" }); }
         } else {
-            let w = g.columns.iter().map(|c| c.name.chars().count()).max().unwrap_or(6).clamp(6, 50); let head = format!("examples ({} rows read)", g.rows); let head = if window.is_some_and(|x| w + 28 + head.len() > x) { "examples" } else { &head }; let rule = window.is_some();
+            let w = g.columns.iter().map(|c| c.name.chars().count()).max().unwrap_or(6).clamp(6, 50); let head = format!("examples ({} read)", count(g.rows as u64, "row")); let head = if window.is_some_and(|x| w + 28 + head.len() > x) { "examples" } else { &head }; let rule = window.is_some();
             let gap = if rule { "  " } else { " " }; let _ = writeln!(b, "  {:w$}  {:<14}{gap}{:>6}  {head}", "column", "type", "filled"); if rule { let _ = writeln!(b, "  {0:-<w$}  {0:-<14}  {0:->6}  {0:-<1$}", "", head.len()); }
             for c in &g.columns {
                 let filled = if c.some == g.rows { "100%".into() } else if c.some * 100 < g.rows { "<1%".to_string() } else { format!("{}%", (c.some * 100 / g.rows.max(1)).min(99)) };

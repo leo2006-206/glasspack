@@ -206,7 +206,7 @@ fn long_names(n: usize, shared: usize) -> Vec<u8> {
 #[test] fn m1_stray_quote() {
     let t = Dir::new("m1"); let rows = |bad: &str, n: u64| -> String { (0..n).map(|i| match i { 0 => "id,name,x\n".into(), 100 => format!("{bad}\n"), _ => format!("{i},n{i},{}\n", i % 7) }).collect() };
     put(&t.at("s/late.csv"), rows("100,\"oops,1", 200_000)); put(&t.at("s/small.csv"), rows("100,\"oops,1", 300)); put(&t.at("s/two.csv"), rows("\"oops,n,1", 300) + "300,\"again,1\n301,n301,0\n"); put(&t.at("s/good.csv"), rows("100,\"two\nlines, \"\"quoted\"\"\",1", 300)); ok(glass!(t, "pack", "s"));
-    for plain in [&["--plain"][..], &[]] { for (f, n, note) in [("late.csv", 199_998, "1 lines or records"), ("small.csv", 298, "1 lines or records"), ("two.csv", 299, "2 lines or records"), ("good.csv", 299, "")] {
+    for plain in [&["--plain"][..], &[]] { for (f, n, note) in [("late.csv", 199_998, "1 line or record"), ("small.csv", 298, "1 line or record"), ("two.csv", 299, "2 lines or records"), ("good.csv", 299, "")] {
         let mut c = t.cmd(&["query", "s.glass", f, "--count"].map(OsStr::new)); c.args(plain); let o = within(20, c); let e = text(&o.stderr); assert!(e.contains(note) && e.is_empty() == note.is_empty(), "{f}: {e}"); assert_eq!(ok(o).trim(), n.to_string(), "{f} {plain:?}");
         if f == "late.csv" { let mut c = t.cmd(&["query", "s.glass", f, "--where", "id in (99, 101, 199999)", "--select", "_line,id"].map(OsStr::new)); c.args(plain); assert_eq!(ok(within(20, c)), "_line,id\n100,99\n102,101\n200000,199999\n") }
     } }

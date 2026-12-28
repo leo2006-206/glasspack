@@ -19,6 +19,14 @@ def sha(b): return hashlib.sha256(b).hexdigest()
 def coded(d): return {base64.b64encode(n).decode(): v for n, v in d.items()}
 def decoded(d): return {base64.b64decode(n): v for n, v in d.items()}
 
+def may_link():
+    """Windows lets not everybody make links. GLASS_NO_LINKS: as if it did not."""
+    if os.environ.get("GLASS_NO_LINKS"): return False
+    if not WINDOWS: return True
+    with tempfile.TemporaryDirectory() as d:
+        try: os.symlink("x", os.path.join(d, "link")); return True
+        except OSError: return False
+LINKS_HERE = may_link()
 DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {k + n for k in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3"}
 def cannot(name):
     """Words of the reason why this system cannot have the name, whatever else is there; None: it can."""
@@ -59,6 +67,7 @@ def content():
 # where it leads, and whether that is a folder
 LINKS = {b"to-file": (b"logs/app.log", 0), b"logs/up": (b"../empty.txt", 0), b"to-folder": (b"tables", 1), b"to-nothing": (b"not/there", 0), b"to-link": (b"to-file", 0), b"tables/round": (b"../tables", 1)}
 MORE_LINKS = {b"abs": (b"/etc/hosts", 0), b"d/up": (b"../g.txt", 0), b"dir": (b"d", 1), b"d/round": (b"../d/up", 0), b"dot": (b".", 1), b"none": (b"not/there", 0), b"twice": (b"dir/f.txt", 0), "\u00fcber".encode(): ("d/\u65e5.txt".encode(), 0)}
+if not LINKS_HERE: LINKS, MORE_LINKS = {}, {}   # then the archives from here have none
 TIMES = [1_767_225_600_123_456_789, 1_000_000_000_000_000_000, -5_250_000_000, 951_782_400_999_999_900]
 MODES = [0o644, 0o600, 0o755, 0o444, 0o640]
 
@@ -234,7 +243,7 @@ def one(program, path, a, t, old, say):
         for q, b in answers(program, path).items():
             if [len(b), sha(b)] != a["answers"][q]: say("another answer:", q, len(b), a["answers"][q])
     # what has to stay out, and of those that are one name here all but the first
-    out = {n: cannot(n) for n in want if cannot(n)}; twins = {}
+    out = {n: w for n, v in want.items() if (w := cannot(n) or ("Windows does not let you make links" if "link" in v and not LINKS_HERE else None))}; twins = {}
     for n in want:
         if n not in out: twins.setdefault(one_name(n), []).append(n)
     if old and "longer than" in out.values(): print("  0.1.0 stops at a name that is too long"); return len(out)
@@ -259,6 +268,7 @@ def one(program, path, a, t, old, say):
     if not mine or mine["sha"] != sha(b"mine\n"): say("a file that was there is another")
     # what stayed out can still be read
     for n in [*out, *lost]:
+        if "link" in want[n]: continue
         try: word = as_word(n)
         except UnicodeDecodeError: word = "raw/*"
         if sha(run(program, "cat", path, word).stdout) != want[n]["sha"]: say("cat", show(n), "gives other bytes")

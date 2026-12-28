@@ -24,6 +24,8 @@ First aid: when a command fails, read the line that begins with `fix:`. If there
 
 **Windows warns of an unknown program.** glasspack is not signed. Use `pip`, or compare the file with `SHA256SUMS` of the release before you allow it: `Get-FileHash glass-windows-x86_64.zip`.
 
+**Windows 11 blocks `glass.exe` and lets you allow nothing: *Smart App Control*.** On some computers Windows runs only programs that are signed or that Microsoft knows, and glasspack is not signed. On the computer with it on which we tested, `glass.exe` ran. If yours blocks it, please [tell us](https://github.com/leo2006-206/glasspack/issues); do not switch the protection off only for glasspack.
+
 ## Other systems
 
 An archive opens on Linux, macOS and Windows. What a system cannot hold is said when you unpack.
@@ -39,6 +41,8 @@ An archive opens on Linux, macOS and Windows. What a system cannot hold is said 
 **Links are missing on Windows.** Making them needs the developer mode (*Settings, System, For developers*) or an administrator.
 
 **Unpacking to a USB stick is slow on macOS** when thousands of names have accents or other special letters. glasspack asks the stick about each of them, and macOS is slow at that on ExFAT and FAT32. Unpack to the disk of the Mac, and copy from there.
+
+**`glass grep 'ms$'` finds nothing in a file from Windows.** Its lines end in `\r\n`, and `$` is the place before the `\n`, as for `grep` on Linux. Write `'ms\r?$'`: it fits both kinds of lines.
 
 **Permissions on Windows.** There is only "read-only". What an archive from Linux or macOS knows beyond that stays in it when you change it on Windows.
 

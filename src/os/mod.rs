@@ -325,9 +325,9 @@ mod tests {
     #[test] fn never_over_something() {
         let d = std::env::temp_dir().join(format!("glass-place-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let at = |s: &str| d.join(s);
         for f in [place, place_by_hand] {
-            fs::create_dir_all(at("from/dir")).unwrap(); fs::create_dir(at("to")).unwrap(); fs::create_dir(at("to/empty")).unwrap(); for n in ["from/a", "from/b", "from/dir/c", "to/b"] { fs::write(at(n), n).unwrap() } make_link(b"nowhere", &at("from/link"), &at("to/link"), (0, 0)).unwrap();
-            for n in ["a", "dir", "link"] { f(&at("from").join(n), &at("to").join(n)).unwrap(); assert!(fs::symlink_metadata(at("from").join(n)).is_err()) } assert_eq!(fs::read(at("to/dir/c")).unwrap(), b"from/dir/c"); assert_eq!(fs::read_link(at("to/link")).unwrap(), Path::new("nowhere"));
-            for (a, b) in [("from/b", "to/b"), ("to/dir", "to/empty"), ("from/b", "to/link"), ("to/dir", "to/b")] { assert_eq!(f(&at(a), &at(b)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{a} {b}") } assert_eq!(fs::read(at("to/b")).unwrap(), b"to/b"); assert_eq!(fs::read(at("from/b")).unwrap(), b"from/b");
+            fs::create_dir_all(at("from/dir")).unwrap(); fs::create_dir(at("to")).unwrap(); fs::create_dir(at("to/empty")).unwrap(); for n in ["from/a", "from/b", "from/dir/c", "to/b"] { fs::write(at(n), n).unwrap() } let links = make_link(b"nowhere", &at("from/link"), &at("to/link"), (0, 0)).unwrap().is_none(); // Windows may not allow it
+            for n in ["a", "dir", "link"].into_iter().filter(|n| links || *n != "link") { f(&at("from").join(n), &at("to").join(n)).unwrap(); assert!(fs::symlink_metadata(at("from").join(n)).is_err()) } assert_eq!(fs::read(at("to/dir/c")).unwrap(), b"from/dir/c"); if links { assert_eq!(fs::read_link(at("to/link")).unwrap(), Path::new("nowhere")); }
+            for (a, b) in [("from/b", "to/b"), ("to/dir", "to/empty"), ("from/b", "to/link"), ("to/dir", "to/b")].into_iter().filter(|x| links || x.1 != "to/link") { assert_eq!(f(&at(a), &at(b)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{a} {b}") } assert_eq!(fs::read(at("to/b")).unwrap(), b"to/b"); assert_eq!(fs::read(at("from/b")).unwrap(), b"from/b");
             fs::remove_dir_all(&d).unwrap();
         }
     }

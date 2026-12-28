@@ -297,7 +297,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
     t.put("d/a.jsonl", json(200_000, &[51])); t.put("d/b.jsonl", json(20, &[10])); t.put("d/c.jsonl", json(200_000, &(101..5101).collect::<Vec<_>>())); t.put("d/l.json", "[{\"a\":1},[{\"a\":2}]]\n");
     t.put("d/q.csv", (1..=300_000).map(|i| match i { 1 => "id,h\n".into(), 1001 | 250_001 => format!("{i},\"open,3\n"), _ => format!("{i},h{}\n", i % 9) }).collect::<String>()); t.ok(&["pack", "d"]);
     for (f, rows, note) in [(&["a.jsonl", "b.jsonl"][..], 200_018, "2 lines or records could not be read as JSON and were left out, the first at a.jsonl:51"), (&["c.jsonl"], 195_000, "5000 lines or records could not be read as JSON and were left out, the first at c.jsonl:101"),
-        (&["b.jsonl"], 19, "1 lines or records could not be read as JSON and were left out, the first at b.jsonl:10"), (&["l.json"], 1, "1 lines or records could not be read as JSON and were left out, the first at l.json:1"), (&["q.csv"], 299_997, "2 lines or records could not be read as CSV and were left out, the first at q.csv:1001")] {
+        (&["b.jsonl"], 19, "1 line or record could not be read as JSON and was left out, the first at b.jsonl:10"), (&["l.json"], 1, "1 line or record could not be read as JSON and was left out, the first at l.json:1"), (&["q.csv"], 299_997, "2 lines or records could not be read as CSV and were left out, the first at q.csv:1001")] {
         for p in [&["-j", "1"][..], &["-j", "8"], &["--plain"]] { let r = t.run(&[&["query", "d.glass", "--count"], f, p].concat()); assert_eq!(text(&r.stdout), format!("{rows}\n"), "{f:?} {p:?}"); assert!(text(&r.stderr).contains(note), "{f:?} {p:?}: {}", text(&r.stderr)); }
     }
 }
@@ -387,9 +387,9 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 #[test] fn values_beyond_the_header() {
     let t = Dir::new("beyond"); t.put("d/s.csv", "a,b\n1,2,3\n4,5\n6,7,\n"); t.put("d/l.csv", format!("a,b\n{}", (0..3000).map(|i| if i % 3 == 0 { format!("{i},2,3\n") } else { format!("{i},2\n") }).collect::<String>())); t.put("d/q.csv", "a,b\n1,\"x\ny\",3\n4,5\n"); t.ok(&["pack", "d"]);
     for (f, n) in [("s.csv", 1), ("l.csv", 1000), ("q.csv", 1)] { for p in [&[][..], &["--plain"], &["-j", "1"]] {
-        assert!(text(&t.run(&[&["query", "d.glass", f, "--json", "--all"], p].concat()).stderr).contains(&format!("{n} rows have more values")), "{f} {p:?}"); for a in [&["--all"][..], &["--json", "--select", "a,_text", "--all"], &["--count"], &["--where", "_line > 0"]] { assert_eq!(text(&t.run(&[&["query", "d.glass", f], a, p].concat()).stderr), "", "{f} {a:?}") }
+        let said = if n == 1 { "1 row has more values".into() } else { format!("{n} rows have more values") }; assert!(text(&t.run(&[&["query", "d.glass", f, "--json", "--all"], p].concat()).stderr).contains(&said), "{f} {p:?}"); for a in [&["--all"][..], &["--json", "--select", "a,_text", "--all"], &["--count"], &["--where", "_line > 0"]] { assert_eq!(text(&t.run(&[&["query", "d.glass", f], a, p].concat()).stderr), "", "{f} {a:?}") }
         // whoever names a column does not see what is behind the last
-        let said = if n == 1 { "1 row has more values".into() } else { format!("{n} rows have more values") }; for a in [&["--select", "a", "--all"][..], &["--where", "a > 0"], &["--where", "a = 'none'"], &["--count-by", "a"], &["--avg", "b"], &["--count", "--where", "b = 2"], &["--sort", "a"]] { let e = text(&t.run(&[&["query", "d.glass", f], a, p].concat()).stderr); assert!(e.contains(&said) && e.contains("only in _text"), "{f} {a:?} {p:?}: {e}") }
+        for a in [&["--select", "a", "--all"][..], &["--where", "a > 0"], &["--where", "a = 'none'"], &["--count-by", "a"], &["--avg", "b"], &["--count", "--where", "b = 2"], &["--sort", "a"]] { let e = text(&t.run(&[&["query", "d.glass", f], a, p].concat()).stderr); assert!(e.contains(&said) && e.contains("only in _text"), "{f} {a:?} {p:?}: {e}") }
     } }
 }
 /// `--sort name` read a column of texts again from its start for every row: 40,000 rows took 3 s, a whole block practically did not end.

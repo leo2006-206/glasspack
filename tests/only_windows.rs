@@ -69,6 +69,12 @@ fn streams(p: &Path) -> usize { let o = Command::new("powershell").args(["-NoPro
     let t = Dir::new("latin"); t.put("x.glass", made(&[(b"a", 0o644, T, File_(b"one\n")), (b"caf\xe9.txt", 0o644, T, File_(b"two\n")), (b"\xed\xa0\x80\xff", 0o644, T, File_(b"three\n")), (b"z", 0o644, T, File_(b"four\n"))])); let e = t.says(&["unpack", "x.glass", "-o", "o"], 1); assert_eq!(skipped(&e).len(), 2, "{e}"); assert_eq!(t.names("o"), ["a", "z"]); assert_eq!(t.run(&["ls", "x.glass"]).stdout, b"a\ncaf\xe9.txt\nz\n\xed\xa0\x80\xff\n"); assert_eq!(t.ok(&["cat", "x.glass", "caf?.txt"]), "two\n");
 }
 /// 3. Upper and lower case: the first of two in the archive is written, the second is named.
+/// 2. A name that Windows cuts when it is asked in the usual way is there all the same: it is skipped for its name, not as "not found". Found by the test on Windows 11.
+#[test] fn n2_names_with_an_end_that_windows_drops() {
+    let t = Dir::new("ends"); t.put("d/ok", "ok\n"); let at = |n: &str| format!("\\\\?\\{}\\d\\{n}", t.0.display().to_string().replace('/', "\\")); let names = ["dot.", "space ", "both. "]; for n in names { fs::write(at(n), "x\n").unwrap() }
+    let e = t.says(&["pack", "d"], 1); for n in names { assert!(e.contains(&format!("{n}: Windows drops a dot or a space at the end of a name")), "{n:?} {e}") } assert_eq!(t.ok(&["ls", "d.glass"]), "ok\n");
+    let o = t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); assert_eq!(o.status.code(), Some(1)); for n in names { assert_eq!(fs::read(at(n)).unwrap(), b"x\n", "{n:?}"); fs::remove_file(at(n)).unwrap() }
+}
 #[test] fn n3_upper_and_lower_case() {
     let t = Dir::new("case"); for (first, second) in [("File", "file"), ("README.md", "ReadMe.md"), ("\u{c4}rger", "\u{e4}rger"), ("In/x", "in/X")] {
         t.put("x.glass", made(&[(b"0", 0o644, T, File_(b"zero\n")), (first.as_bytes(), 0o644, T, File_(b"first\n")), (second.as_bytes(), 0o644, T, File_(b"second\n")), (b"zz", 0o644, T, File_(b"last\n"))]));

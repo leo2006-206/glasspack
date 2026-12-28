@@ -34,7 +34,7 @@ time,host,path,status,ms
 |---|---|
 | **Linux** | x86-64, with glibc 2.34 or later (Ubuntu 22.04, Debian 12, RHEL 9, and newer) |
 | **macOS** | Apple silicon from macOS 11, Intel from 10.13. Tested on macOS 15 |
-| **Windows** | x86-64, Windows 10 and later. Tested on Windows Server 2022 and 2025 |
+| **Windows** | x86-64, Windows 10 and later. Tested on Windows 11, Windows Server 2022 and 2025 |
 
 An archive made on one of them opens on all others.
 

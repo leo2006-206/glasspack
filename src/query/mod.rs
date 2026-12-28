@@ -516,7 +516,7 @@ pub fn query(a: &Archive, files: &[u32], q: &Query, header: Option<bool>, l: &Li
         if !t.gone.is_empty() { let n = t.gone.len(); sum.fit.push(format!("{} not fit in the window: {}{}; --select NAME,NAME chooses, --format csv shows all", if n == 1 { "1 column does".into() } else { format!("{n} columns do") }, t.gone[..n.min(40)].join(", "), if n > 40 { ", ..." } else { "" })) }
     }
     p.out.write_all(&p.buf)?; p.out.flush()?;
-    if bad.n > 0 { let b = bad.first; sum.notes.push(format!("{} lines or records could not be read as {} and were left out, the first at {}:{}", bad.n, if of.contains_key(&b.0) { "CSV" } else { "JSON" }, String::from_utf8_lossy(f.path(b.0)), b.1)) }
+    if bad.n > 0 { let b = bad.first; sum.notes.push(format!("{} could not be read as {} and {} left out, the first at {}:{}", if bad.n == 1 { "1 line or record".into() } else { format!("{} lines or records", bad.n) }, if of.contains_key(&b.0) { "CSV" } else { "JSON" }, if bad.n == 1 { "was" } else { "were" }, String::from_utf8_lossy(f.path(b.0)), b.1)) }
     sum.rows = p.n.saturating_sub(q.skip); sum.found = p.n; sum.cut = p.cut || matches!((sum.of, q.limit), (Some(n), Some(l)) if n > q.skip.saturating_add(l)); let (lines, fits) = (q.lines.load(Relaxed), q.fits.load(Relaxed));
     if let Some(i) = empty { sum.notes.push(format!("no row has a value in '{}'{}", name(i), if json > 0 { "; the names: glass schema ARCHIVE FILE" } else { "" })) }
     for i in 0..q.names.0.len() { // a column that only some of the CSV files have
@@ -542,7 +542,7 @@ pub fn query(a: &Archive, files: &[u32], q: &Query, header: Option<bool>, l: &Li
         if !none.is_empty() { sum.notes.push(format!("{} value in {}; the names: glass schema ARCHIVE FILE", if n == 1 { "the row shown has no".into() } else { format!("none of the {n} rows shown has a") }, none.join(" or "))) } return Ok(sum)
     }
     let extra = q.extra.load(Relaxed); if extra > 0 && q.by_name() { sum.notes.push(format!("{} more values than there are names of columns; those behind the last name are only in _text, the whole line", if extra == 1 { "1 row has".into() } else { format!("{extra} rows have") })) }
-    else if extra > 0 { sum.notes.push(format!("{extra} rows have more values than there are names of columns; --json leaves those out")) }
+    else if extra > 0 { sum.notes.push(format!("{} more values than there are names of columns; --json leaves those out", if extra == 1 { "1 row has".into() } else { format!("{extra} rows have") })) }
     if json > 0 && !csv.is_empty() { for i in (0..q.names.0.len()).filter(|&i| Some(i) != empty) { // a column that only one kind of file has
         let kind = match (unknown(i), seen >> i & 1 == 1) { (true, true) => "no CSV file has a column", (false, false) => "no JSON file has a value in", _ => continue }; sum.notes.push(format!("{kind} '{}', so it is empty there", name(i)))
     } }

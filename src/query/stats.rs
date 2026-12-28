@@ -45,22 +45,26 @@ impl Stats {
 }
 
 /// Kept of one column in one group. `rest`: what `sum` lost by rounding (Neumaier); `mean`, `m2`: Welford's way to the deviation. `all`: every value, for percentiles.
+/// `far`: a value came whose square, or a sum of such, may be more than a float can hold; from then on `sum`, `rest` and `mean` are kept times `SMALL`, and `m2` times its square. What is lost by that is far below the last digit.
 #[derive(Default)]
-struct Acc { n: u64, sum: f64, rest: f64, mean: f64, m2: f64, all: Vec<f64> }
+struct Acc { n: u64, sum: f64, rest: f64, mean: f64, m2: f64, far: bool, all: Vec<f64> }
+/// 2^-600: a power of two changes no digit.
+const SMALL: f64 = f64::from_bits((1023 - 600) << 52);
 impl Acc {
-    fn add(&mut self, x: f64) {
+    fn add(&mut self, mut x: f64) {
+        if x.abs() > 1e150 && !self.far { self.far = true; self.sum *= SMALL; self.rest *= SMALL; self.mean *= SMALL; self.m2 = self.m2 * SMALL * SMALL } if self.far { x *= SMALL }
         self.n += 1; let s = self.sum + x; self.rest += if self.sum.abs() >= x.abs() { (self.sum - s) + x } else { (x - s) + self.sum }; self.sum = s;
         let d = x - self.mean; self.mean += d / self.n as f64; self.m2 += d * (x - self.mean);
     }
     /// `all` is sorted.
     fn get(&self, w: What) -> Option<f64> {
-        if self.n == 0 { return None }
+        if self.n == 0 { return None } let back = |x: f64| if self.far { x / SMALL } else { x };
         match w {
-            What::Avg => Some((if self.rest.is_finite() { self.sum + self.rest } else { self.sum }) / self.n as f64),
-            What::Std => (self.n > 1).then(|| (self.m2 / (self.n - 1) as f64).sqrt()),
+            What::Avg => Some(back((self.sum + self.rest) / self.n as f64).clamp(f64::MIN, f64::MAX)), // a mean is never beyond its values; rounding could make it so
+            What::Std => (self.n > 1).then(|| back((self.m2 / (self.n - 1) as f64).sqrt())),
             What::At(p) => { // as NumPy computes it, step by step, so that the last digit is the same
                 let at = (self.all.len() - 1) as f64 * (p as f64 / 100. / 100.); let i = at.floor(); let t = at - i; let a = self.all[i as usize]; let b = self.all[(i as usize + 1).min(self.all.len() - 1)];
-                let d = b - a; Some(if t >= 0.5 { b - d * (1. - t) } else { a + d * t })
+                let d = b - a; Some(if d.is_infinite() { a * (1. - t) + b * t } else if t >= 0.5 { b - d * (1. - t) } else { a + d * t })
             }
         }
     }
@@ -109,6 +113,16 @@ mod tests {
         let p = |s: &str| percentile(s).ok(); let some = |n: &str, v: &[u32]| Some((n.to_string(), v.to_vec()));
         assert_eq!(p("ms P50 P99 P99.9"), some("ms", &[5000, 9900, 9990])); assert_eq!(p(" ms  p0 P100 P0 P5.05 P5.5 P05.50 "), some("ms", &[0, 10_000, 0, 505, 550, 550])); assert_eq!(p("\"size, MB\" P1"), some("size, MB", &[100])); assert_eq!(p("size MB P1"), some("size MB", &[100])); assert_eq!(p("2026 P50"), some("2026", &[5000])); assert_eq!(p("'ms P101' P50"), some("ms P101", &[5000])); assert_eq!(p("ms.P50 P1"), some("ms.P50", &[100]));
         for s in ["", "ms", "P50", "ms 50", "ms P101", "ms P100.01", "ms P50 P101", "ms P101 P50", "ms P-1", "ms P50.123", "ms P1e1", "ms P50,P99", "ms P50. P99", "ms P", "ms P.5", "a,b P50", "ms P50 x", "ms P1000", "P50 P99", "ms 99.9 P50.5x"] { let e = percentile(s).unwrap_err(); assert!(e.fix.unwrap().contains("ms P50 P99"), "{s}") }
+    }
+    /// From the test on Windows 11: sums, squares and distances that are beyond a float, of values that are not.
+    #[test] fn far_numbers() {
+        let of = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x); a.all.push(x) } a.all.sort_unstable_by(f64::total_cmp); a }; let near = |a: f64, b: f64| (a - b).abs() <= b.abs() * 1e-15; let m = f64::MAX;
+        let a = of(&[1e308, 1e308]); assert_eq!((a.get(What::Avg), a.get(What::Std)), (Some(1e308), Some(0.)));
+        let a = of(&[-1e308, 1e308]); assert_eq!((a.get(What::Avg), a.get(What::At(0)), a.get(What::At(5000)), a.get(What::At(10_000))), (Some(0.), Some(-1e308), Some(0.), Some(1e308))); for (p, want) in [(1000, -8e307), (9900, 9.8e307)] { assert!(near(a.get(What::At(p)).unwrap(), want), "{p}") } assert!(near(a.get(What::Std).unwrap(), 2f64.sqrt() * 1e308));
+        assert_eq!(of(&[m; 7]).get(What::Avg), Some(m)); assert_eq!(of(&[-m; 3]).get(What::Avg), Some(-m)); assert_eq!(of(&[m, -m, 5.]).get(What::At(5000)), Some(5.));
+        let a = of(&[1., 2., 3., 1e200, -1e200, 6.]); assert!(a.get(What::Avg).unwrap().abs() < 1e185); assert!(near(a.get(What::Std).unwrap(), (0.4f64).sqrt() * 1e200)); // the square of 1e200 is beyond a float, too
+        for v in [vec![1., 2., 4.], vec![1e149, -3e149, 2.5e149], vec![0.1; 9]] { let (a, k) = (of(&v), 2f64.powi(40)); let b = of(&v.iter().map(|x| x * k).collect::<Vec<_>>()); for w in [What::Avg, What::Std, What::At(3300)] { assert_eq!(a.get(w).unwrap() * k, b.get(w).unwrap(), "{v:?} {w:?}") } } // the same digits on both ways
+        let mut last = f64::MIN; let a = of(&[-m, -1e300, 0., 1e300, m]); for p in 0..=10_000 { let x = a.get(What::At(p)).unwrap(); assert!(x.is_finite() && x >= last, "{p}: {x} after {last}"); last = x }
     }
     #[test] fn in_text() { for (x, t) in [(0., "0"), (-0., "0"), (5., "5"), (0.1 + 0.2, "0.30000000000000004"), (1e16, "1e16"), (1e-5, "1e-5"), (0.0001, "0.0001"), (-2.5e-300, "-2.5e-300"), (123456789012345., "123456789012345")] { assert_eq!(text(x), t) } }
 }

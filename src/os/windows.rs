@@ -216,7 +216,7 @@ pub fn typed_here(help: &str) -> Cow<'_, str> {
     while let Some(c) = rest.chars().next() {
         let open = matches!(c, '\'' | '"') && matches!(before, ' ' | '=' | '(' | '\n'); let end = if open { rest[1..].find(c).filter(|&n| n > 0 && !rest[1..=n].contains('\n')) } else { None };
         let Some(n) = end else { o.push(c); before = c; rest = &rest[c.len_utf8()..]; continue }; let inner = &rest[1..=n]; let after = o.trim_end();
-        let word = c == '\'' && inner.contains([' ', '*', '?', '{', '|', '<', '>', '(', '[']) && !after.ends_with(['~', ',']) && (!after.ends_with('=') || o.ends_with('='));
+        let word = c == '\'' && (inner.contains([' ', '*', '?', '{', '|', '<', '>', '(', '[']) || inner.len() > 1 && inner.ends_with('/')) && !after.ends_with('~') && (!after.ends_with(',') || inner.starts_with("/*") || inner.ends_with('/')) && (!after.ends_with('=') || o.ends_with('='));
         if word { o.push('"'); if inner.contains('{') { o += &inner.replace('"', "\\\"") } else { o += &inner.replace('"', "'") } o.push('"') } else { o += &rest[..n + 2] } before = c; rest = &rest[n + 2..];
     }
     let o = o.replace("put the whole condition in '...', and texts inside it in \"...\"", "put the whole condition in \"...\", and texts inside it in '...'"); if o == help { help.into() } else { o.into() }
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(met(&[("ALONGF~1.TXT", false), ("a long file name.txt/y", false), ("other name.txt", false), ("in/a long file name.txt", false)]), [0, 1]); assert_eq!(met(&[("D/ALONGF~1.TXT", false), ("d/a long file name.txt", false), ("File", false), ("file", false), ("in/file", false)]), [0, 1, 2, 3]); assert!(met(&[("Sub", true), ("sub", true), ("ALONGF~1.TXT", false)]).is_empty());
     }
     #[test] fn help_for_cmd() {
-        for (a, b) in [("glass rm A '*.csv'  x", "glass rm A \"*.csv\"  x"), ("--where 'path ~ \"^/api\"' -c", "--where \"path ~ '^/api'\" -c"), ("--where \"host = 'om2' and ms > 1\"", ""), ("--parse 'took {ms} ms' --where 'ms > 5'", "--parse \"took {ms} ms\" --where \"ms > 5\""), ("(host = 'om2' or path ~ '^/a b')", ""), ("like 'a%' and that's it, isn't it", ""), ("'[{t}] \"{r}\"'", "\"[{t}] \\\"{r}\\\"\""), ("'", ""), ("''", ""), ("a '*\n*'", "")] { assert_eq!(typed_here(a), if b.is_empty() { a } else { b }) }
+        for (a, b) in [("glass rm A '*.csv'  x", "glass rm A \"*.csv\"  x"), ("--where 'path ~ \"^/api\"' -c", "--where \"path ~ '^/api'\" -c"), ("--where \"host = 'om2' and ms > 1\"", ""), ("--parse 'took {ms} ms' --where 'ms > 5'", "--parse \"took {ms} ms\" --where \"ms > 5\""), ("(host = 'om2' or path ~ '^/a b')", ""), ("like 'a%' and that's it, isn't it", ""), ("'[{t}] \"{r}\"'", "\"[{t}] \\\"{r}\\\"\""), ("'", ""), ("''", ""), ("'*.log' fits in every folder, '/*.log' only at the top", "\"*.log\" fits in every folder, \"/*.log\" only at the top"), ("web/cache is a folder, 'tmp/' fits only folders", "web/cache is a folder, \"tmp/\" fits only folders"), ("host in ('a b', 'c d')", ""), ("a '*\n*'", "")] { assert_eq!(typed_here(a), if b.is_empty() { a } else { b }) }
     }
     #[test] fn words() {
         for (a, b) in [("a/b.log", "a/b.log"), (r"C:\x\a.log", r#""C:\x\a.log""#), (r"C:\x y\", r#""C:\x y\\""#), ("-x", "\"-x\""), ("a,b", "\"a,b\""), ("it's", "\"it's\""), ("$a's", "'$a''s'"), ("", "\"\"")] { assert_eq!(quote(a), b) }

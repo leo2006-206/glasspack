@@ -129,7 +129,7 @@ fn searches(n: u64) {
     assert_eq!(q(&["a.csv", "--where", "name is null or ms is null", "--json"]).0, "{\"id\":2,\"name\":null,\"ms\":5.5}\n{\"id\":3,\"name\":\"two\\nlines\",\"ms\":null}\n");
     assert_eq!(q(&["b.csv", "--where", "c2 > 8"]).0, "9,10\n"); assert_eq!(q(&["b.csv", "--header", "yes", "--select", "7"]).0, "7\n9\n");
     assert_eq!(q(&["list.json", "doc.json", "--select", "_file,_line,a,b.c", "--json"]).0, "{\"_file\":\"doc.json\",\"_line\":1,\"a\":3,\"b.c\":[1, 2]}\n{\"_file\":\"list.json\",\"_line\":1,\"a\":1,\"b.c\":\"A\"}\n{\"_file\":\"list.json\",\"_line\":2,\"a\":2,\"b.c\":null}\n");
-    let (o, e) = q(&["bad.jsonl", "--select", "a"]); assert_eq!(o, "a\n4\n5\n"); assert!(e.contains("1 lines or records could not be read as JSON") && e.contains("bad.jsonl:2"), "{e}");
+    let (o, e) = q(&["bad.jsonl", "--select", "a"]); assert_eq!(o, "a\n4\n5\n"); assert!(e.contains("1 line or record could not be read as JSON") && e.contains("bad.jsonl:2"), "{e}");
     assert_eq!(q(&["t.log", "--parse", "took {ms} ms on {host}", "--where", "ms > 9", "--select", "host,ms,_line"]).0, "host,ms,_line\nom2,50,3\n");
     assert!(q(&["a.csv", "--where", "nme = 1"]).1.contains("columns: id, ms, name")); assert!(q(&["t.log"]).1.contains("error[no-columns]")); assert!(q(&["a.csv", "--where", "ms >"]).1.contains("error[where]"));
     let (o, e) = q(&["a.csv", "--limit", "2", "--select", "id"]); assert_eq!(o, "id\n1\n2\n"); assert!(e.contains("--skip 2"), "{e}"); assert_eq!(q(&["a.csv", "--skip", "3", "--select", "id"]).0, "id\n4\n");
