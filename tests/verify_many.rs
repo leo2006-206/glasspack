@@ -278,3 +278,19 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         assert!(c == 1 && o.contains("1 file is the same") && e.contains("empty has changed since it was packed"), "{line}: exit code {c}, and all that is said: {o}{e}");
     }
 }
+/// 62. The same with `--delete-originals`, here without `--verify`: a pipe that took the place of an empty file is taken for that file and deleted, and counted as one of the files. The archive has no pipe. In 0.1.0 too.
+#[cfg(target_os = "linux")] #[test] fn review_a_pipe_in_the_place_of_an_empty_file_stays() {
+    let t = Dir::new("pipe-stays"); t.put("d/a.log", "one\n"); t.put("d/empty", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--delete-originals"], "rm d/empty; mkfifo d/empty");
+    assert!(fs::symlink_metadata(t.at("d/empty")).is_ok(), "exit code {c}, the pipe is gone: {o}{e}"); assert_ne!(c, 0, "{o}{e}");
+}
+/// 63. A file that changes in the time between its comparison and the end of the run. The program looks at size and time once more by then, for what has grown; what it sees there, another time with the same length or fewer bytes, it does not say:
+/// "the same as the original", exit code 0. And what was written anew and is longer is called "grown, the archive has it as it was", which is true only of what was compared.
+#[cfg(target_os = "linux")] #[test] fn review_what_changed_after_its_comparison_is_said() {
+    let t = Dir::new("after"); t.put("r.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nstatic int back;\nint posix_fadvise(int fd, off_t a, off_t n, int how) { back = 1; return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { back = 1; return 0; }\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); ssize_t r = real(fd, b, n, at); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (back && d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); } return r; }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "r.so", "r.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); let mut bad = vec![];
+    for line in ["echo two > d/a.log", ": > d/a.log"] {
+        t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); let _ = fs::remove_file(t.at("d.glass")); let mut c = t.cmd(&["pack", "d", "--verify"]); c.env("LD_PRELOAD", t.at("r.so")).env("DO", line); let (c, o, e) = within(c);
+        assert_ne!(fs::read(t.at("d/a.log")).unwrap(), b"one\n", "the test did nothing"); if c != 1 || !e.contains("a.log") { bad.push(format!("{line}: exit code {c}, and all that is said: {o}{e}")) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
