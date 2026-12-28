@@ -93,3 +93,52 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
     let t = Dir::new("letter"); t.put("d/cafe.txt", "1\n"); t.put("d/caf\u{e9}.txt", "2\n"); t.put("d/\u{65e5}.txt", "3\n"); assert_eq!(t.run(&["pack", "d"]).0, 0);
     for (glob, want) in [("caf?.txt", "cafe.txt\ncaf\u{e9}.txt\n"), ("?.txt", "\u{65e5}.txt\n"), ("caf[\u{e8}\u{e9}].txt", "caf\u{e9}.txt\n")] { let (c, o, e) = t.run(&["ls", "d.glass", glob]); assert_eq!((c, o.as_str()), (0, want), "{glob} {e}"); }
 }
+
+// ---- names that some disk takes for one, on this disk and on those in GLASS_DISKS (`R:\;S:\`), by chance but always the same
+
+const ODD: [&str; 26] = ["a", "A", "\u{e9}", "\u{c9}", "e\u{301}", "E\u{301}", "\u{e1}", "\u{df}", "SS", "ss", "\u{1e9e}", "i", "I", "\u{130}", "\u{131}", "k", "\u{212a}", "\u{3c3}", "\u{3c2}", "\u{3a3}", "a long file name.txt", "ALONGF~1.TXT", "ALONGF~1", "a long folder", "\u{fb01}", "fi"];
+fn dice(x: &mut u64, n: usize) -> usize { *x ^= *x << 13; *x ^= *x >> 7; *x ^= *x << 17; (*x >> 20) as usize % n }
+fn tops(name: &str) -> Vec<Dir> { let mut v = vec![Dir::new(name)]; for d in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = Path::new(d).join(format!("glass-{name}")); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); v.push(Dir(d)) } v }
+/// All files below, by what they hold.
+fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::collections::BTreeSet::new(); for e in fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if fs::symlink_metadata(&p).unwrap().is_dir() { v.append(&mut held(&p)) } else if let Ok(s) = fs::read_to_string(&p) { v.insert(s); } } v }
+
+/// What `--delete-originals` deletes `unpack` brings back in the same place: one folder, several inputs, and on Windows a folder that tells upper and lower case apart. What is kept is named.
+#[test] fn what_is_deleted_comes_back() {
+    let mut bad = vec![]; let (mut gone, mut kept) = (0, 0);
+    for t in tops("back") { for seed in 1..=60u64 { let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15); let way = seed % 3; fs::create_dir(t.at("d")).unwrap(); if cfg!(windows) && way != 1 && seed % 2 == 0 { let _ = Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(t.at("d")).arg("enable").output(); }
+        let mut n = 0; for _ in 0..10 { let mut p = t.at("d"); for _ in 0..dice(&mut x, 3) { p.push(ODD[dice(&mut x, 26)]) } if fs::create_dir_all(&p).is_err() { continue } p.push(ODD[dice(&mut x, 26)]); if fs::File::create_new(&p).is_ok() { n += 1; fs::write(&p, format!("{seed} {n}\n")).unwrap() } }
+        let all = held(&t.at("d")); assert_eq!(all.len(), n); let mut a: Vec<String> = vec!["pack".into()]; if way == 1 { a.push("d".into()) } else { let mut v: Vec<String> = vec![]; for e in fs::read_dir(t.at("d")).unwrap() { v.push(format!("d/{}", e.unwrap().file_name().into_string().unwrap())) } if way == 2 { a.push(v.remove(0)); a.extend(v) } else { // from two folders, so that names meet that no folder can hold together
+            for (k, p) in v.iter().enumerate() { let to = format!("two{}", k % 2); fs::create_dir_all(t.at(&to)).unwrap(); let q = format!("{to}/{}", ODD[dice(&mut x, 26)]); if fs::symlink_metadata(t.at(&q)).is_err() && fs::rename(t.at(p), t.at(&q)).is_ok() { a.push(q) } else { a.push(p.clone()) } } } }
+        if a.len() == 1 { clean(&t.at("d")); continue } a.extend(["-o", "x.glass", "--delete-originals"].map(String::from)); let a: Vec<&str> = a.iter().map(|s| &s[..]).collect(); let (c, _, e) = t.run(&a); let mut here = held(&t.at("d")); for k in ["two0", "two1"] { here.append(&mut held(&t.at(k))) } gone += all.len() - here.len(); kept += here.len();
+        if c == 2 && here == all { } else { let (u, _, ue) = t.run(&["unpack", "x.glass", "-o", "o"]); let back = held(&t.at("o")); let lost: Vec<_> = all.iter().filter(|s| !here.contains(*s) && !back.contains(*s)).collect(); if !lost.is_empty() || !here.is_empty() && !e.contains("kept") { bad.push(format!("{} seed {seed} {a:?} ={c}: deleted and not back: {lost:?}, kept {}; pack: {e} unpack ={u}: {ue}", t.0.display(), here.len())) } }
+        for k in ["d", "o", "two0", "two1"] { clean(&t.at(k)) } let _ = fs::remove_file(t.at("x.glass")); } println!("{}: deleted {gone}, kept {kept}", t.0.display()); }
+    assert!(bad.is_empty(), "{} of them:\n{}", bad.len(), bad[..bad.len().min(6)].join("\n"));
+}
+/// Each file of an archive is there under its name with its content, or it is named as left out; what was in the folder is as it was.
+#[test] fn each_name_is_there_or_named() {
+    let mut bad = vec![]; for t in tops("each") { let mut n = [0; 3]; for seed in 1..=150u64 { let mut x = seed.wrapping_mul(0x2545_f491_4f6c_dd1d); let mut v: Vec<(String, String)> = vec![];
+        for k in 0..2 + dice(&mut x, 8) { let mut p: Vec<&str> = vec![]; for _ in 0..1 + dice(&mut x, 3) { p.push(ODD[dice(&mut x, 26)]) } let p = p.join("/"); if !v.iter().any(|(q, _)| *q == p || q.starts_with(&format!("{p}/")) || p.starts_with(&format!("{q}/"))) { v.push((p, format!("{seed} {k}\n"))) } }
+        t.put("x.glass", made(&v.iter().map(|(p, c)| (p.as_bytes(), 0o644, (1_700_000_000, 0), File(c.as_bytes()))).collect::<Vec<_>>())); let there = seed % 2 == 0; if there { for k in 0..3 { let p = t.at("o").join(ODD[dice(&mut x, 26)]).join("mine"); if fs::create_dir_all(p.parent().unwrap()).is_ok() { let _ = fs::write(&p, format!("mine {k}\n")); } } } let mine = held(&t.at("o"));
+        let (c, _, e) = t.run(&["unpack", "x.glass", "-o", "o"]); let now = held(&t.at("o")); if c == 2 { n[2] += 1; if !(there && e.contains("error[exists]") && now == mine) { bad.push(format!("{} seed {seed} {v:?} ={c} {e}", t.0.display())) } } else {
+            let missing: Vec<_> = v.iter().filter(|(p, s)| if e.contains(&format!("not unpacked: {p}:")) { n[1] += 1; now.contains(s) } else { n[0] += 1; fs::read_to_string(t.at("o").join(p)).ok().as_ref() != Some(s) }).collect(); if !missing.is_empty() || !mine.is_subset(&now) || (c == 1) != e.contains("not unpacked: ") { bad.push(format!("{} seed {seed} {v:?} ={c}, wrong: {missing:?} {e}", t.0.display())) } }
+        clean(&t.at("o")) } println!("{}: {} there, {} named, {} archives refused", t.0.display(), n[0], n[1], n[2]); }
+    assert!(bad.is_empty(), "{} of them:\n{}", bad.len(), bad[..bad.len().min(6)].join("\n"));
+}
+/// A path that is just short enough to be packed, and perhaps too long to be unpacked in the same place: `--delete-originals` keeps it, or `unpack` brings it back. One folder, and two inputs.
+#[cfg(unix)] #[test] fn originals_with_long_paths() {
+    let t = Dir::new("long-back"); let most = libc::PATH_MAX as usize - 1; let d = "d".repeat(200); let mut bad = vec![]; t.put("z", "z\n");
+    for two in [false, true] { for n in [201, 206, 212, 220, 226, 240].map(|k| most - k) { let mut parts = vec![]; let mut left = n; while left > 251 { parts.push("p".repeat(200)); left -= 201 } let at = [&[d.clone()], &parts[..]].concat().join("/"); let file = "f".repeat(left);
+        assert!(Command::new("python3").args(["-c", "import os,sys\nfor p in sys.argv[1].split('/'): os.makedirs(p,exist_ok=True); os.chdir(p)\nopen(sys.argv[2],'w').write('deep\\n')", &at, &file]).current_dir(&t.0).status().unwrap().success());
+        let deep = |top: &str| Command::new("find").args([top, "-type", "f", "-name", "fff*"]).current_dir(&t.0).output().is_ok_and(|o| !o.stdout.is_empty()); // it goes down step by step, so no path is too long for it
+        let (c, _, e) = t.run(&if two { vec!["pack", &d, "z", "-o", "x.glass", "--delete-originals"] } else { vec!["pack", &d, "-o", "x.glass", "--delete-originals"] }); assert!(t.at("x.glass").exists(), "{e}"); let end = |s: &str| s.chars().rev().take(110).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+        if !deep(&d) { let (u, _, ue) = t.run(&["unpack", "x.glass", "-o", if two { "o" } else { &d }]); if !deep(if two { "o" } else { &d }) { bad.push(format!("two inputs: {two}, {} bytes: pack ={c} {} deleted it, unpack ={u} ...{}", d.len() + 1 + n, end(&e), end(&ue))) } }
+        let _ = Command::new("rm").args(["-rf", &d, "o", "x.glass"]).current_dir(&t.0).status(); t.put("z", "z\n"); } } assert!(bad.is_empty(), "{bad:#?}");
+}
+/// Letters beyond ASCII in patterns, in place of others in the same order, change nothing: for `ls`, `--exclude` and `rm`.
+#[test] fn patterns_mean_the_same_for_every_letter() {
+    let to = |s: &str| s.replace('x', "\u{e9}").replace('y', "\u{65e5}").replace('z', "\u{1f600}"); let names = ["a", "x", "y", "ax", "xa", "xy", "xyz", "b/x", "x/b", "y/z/a", "a.x", "z.a", "a/x/y", "x-y"]; let (t, u) = (Dir::new("ascii"), Dir::new("letters")); for n in names.iter().filter(|n| !names.iter().any(|m| m.starts_with(&format!("{n}/")))) { t.put(&format!("d/{n}"), n); u.put(&format!("d/{}", to(n)), n) } for t in [&t, &u] { assert_eq!(t.run(&["pack", "d"]).0, 0) }
+    for g in ["?", "??", "?.?", "[x]", "[!x]", "[^x]", "[a-y]", "[x-z]?", "[!a-x]", "{x,y}", "{x,?y}", "\\x", "\\x?", "*?x", "?*", "x/?", "?/?", "**/?", "[!a]/?", "/?", "./[x-y]", "?/", "x-?", "[a-]?y"] {
+        let list = |t: &Dir, a: &str| -> Vec<String> { let mut v: Vec<String> = t.run(&["ls", a]).1.lines().map(String::from).collect(); v.sort(); v }; let mut all = vec![];
+        for (t, g, a) in [(&t, g.to_string(), true), (&u, to(g), false)] { let f = |v: Vec<String>| { let mut v: Vec<String> = if a { v.iter().map(|s| to(s)).collect() } else { v }; v.sort(); v }; let (c, o, _) = t.run(&["ls", "d.glass", "--", &g]); let ls = f(o.lines().map(String::from).collect()); let e = t.run(&["pack", "d", "-o", "e.glass", "--force", &format!("--exclude={g}")]).0; let left = f(list(t, "e.glass")); fs::copy(t.at("d.glass"), t.at("r.glass")).unwrap(); let r = t.run(&["rm", "r.glass", "--", &g]).0; all.push((c, ls, e, left, r, f(list(t, "r.glass")))) } assert_eq!(all[0], all[1], "{g}");
+    }
+}

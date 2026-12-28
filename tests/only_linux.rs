@@ -12,6 +12,7 @@
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
 #![cfg(target_os = "linux")]
 use std::{fs, os::unix::{fs::{FileTypeExt, MetadataExt}, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+mod forge;
 mod sys;
 use sys::{clean, same, symlink};
 struct Dir(PathBuf);
@@ -128,4 +129,10 @@ fn has_list(p: &Path) -> bool { let c = std::ffi::CString::new(p.to_str().unwrap
     assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "shim.so", "shim.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); for i in 0..3 { t.put(&format!("d/{i}"), noise(i, 50_000)) } t.put("new", "new\n");
     for a in [&["compact", "d.glass"][..], &["pack", "d", "--force"]] { t.ok(&["pack", "d", "--force"]); t.ok(&["rm", "d.glass", "2"]); let mut c = t.cmd(a).env("LD_PRELOAD", t.at("shim.so")).stdout(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(700)); assert!(c.try_wait().unwrap().is_none(), "too quick for this test"); let o = t.run(&["add", "d.glass", "new"]); let e = text(&o.stderr); assert!(c.wait().unwrap().success());
         if o.status.success() { assert!(t.ok(&["ls", "d.glass"]).contains("new\n"), "{a:?}: add said that all went well, and the file is not there") } else { assert!(e.contains("error[busy]"), "{e}") } t.ok(&["verify", "d.glass"]); }
+}
+/// Paths so long that they have just room in the working folder: 0.1.0 unpacked them, so they are not left out. Those with a byte more are.
+#[test] fn review_paths_with_just_enough_room() {
+    let t = Dir::new("room"); let mut bad = vec![]; let most = libc::PATH_MAX as usize - 1 - "o.glass-partial/files/".len();
+    for n in [most - 6, most - 5, most - 3, most, most + 1] { let mut name = String::new(); while n - name.len() > 251 { name += &"p".repeat(200); name.push('/') } name += &"f".repeat(n - name.len()); t.put("x.glass", forge::made(&[(name.as_bytes(), 0o644, (1_700_000_000, 0), forge::What::File(b"deep\n")), (b"z", 0o644, (1_700_000_000, 0), forge::What::File(b"z\n"))]));
+        let o = t.run(&["unpack", "x.glass", "-o", "o"]); let there = !text(&o.stderr).contains("not unpacked"); if there != (n <= most) || o.status.code() != Some(!there as i32) { bad.push(format!("{n} bytes: ={:?}, {}", o.status.code(), if there { "unpacked" } else { "left out" })) } clean(&t.at("o")); } assert!(bad.is_empty(), "{most} have room: {bad:?}");
 }
