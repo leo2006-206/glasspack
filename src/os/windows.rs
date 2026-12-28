@@ -304,6 +304,8 @@ pub fn stamp(f: &File, _: &Metadata) -> io::Result<Stamp> {
     let (b, s): (FILE_BASIC_INFO, FILE_STANDARD_INFO) = (info(f, FileBasicInfo)?, info(f, FileStandardInfo)?); let t = |t| { let (s, n) = since(t); (s, n as i64) };
     Ok(Stamp { id: id_only(f)?, size: s.EndOfFile as u64, mtime: t(b.LastWriteTime), ctime: t(b.ChangeTime), links: s.NumberOfLinks as u64 })
 }
+/// A link to a folder is deleted as a folder is.
+pub fn remove_link(p: &Path) -> io::Result<()> { if fs::symlink_metadata(p)?.file_type().is_symlink_dir() { fs::remove_dir(p) } else { fs::remove_file(p) } }
 /// A name is only gone when nobody has it open any more, and then ChangeTime moves. So the file is not held by this name, but opened by its number afterwards, which goes over one that is left.
 pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> {
     let number = open(p, 0, true).and_then(|f| info::<FILE_ID_INFO>(&f, FileIdInfo)).ok(); let near = p.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| open(d, FILE_READ_ATTRIBUTES | SYNCHRONIZE, false).ok()); fs::remove_file(p)?;
@@ -428,7 +430,10 @@ fn of_its_own(f: &File, list: &[u64], p: &Path, dir: bool) -> io::Result<bool> {
     let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if unsafe { GetSecurityDescriptorControl(d, &mut control, &mut x) } != 0 && control & SE_DACL_PROTECTED != 0 { return Ok(true) }
     let Some(l) = (unsafe { list_of(d) }) else { return Ok(true) }; let mut v = unsafe { entries(l) }; v.retain(|e| e.1 as u32 & INHERITED_ACE == 0); if v.is_empty() { return Ok(false) }
     // the owner has an entry too, which does not say so; and who comes by the network can be another owner here, such as the group of administrators
-    let mut new = usual(p, dir, None)?; if let Some(o) = security(f, OWNER_SECURITY_INFORMATION).ok().filter(|o| ours(o)) { new.extend(usual(p, dir, Some(&o))?) } Ok(v.iter().any(|e| !new.iter().any(|n| (n.0, n.1 & !(INHERITED_ACE as u8), n.2, &n.3) == (e.0, e.1, e.2, &e.3))))
+    let mut new = usual(p, dir, None)?; if let Some(o) = security(f, OWNER_SECURITY_INFORMATION).ok().filter(|o| ours(o)) { new.extend(usual(p, dir, Some(&o))?) }
+    // the same one; or one that allows no more than another does for the same user, as the system joins two into one when it can. But not where somebody may not do something, for then the order counts
+    let never = new.iter().any(|n| n.0 != 0); let within = |e: &Entry, n: &Entry| !never && e.0 == 0 && (e.1 | n.1) & !(INHERITED_ACE as u8 | 3) == 0 && e.1 & 3 & !n.1 == 0 && e.2 & !n.2 == 0 && e.3 == n.3;
+    Ok(v.iter().any(|e| !new.iter().any(|n| (n.0, n.1 & !(INHERITED_ACE as u8), n.2, &n.3) == (e.0, e.1, e.2, &e.3) || within(e, n))))
 }
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {
     let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
