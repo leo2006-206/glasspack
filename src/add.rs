@@ -1,7 +1,7 @@
 //! Adding to an archive. New blocks, a new index and a new footer go after the end; nothing that is there is changed. Until the new footer is
 //! complete the old one counts, so an interrupted add loses nothing: `Index::read` finds it. The next add refuses, and with --drop-unfinished cuts off the rest.
 use crate::{backend::Backend, block::Worker, chunk::{self, Chunk}, format::*, input::{self, Taken}, names::Leave, os::{self, At, Lock}, pack::{fill, Gate, Report, Start}, plan::{self, Limits}, read::{hold, still, Archive}, scan::{Own, Root, Scan}, table::{Place, Table}, util::*};
-use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File}, io::Read, path::{Path, PathBuf}};
 
 /// `at`: folder of the archive that the paths go into; empty: the top. `force`: replace files that changed. `stdin`: the name of what the path `-` stands for.
 /// `backend`: None: that of most of the archive. `exclude`: what is left out; `deletes`: the originals go afterwards; `drop`: as in `begin`.
@@ -81,7 +81,7 @@ pub fn clean(f: &File, a: &Archive, memory: usize) -> Result<Option<String>> {
 
 pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
     let (archive, paths) = (&*os::as_called(archive), &input::as_called(paths)[..]);
-    OpenOptions::new().read(true).write(true).open(archive).map_err(crate::read::missing(archive))?;
+    crate::read::open(archive, true)?;
     let leave = if o.exclude.is_empty() { None } else {
         let stdin = o.stdin.as_ref().map(|n| if o.at.is_empty() { n.clone() } else { [&o.at[..], b"/", n].concat() });
         Leave::new(&o.exclude, &paths.iter().filter(|p| !input::is_stdin(p)).map(|p| root(p, &o.at, Some(archive))).collect::<Result<Vec<_>>>()?, stdin.as_deref())?
@@ -171,7 +171,7 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
 
 /// Does the file still begin with the bytes that were read? A log that has only grown does.
 fn begins_with(p: &Path, size: u64, crc: u32) -> bool {
-    let Ok(f) = fs::File::open(p) else { return false }; let (mut h, mut n, mut b) = (crc32fast::Hasher::new(), 0, vec![0; 1 << 16]); let mut f = f.take(size);
+    let Ok(f) = os::open_itself(p) else { return false }; let (mut h, mut n, mut b) = (crc32fast::Hasher::new(), 0, vec![0; 1 << 16]); let mut f = f.take(size);
     loop { match f.read(&mut b) { Ok(0) => return n == size && h.finalize() == crc, Ok(k) => { h.update(&b[..k]); n += k as u64 } Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {} Err(_) => return false } }
 }
 

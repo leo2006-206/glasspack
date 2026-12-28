@@ -18,3 +18,12 @@ use std::{fs, path::Path};
     } }
     assert!(n > 40, "{n} files"); assert!(bad.is_empty(), "give the place instead, with os::At:\n{}", bad.join("\n"));
 }
+/// 64. `File::open` waits for good if somebody has put a pipe in the place of the file. So archives are opened by `read::open` alone, and originals by `os::open_itself`; what is opened in another way has to be thought about, and this test changed.
+#[test] fn nothing_is_opened_so_that_it_may_wait() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut todo = vec![src.clone()]; let (mut n, mut bad) = (0, vec![]);
+    while let Some(d) = todo.pop() { for e in fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path(); if p == src.join("os") { continue } if p.is_dir() { todo.push(p); continue } if p.extension().is_none_or(|x| x != "rs") { continue } n += 1;
+        for (i, l) in fs::read_to_string(&p).unwrap().lines().enumerate() { if (l.contains("File::open(") || l.contains("OpenOptions::") && !(p == src.join("read.rs") && l.contains("file(&fs::metadata(p)"))) && !l.trim_start().starts_with("//") { bad.push(format!("{}:{}", p.strip_prefix(&src).unwrap().display(), i + 1)) } }
+    } }
+    assert!(n > 40, "{n} files"); assert!(bad.is_empty(), "with os::open_itself, os::open_at_once or read::open instead:\n{}", bad.join("\n"));
+}

@@ -116,14 +116,14 @@ fn inside(dest: &Path, root: &Path) -> bool {
     let up = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); matches!((os::real(up), os::real(root)), (Ok(d), Ok(r)) if d.starts_with(&r))
 }
 /// Does it begin like an archive, whole or not?
-fn is_archive(p: &Path) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) && File::open(p).is_ok_and(|f| like_archive(&f).unwrap_or(false)) }
+fn is_archive(p: &Path) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) && os::open_at_once(p).is_ok_and(|f| like_archive(&f).unwrap_or(false)) }
 /// May `--force` put the archive in the place of what has its name? Of an archive, or of an empty file: nothing else is made again by packing.
 fn may_replace(p: &Path) -> Result<()> {
     let m = match fs::symlink_metadata(p) { Ok(m) => m, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), Err(e) => return Err(io_at(p)(e)) };
     let no = |why: String| Error::new("exists", format!("{} {why}; --force replaces only archives, and nothing was changed", p.display())).fix("choose another name with -o, or move it away first");
     if m.is_symlink() { let e = no("is a link".into()); return Err(match os::real(p) { Ok(t) if is_archive(&t) => e.fix(format!("to replace the archive it leads to: -o {}   or choose another name", shell(&t))), _ => e }) }
     if !m.is_file() { return Err(no("is a device, a pipe or a socket".into())) } if m.len() == 0 { return Ok(()) }
-    match File::open(p).and_then(|f| like_archive(&f)) { Ok(true) => Ok(()), Ok(false) => Err(no("is not a glasspack archive".into())), Err(e) => Err(no(format!("cannot be read, so it may be something else than an archive ({e})"))) }
+    match os::open_at_once(p).and_then(|f| like_archive(&f)) { Ok(true) => Ok(()), Ok(false) => Err(no("is not a glasspack archive".into())), Err(e) => Err(no(format!("cannot be read, so it may be something else than an archive ({e})"))) }
 }
 
 /// Input work unit: either several small files or a stretch of a large one, up to `SEGMENT` bytes.
@@ -479,7 +479,7 @@ pub fn pack_all(paths: &[PathBuf], stdin: Option<&[u8]>, dest: &Path, o: &Option
         let m = match fs::metadata(p) { Ok(m) => m, Err(e) => fs::symlink_metadata(p).map_err(|_| io_at(p)(e))? }; // a link to nothing goes in as a link
         if !m.is_dir() && !m.is_file() && !m.is_symlink() { return Err(Error::new("not-a-file", format!("{} is a pipe or a device", p.display())).fix("to pack what a program writes: PROGRAM | glass pack - --name NAME -o ARCHIVE")) }
         if m.is_file() && to.is_some_and(|to| os::id_at(p).is_ok_and(|x| x == to)) { return Err(Error::new("exists", format!("{} is one of the files to be packed", dest.display())).fix("choose another name with -o")) }
-        if fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) { File::open(p).map_err(io_at(p))?; } metas.push(m);
+        if fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) { os::open_itself(p).map_err(io_at(p))?; } metas.push(m);
     }
     for p in paths { if !input::is_stdin(p) { roots.push(crate::add::root(p, b"", None)?) } }
     let more = if paths.len() > 3 { "PATH... --force".into() } else { paths.iter().map(|p| if input::is_stdin(p) { format!("- --name {}", shell(Path::new(os::word(stdin.unwrap_or(b"NAME"))))) } else { on_disk(p) }).collect::<Vec<_>>().join(" ") + " --force" } + &names::typed(&o.exclude); let leave = Leave::new(&o.exclude, &roots, stdin)?;
