@@ -33,8 +33,8 @@ const FORK: &[u8] = b"..namedfork";
 /// The name that the folder has for what this path leads to. On APFS and HFS+ the system tells it at once; other disks give back what was typed, so there, and if it is not what was typed, the folder is read.
 pub fn called(p: &Path) -> Option<OsString> {
     let typed = p.file_name()?; let m = fs::symlink_metadata(p).ok()?; if told_name(p).is_some_and(|n| n == typed) { return Some(typed.into()) }
-    let low = |n: &OsStr| n.to_string_lossy().to_lowercase(); let want = low(typed); let up = p.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d })?; let mut found: Vec<OsString> = vec![];
-    for e in fs::read_dir(up).ok()?.flatten() { let n = e.file_name(); if n == typed { return Some(n) } if (e.ino() == m.ino() || low(&n) == want) && fs::symlink_metadata(e.path()).is_ok_and(|x| (x.dev(), x.ino()) == (m.dev(), m.ino())) { found.push(n) } }
+    let low = |n: &OsStr| n.to_string_lossy().to_lowercase(); let want = low(typed); let odd = !typed.as_bytes().is_ascii(); /* the numbers in a folder of ExFAT are others than those of the files */ let up = p.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d })?; let mut found: Vec<OsString> = vec![];
+    for e in fs::read_dir(up).ok()?.flatten() { let n = e.file_name(); if n == typed { return Some(n) } if (e.ino() == m.ino() || low(&n) == want || odd && !n.as_bytes().is_ascii()) && fs::symlink_metadata(e.path()).is_ok_and(|x| (x.dev(), x.ino()) == (m.dev(), m.ino())) { found.push(n) } }
     let k = if found.len() == 1 { 0 } else { found.iter().position(|n| low(n) == want)? }; Some(found.swap_remove(k)) // a file can have several names in one folder
 }
 fn told_name(p: &Path) -> Option<OsString> {
