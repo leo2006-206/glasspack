@@ -24,10 +24,19 @@ use std::{borrow::Cow, ffi::{OsStr, OsString}, fs::{self, DirEntry, File, Metada
 /// Which of these names cannot get a file of their own in the folder `dest` (which need not be there yet; then the disk is that of the folder around it), each with the reason: those that `path_of` refuses, those that
 /// the disk would refuse, and those that it takes for the same as an EARLIER one (`File` and `file`, or the same letters written with other code points). `unpack` leaves them out, names them, and ends with 1; if that is all there is, it makes no folder.
 /// Given are the number of the entry, its name, and whether it is a folder; two folders that are one on the disk do no harm by themselves, but files in them can meet. Linux: none, without a look; if a disk there
-/// does take two names for one, making the second one fails and nothing is unpacked.
+/// does take two names for one, making the second one fails and nothing is unpacked. Names and paths that are too long are left out on every system: whether a name is, the disk of `dest` is asked.
 #[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
 /// May two folders of an archive become one on the disk? `refused` has seen to it then that no two files in them meet. Linux: no, for there `refused` does not look.
 pub const FOLDERS_MEET: bool = cfg!(not(target_os = "linux"));
+/// Two folders with the same answer take the same names for one: the disk, and whether it is a folder with rules of its own.
+pub fn rules(dir: &Path) -> io::Result<(u64, bool)> { sys::rules(dir) }
+/// A path as it was typed, but its last name as the folder has it: `App.log` leads to `app.log` where upper and lower case are one. A link is not followed; what is not there, and `.` and `..`, stay as they are. Linux: always as it is.
+#[cfg(target_os = "linux")] #[inline] pub fn as_called(p: &Path) -> Cow<'_, Path> { p.into() }
+#[cfg(not(target_os = "linux"))] pub fn as_called(p: &Path) -> Cow<'_, Path> {
+    let b = p.as_os_str().as_encoded_bytes(); let end = b.iter().rposition(|&c| !between(c)).map_or(0, |i| i + 1); let last = b[..end].rsplit(|&c| between(c)).next().unwrap_or(b""); let q = Path::new(word(&b[..end]));
+    let (false, Some(typed)) = (matches!(last, b"" | b"." | b".."), q.file_name()) else { return p.into() }; let Some(n) = sys::called(q).filter(|n| n != typed) else { return p.into() };
+    let mut s = word(&b[..end - typed.len()]).to_owned(); s.push(n); s.push(word(&b[end..])); PathBuf::from(s).into()
+}
 /// The words of the command line. The first is what the program is called in messages.
 #[inline] pub fn arguments() -> Vec<OsString> { sys::arguments() }
 /// `fs::symlink_metadata`. A file or folder that is being deleted is there or not, no third thing.

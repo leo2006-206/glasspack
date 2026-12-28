@@ -2,7 +2,8 @@
 pub use super::unix::*;
 use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}};
 
-#[inline] pub fn refused<'a>(_: &Path, _: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { vec![] }
+/// Only what is too long.
+pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { let near = near(dest); names.filter_map(|(i, n, _)| Some((i, too_long(dest, near, n)?))).collect() }
 
 #[inline] pub fn nameless(dir: &Path) -> io::Result<File> { OpenOptions::new().read(true).write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(dir) }
 /// It gets it through /proc, which may be missing.

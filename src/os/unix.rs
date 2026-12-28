@@ -25,6 +25,17 @@ pub fn to_make_dir(p: &str) -> String { format!("mkdir -p {p}") }
 pub fn to_touch(p: &str) -> String { format!("touch {p}") }
 pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("mv {from} {to} && {then}") }
 
+#[inline] pub fn rules(dir: &Path) -> io::Result<(u64, bool)> { Ok((fs::metadata(dir)?.dev(), false)) }
+/// The folder that is there on the way to `dest`, or `dest` itself.
+pub(super) fn near(dest: &Path) -> &Path { dest.ancestors().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).find(|p| p.is_dir()).unwrap_or(Path::new(".")) }
+/// Why a name of an archive is too long to be unpacked into `dest`. How long a part of it may be differs between disks (255 bytes, 255 letters, 143 bytes if names are encrypted), so the disk is asked: it says so also when there is no such file.
+pub(super) fn too_long(dest: &Path, near: &Path, name: &[u8]) -> Option<String> {
+    const MOST: usize = libc::PATH_MAX as usize - 1; const WORKING: usize = 27; // `/.glass-partial-1000/files/`, see `partial.rs`
+    if name.len() > 143 && name.split(|&c| c == b'/').any(|p| p.len() > 143 && fs::symlink_metadata(near.join(word(p))).is_err_and(|e| e.raw_os_error() == Some(libc::ENAMETOOLONG))) { return Some(TOO_LONG.into()) }
+    (dest.as_os_str().len() + WORKING + name.len() > MOST).then(|| format!("with the folder that it goes into it is longer than the {MOST} bytes that a path can have here"))
+}
+pub(super) const TOO_LONG: &str = "a name in it is longer than this disk allows";
+
 // new files
 fn new() -> OpenOptions { let mut o = OpenOptions::new(); o.read(true).write(true).mode(0o600); o }
 #[inline] pub fn new_file(p: &Path) -> io::Result<File> { new().create_new(true).open(p) }

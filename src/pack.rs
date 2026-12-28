@@ -474,7 +474,7 @@ pub fn pack(root: &Path, dest: &Path, o: &Options) -> Result<(Report, Scan)> {
 }
 /// Packs files and folders, each under its last name, and the standard input for `-` under the name `stdin`.
 pub fn pack_all(paths: &[PathBuf], stdin: Option<&[u8]>, dest: &Path, o: &Options) -> Result<(Report, Scan)> {
-    let (mut metas, mut roots) = (vec![], vec![]); let to = os::id_at(dest).ok();
+    let (mut metas, mut roots) = (vec![], vec![]); let to = os::id_at(dest).ok(); let paths = &input::as_called(paths)[..];
     for p in paths { if input::is_stdin(p) { continue }
         let m = match fs::metadata(p) { Ok(m) => m, Err(e) => fs::symlink_metadata(p).map_err(|_| io_at(p)(e))? }; // a link to nothing goes in as a link
         if !m.is_dir() && !m.is_file() && !m.is_symlink() { return Err(Error::new("not-a-file", format!("{} is a pipe or a device", p.display())).fix("to pack what a program writes: PROGRAM | glass pack - --name NAME -o ARCHIVE")) }

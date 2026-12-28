@@ -69,6 +69,13 @@ fn halves(b: &[u8]) -> Option<Vec<u16>> {
         let [0xed, a @ 0xa0..=0xbf, c @ 0x80..=0xbf, ..] = rest else { return None }; let u = 0xd000 | (*a as u16 & 0x3f) << 6 | *c as u16 & 0x3f; if u >= 0xdc00 && v.last().is_some_and(|l| (0xd800..0xdc00).contains(l)) { return None } v.push(u); rest = &rest[3..];
     } Some(v)
 }
+/// The name that the folder has: with its own small and capital letters, and the long one for a short one (`ALONGF~1.TXT`).
+pub fn called(p: &Path) -> Option<OsString> {
+    let w = wide(p).ok()?; let mut d: WIN32_FIND_DATAW = unsafe { zeroed() }; let f = unsafe { FindFirstFileW(w.as_ptr(), &mut d) }; if f == INVALID_HANDLE_VALUE { return None } unsafe { FindClose(f) };
+    let n = d.cFileName.iter().position(|&c| c == 0)?; Some(OsString::from_wide(&d.cFileName[..n]))
+}
+fn tells_case(f: &File) -> bool { info::<FILE_CASE_SENSITIVE_INFO>(f, FileCaseSensitiveInfo).is_ok_and(|x| x.Flags & 1 != 0) }
+pub fn rules(dir: &Path) -> io::Result<(u64, bool)> { let f = open(dir, 0, false)?; Ok((id_only(&f)?.0, tells_case(&f))) }
 #[link(name = "ntdll")] extern "system" { fn RtlUpcaseUnicodeChar(c: u16) -> u16; }
 /// A name in which letters that NTFS takes for the same are the same. By the table of the system: small and capital letters, one by one.
 fn fold(name: &[u8], to: &mut Vec<u8>) {
@@ -76,7 +83,7 @@ fn fold(name: &[u8], to: &mut Vec<u8>) {
     for x in name.utf8_chunks() { for c in x.valid().chars() { let u = u16::try_from(c as u32).ok().and_then(|c| char::from_u32(unsafe { RtlUpcaseUnicodeChar(c) } as u32)).unwrap_or(c); to.extend_from_slice(u.encode_utf8(&mut [0; 4]).as_bytes()) } to.extend_from_slice(x.invalid()) }
 }
 pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> {
-    let apart = open(dest, 0, false).and_then(|f| info::<FILE_CASE_SENSITIVE_INFO>(&f, FileCaseSensitiveInfo)).is_ok_and(|x| x.Flags & 1 != 0); // a folder can be set to tell `File` and `file` apart
+    let apart = open(dest, 0, false).is_ok_and(|f| tells_case(&f)); // a folder can be set to tell `File` and `file` apart
     let mut v = vec![]; let mut key = vec![]; let mut there: HashMap<u128, (&'a [u8], usize, bool)> = HashMap::new(); // by the sum of the folded name: who has it, in how much of its name, and whether that is a folder
     'names: for (i, name, dir) in names {
         if let Err(why) = path_of(name) { v.push((i, why)); continue } if apart { key.clear(); key.extend_from_slice(name) } else { fold(name, &mut key) }

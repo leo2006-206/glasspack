@@ -80,6 +80,7 @@ pub fn clean(f: &File, a: &Archive, memory: usize) -> Result<Option<String>> {
 }
 
 pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
+    let (archive, paths) = (&*os::as_called(archive), &input::as_called(paths)[..]);
     OpenOptions::new().read(true).write(true).open(archive).map_err(crate::read::missing(archive))?;
     let leave = if o.exclude.is_empty() { None } else {
         let stdin = o.stdin.as_ref().map(|n| if o.at.is_empty() { n.clone() } else { [&o.at[..], b"/", n].concat() });

@@ -53,6 +53,13 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         let (top, beside) = match folder { Some(p) => (p.to_path_buf(), beside), None if r.start.as_os_str().is_empty() => return os::born(&r.base), None => (r.base.join(&r.start), os::born(&r.base)) };
         let stays = fs::symlink_metadata(&top).is_ok_and(|m| m.is_dir() && (os::special(&top, &m).is_some() || os::foreign(&m, beside, &mut names_of).is_some())); if stays { os::born(&top) } else { beside }
     }); }
+    // What `unpack` would leave out where it was, for another one has its name on this disk, is kept. `lost`: for each kind of disk.
+    let mut lost: HashMap<(u64, bool), HashMap<usize, String>> = HashMap::new(); let mut rule: HashMap<usize, (u64, bool)> = HashMap::new();
+    if os::FOLDERS_MEET { for (n, r) in items.iter().map(|i| scan.root(i)) { if rule.contains_key(&n) { continue }
+        let around = folder.and_then(up); let near = around.as_deref().unwrap_or(if r.base.as_os_str().is_empty() { Path::new(".") } else { &r.base }); let k = os::rules(near).map_err(io_at(near))?; rule.insert(n, k);
+        lost.entry(k).or_insert_with(|| os::refused(near, &mut ix.entries.iter().enumerate().map(|(i, e)| (i, ix.path(e), e.kind == Kind::Dir))).into_iter().collect());
+    } }
+    let lost = |i: &Item, n: usize| rule.get(&scan.root(i).0).and_then(|k| lost[k].get(&n)).map(|why| format!("here unpack would leave it out: {why}"));
     // a folder gets another name first: an interrupted run then cannot be taken for a folder with few files in it
     let moved = folder.map(|p| -> Result<(PathBuf, PathBuf)> { let real = os::real(p).map_err(io_at(p))?; let to = leaving(&real);
         if fs::symlink_metadata(&to).is_ok() { return Err(Error::new("exists", format!("{} is in the way; no original was deleted", to.display())).fix("if an interrupted --delete-originals left it, it may hold files that are nowhere else: look at it, then move it away")) }
@@ -68,7 +75,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, l: &Limits)
         let p = place(i); let n = names[scan.path(i)]; let back = back[&scan.root(i).0]; let mut foreign = false;
         let mut special = |p: &Path, m: &fs::Metadata| os::special(p, m).or_else(|| { let e = os::foreign(m, back, &mut names_of); foreign = e.is_some(); e });
         if i.kind != Kind::Dir && !ours() { r.kept.push(format!("kept {} and what comes after it: {} is no longer the archive that was compared", String::from_utf8_lossy(scan.path(i)), archive.display())); break }
-        let gone = if let Some(e) = twin(i) { Err(e) } else { match i.kind {
+        let gone = if let Some(e) = twin(i).or_else(|| lost(i, n)) { Err(e) } else { match i.kind {
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
             Kind::Link => if !same_link(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_file(&p).map_err(|e| e.to_string()) } } },
             Kind::File(_) => match fs::symlink_metadata(&p) {

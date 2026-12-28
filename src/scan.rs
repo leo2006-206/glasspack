@@ -17,11 +17,17 @@ impl Root { pub fn contents(base: &Path) -> Root { Root { base: base.into(), pre
         let r = p.strip_prefix(&self.prefix[..])?; let s = &*os::name_of(&self.start); if self.given.is_some() || r.is_empty() || !s.is_empty() && !r.strip_prefix(s).is_some_and(|x| x.is_empty() || x[0] == b'/') { return None }
         Some(self.base.join(os::path_of(r).ok()?))
     }
+    /// The same name as the disk has it, where that takes several for one; None: nothing is there.
+    pub fn spelled(&self, p: &[u8]) -> Option<Vec<u8>> {
+        if self.given.is_some() { return None } let rest = p.strip_prefix(&self.prefix[..])?; let mut at = self.base.clone(); let mut n = self.prefix.clone();
+        for (i, part) in rest.split(|&c| c == b'/').enumerate() { let q = os::as_called(&at.join(os::path_of(part).ok()?)).into_owned(); if i > 0 { n.push(b'/') } n.extend_from_slice(&os::name_of(Path::new(q.file_name()?))); at = q }
+        fs::symlink_metadata(self.real(&n)?).is_ok().then_some(n)
+    }
 }
 /// The archive itself, which may lie in the folder. `name`: what its file is called; None: whatever that is. By another name (a hard link) it is one of the files,
 /// but one that changes while we add to it: with `other` it is left out as well, and that is said.
 pub struct Own { pub id: os::Id, pub name: Option<OsString>, pub other: bool }
-impl Own { pub fn new(id: os::Id, p: &Path, other: bool) -> Own { Own { id, name: p.file_name().map(|n| n.to_owned()), other } } }
+impl Own { pub fn new(id: os::Id, p: &Path, other: bool) -> Own { Own { id, name: os::as_called(p).file_name().map(|n| n.to_owned()), other } } }
 /// `targets`: bytes of the links' targets. `said`: of `skipped`, `notes` and `unread`.
 /// `notes`: what went in, but is perhaps not meant to. `skipped`: what was left out, with the reason; `unread`: names of those that could not be read.
 /// `leave`, `left`: what `--exclude` leaves out, and how much that was; it is in none of the lists.

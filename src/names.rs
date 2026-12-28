@@ -44,6 +44,7 @@ impl Leave {
         for (i, g) in given.iter().enumerate() {
             let top = from_top(g); let folder = l.folders[i];
             if top.is_empty() { return Err(if g.is_empty() { Error::new("name", "--exclude is empty").fix("a variable of the shell that is not set gives that") } else { Error::new("name", format!("--exclude {} names nothing in the archive", shell(Path::new(g)))).fix("name files or folders as they are called in the archive, e.g. --exclude '*.tmp' --exclude web/cache") }) }
+            let own = if crate::os::FOLDERS_MEET { roots.iter().find_map(|r| r.spelled(top)) } else { None }; let top = own.as_deref().unwrap_or(top); // `D/A.LOG` leaves out the file that is called d/a.log
             let there = stdin.is_some_and(|s| !folder && s == top) || roots.iter().any(|r| r.prefix.strip_prefix(top).is_some_and(|x| x.starts_with(b"/")) || r.real(top).is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !folder || m.is_dir())));
             if there { l.names.entry(top.to_vec()).or_default().push(i); continue }
             l.rest.push(i); text.push(g.to_str().ok_or_else(|| Error::new("no-match", format!("--exclude {}: there is no such file, and as a pattern it is not UTF-8", g.display())).fix("a pattern can have ? in place of each odd character"))?);
