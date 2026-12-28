@@ -104,7 +104,7 @@ fn wipe(p: &Path) {
 }
 fn dice(x: &mut u64, n: usize) -> usize { *x ^= *x << 13; *x ^= *x >> 7; *x ^= *x << 17; (*x >> 20) as usize % n }
 fn tops(name: &str) -> Vec<Dir> { let mut v = vec![Dir::new(name)]; for d in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = Path::new(d).join(format!("glass-{name}")); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); v.push(Dir(d)) } v }
-/// All files below, by what they hold.
+/// All files below, by what they hold. Not for ExFAT on macOS: a folder there gives some names in a form by which the file is not found, and this panics.
 fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::collections::BTreeSet::new(); for e in fs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if fs::symlink_metadata(&p).unwrap().is_dir() { v.append(&mut held(&p)) } else if let Ok(s) = fs::read_to_string(&p) { v.insert(s); } } v }
 
 /// What `--delete-originals` deletes `unpack` brings back in the same place: one folder, several inputs, and on Windows a folder that tells upper and lower case apart. What is kept is named.
