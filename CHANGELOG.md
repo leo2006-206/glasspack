@@ -6,8 +6,10 @@
 
 New on every system:
 - `glass verify` takes several archives, or folders, and then checks all archives in them: `glass verify backup`. Each gets a line, a bad one does not stop the others, and the last line names the first three and says how many more there are. An archive that could not be looked at, for want of memory say, is told apart from a damaged one. In Python: `glasspack.verify("backup")`.
-- `glass pack --verify` reads the new archive back from the disk and compares every file with its original, before the archive gets its name; a bad one never replaces a good one. What changed or grew meanwhile, or cannot be read again, is named. In Python: `verify=True`.
-- A pipe in the place of an archive is an error at once. Before, every command waited for it for good.
+- `glass pack --verify` reads the new archive back from the disk and compares every file with its original, before the archive gets its name; a bad one never replaces a good one. Files, empty ones too, folders and links: what is something else by then, has changed, is longer or cannot be read again is named, and does not count as the same. In Python: `verify=True`.
+- `--delete-originals` looks at what stands in the place of an empty file or folder too, before it deletes anything. Before, a pipe there was taken for the empty file and deleted.
+- Where the new archive cannot be read from the disk itself, `--verify` and `--delete-originals` still compare, and say so. Windows does not compress new archives any more, for then it could not be done.
+- A pipe in the place of an archive is an error at once, for every command. Before, they waited for it for good.
 - Python: more names than fit in one command of the system give an error that says so. Before, it said that glasspack does not run. `glasspack.verify` takes a list of any length.
 - A name that is too long for the disk no longer stops `unpack`. The file is left out and named, everything else is unpacked, and the exit code is 1.
 - In patterns, `?` and `[...]` stand for one letter, also if it is more than one byte: `'caf?.txt'` finds `café.txt`. This also holds for `glass rm` and `--exclude`, so there such a pattern can fit more files than before.

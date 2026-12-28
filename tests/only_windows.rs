@@ -582,7 +582,7 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
 }
 /// 69. The same in a folder that Windows compresses (`compact /c`, or "Compress contents" in its properties): the new archive is made compressed there, and Windows reads such a file through its memory whatever the handle asks for: 0 to 1 MB of 128 came from the disk, so a disk that wrote something else is not noticed, and the originals are deleted after that.
-#[test] fn review_the_new_archive_is_read_from_the_disk_in_a_compressed_folder() {
+#[test] fn the_new_archive_is_read_from_the_disk_in_a_compressed_folder() {
     const MB: u64 = 1 << 20; let t = Dir::new("from-disk-compressed"); let mut x = 11u64; let noise: Vec<u8> = (0..128 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); let o = Command::new("compact").arg("/c").arg(&t.0).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout)); t.put("d/a.bin", &noise);
     let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
     // Windows itself reads and writes such files again for a while: each measurement waits until the disk is quiet. First what both options read the archive with, and then the program

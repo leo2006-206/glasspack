@@ -58,7 +58,7 @@ const FAR: f64 = two_to(900); const LESS: f64 = two_to(-100);
 fn two(a: f64, b: f64) -> (f64, f64) { let s = a + b; let t = s - a; (s, (a - (s - t)) + (b - t)) }
 /// Adds x to such a list.
 fn put(v: &mut Vec<f64>, mut x: f64) { let mut k = 0; for i in 0..v.len() { let (s, e) = two(v[i], x); if e != 0. { v[k] = e; k += 1 } x = s } v.truncate(k); if x != 0. { v.push(x) } }
-/// The sum of such a list, rounded once, so that no mean is beyond the values: if what is left out is half a last digit, the next number decides.
+/// The sum of such a list, rounded once: if what is left out is half a last digit, the next number decides. A mean is rounded once more, and can be a last digit beyond the values, as in Python: that of 0.1, 0.1, 0.1 is 0.10000000000000002.
 fn all(v: &[f64]) -> f64 {
     let mut v = v.iter().rev(); let mut sum = 0.; while let Some(&x) = v.next() { let (s, e) = two(sum, x); sum = s; if e != 0. { let t = s + 2. * e; return if v.next().is_some_and(|y| (*y < 0.) == (e < 0.)) && t - s == 2. * e { t } else { s } } } sum
 }

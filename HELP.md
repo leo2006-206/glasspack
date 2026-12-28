@@ -68,6 +68,8 @@ memory = "1G"
 
 **`error[busy]`.** Another command is changing this archive. Wait until it is done.
 
+**`the archive could not be read from the disk itself`.** The files were compared. But Windows, or the system of the disk, gave the archive from its memory, so a disk that wrote something else would not be noticed. On Windows that happens with an archive that is compressed there: `compact /u logs.glass` ends that. To look at the disk itself, start the computer anew, and then run `glass verify logs.glass`.
+
 **There is a folder `logs.glass-deleting`.** `--delete-originals` was interrupted. Nothing is lost: rename the folder back to `logs`, and run `glass add logs.glass logs/. --delete-originals`.
 
 ## Searching

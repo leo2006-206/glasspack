@@ -356,13 +356,13 @@ class Changing(Case):
         for i in range(12): os.makedirs(f"{self.d}/f/{i:02}{'n' * 60}/in"); shutil.copy(names[0], f"{self.d}/f/{i:02}{'n' * 60}/in/a.glass")
         self.assertEqual(both(sorted(glob.glob(f"{self.d}/f/*")))[0]["archives"], 12)
     @unittest.skipIf(WINDOWS or sys.platform == "darwin", "names that are not text exist only on Linux")
-    def test_review_lists_in_parts_with_a_name_that_is_no_text(self):
+    def test_lists_in_parts_with_a_name_that_is_no_text(self):
         """65. The answer of several runs has the raw name in its message, and `print(e)`, or the traceback, ends with a UnicodeEncodeError; that of one run has U+FFFD there. `.files` has the name that can be used."""
         put(f"{self.d}/one.log", "x\n"); names = [f"{self.d}/{i}.glass" for i in range(12)]; [glasspack.pack(f"{self.d}/one.log", n) for n in names]; bad = os.fsdecode(os.fsencode(self.d) + b"/b\xff.glass"); put(bad, "none"); room = glasspack._room; self.addCleanup(setattr, glasspack, "_room", room); got = []
         for f in (room, lambda args: (len(names[0]) * 7, 3)): glasspack._room = f; e = self.fails("not-glass", glasspack.verify, [*names, bad]); got.append((e.message, e.files))
         got[0][0].encode(); self.assertEqual(got[1], got[0]); got[1][0].encode()
     @unittest.skipUnless(WINDOWS, "the command line of Windows")
-    def test_review_many_folders_with_a_space_and_a_backslash(self):
+    def test_many_folders_with_a_space_and_a_backslash(self):
         """66. As `glob.glob("*/")` gives them: `my folder\\`. In quotes the backslash at the end is written twice, and nobody counts that: thousands of them do not fit, and `verify`, which "takes a list of any length", says that so many names do not fit."""
         put(f"{self.d}/one.log", "x\n"); os.makedirs(f"{self.d}/a b"); glasspack.pack(f"{self.d}/one.log", f"{self.d}/a b/x.glass"); was = os.getcwd(); os.chdir(self.d); self.addCleanup(os.chdir, was); self.assertEqual(glasspack.verify(["a b\\"] * 12_000)["archives"], 12_000)
     @unittest.skipUnless(WINDOWS, "the command line of Windows")

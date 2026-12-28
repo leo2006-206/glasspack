@@ -273,14 +273,14 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 // ---- From the fourth hostile review, from 61 on
 
 /// 61. An empty file has no bytes to compare, so nobody looks at what stands in its place now: a folder with files in it counts as "the same as the original", exit code 0, and nothing is said. Who then deletes `d` by hand loses what is in it.
-#[cfg(target_os = "linux")] #[test] fn review_an_empty_file_that_became_a_folder() {
+#[cfg(target_os = "linux")] #[test] fn an_empty_file_that_became_a_folder() {
     for (n, line) in ["rm d/empty; mkdir d/empty; echo important > d/empty/x", "rm d/empty; mkfifo d/empty"].iter().enumerate() {
         let t = Dir::new(&format!("no-file-{n}")); t.put("d/a.log", "one\n"); t.put("d/empty", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], line); assert_eq!(t.run(&["verify", "d.glass", "d"]).0, 1);
         assert!(c == 1 && o.contains("1 file is the same") && e.contains("empty has changed since it was packed"), "{line}: exit code {c}, and all that is said: {o}{e}");
     }
 }
 /// 62. The same with `--delete-originals`, here without `--verify`: a pipe that took the place of an empty file is taken for that file and deleted, and counted as one of the files. The archive has no pipe. In 0.1.0 too.
-#[cfg(target_os = "linux")] #[test] fn review_a_pipe_in_the_place_of_an_empty_file_stays() {
+#[cfg(target_os = "linux")] #[test] fn a_pipe_in_the_place_of_an_empty_file_stays() {
     let t = Dir::new("pipe-stays"); t.put("d/a.log", "one\n"); t.put("d/empty", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--delete-originals"], "rm d/empty; mkfifo d/empty");
     assert!(fs::symlink_metadata(t.at("d/empty")).is_ok(), "exit code {c}, the pipe is gone: {o}{e}"); assert_ne!(c, 0, "{o}{e}");
 }
@@ -291,7 +291,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 }
 /// 63. A file that changes in the time between its comparison and the end of the run. The program looks at size and time once more by then, for what has grown; what it sees there, another time with the same length or fewer bytes, it does not say:
 /// "the same as the original", exit code 0. And what was written anew and is longer is called "grown, the archive has it as it was", which is true only of what was compared.
-#[cfg(target_os = "linux")] #[test] fn review_what_changed_after_its_comparison_is_said() {
+#[cfg(target_os = "linux")] #[test] fn what_changed_after_its_comparison_is_said() {
     let t = Dir::new("after"); let mut bad = vec![];
     for line in ["echo two > d/a.log", ": > d/a.log"] {
         t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); let _ = fs::remove_file(t.at("d.glass")); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify"], line);
@@ -300,7 +300,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 /// 64. CHANGELOG: "A pipe in the place of an archive is an error at once. Before, every command waited for it for good." `merge`, and `compact` with -o, still do: they open the archive in another way, to hold it.
-#[cfg(unix)] #[test] fn review_no_command_waits_for_a_pipe() {
+#[cfg(unix)] #[test] fn no_command_waits_for_a_pipe() {
     let t = Dir::four("holds"); sys::fifo(t.at("p.glass")); let mut bad = vec![];
     for a in [&["merge", "p.glass", "b/z.glass", "-o", "m.glass"][..], &["merge", "b/z.glass", "p.glass", "-o", "m.glass"], &["compact", "p.glass", "-o", "n.glass"], &["compact", "p.glass"], &["rm", "p.glass", "x"], &["add", "p.glass", "3.log"], &["ls", "p.glass"]] {
         let mut c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap(); let start = std::time::Instant::now(); while c.try_wait().unwrap().is_none() && start.elapsed().as_secs() < 5 { std::thread::sleep(std::time::Duration::from_millis(20)) }
@@ -309,13 +309,13 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 /// 67. The sister of 61: an empty folder that is a file with something in it by the time of the comparison. `written` looks at files and links, never at folders; `glass verify d.glass d` says "changed: none", `pack --verify` nothing, with exit code 0.
-#[cfg(target_os = "linux")] #[test] fn review_an_empty_folder_that_became_a_file() {
+#[cfg(target_os = "linux")] #[test] fn an_empty_folder_that_became_a_file() {
     let t = Dir::new("no-folder"); t.put("d/a.log", "one\n"); fs::create_dir(t.at("d/none")).unwrap(); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "rmdir d/none; echo important > d/none"); assert!(t.run(&["verify", "d.glass", "d"]).1.contains("changed: none"));
     assert!(c == 1 && o.contains("1 file is the same") && e.contains("none has changed since it was packed"), "exit code {c}, and all that is said: {o}{e}");
 }
 /// 68. `pack --verify` goes through what the archive has, and nobody asks whether it has everything that was packed. A disk that gives back another whole archive plays the fault here, as in `a_disk_that_lies`: with a file less, "1 file is the same", exit code 0, and the archive gets its name without `b.log`;
 /// with a name that was not packed the program ends with a panic. `--delete-originals` looks for every file, and says so.
-#[cfg(target_os = "linux")] #[test] fn review_a_file_that_is_missing_in_the_new_archive() {
+#[cfg(target_os = "linux")] #[test] fn a_file_that_is_missing_in_the_new_archive() {
     for (n, more) in [None, Some("c.log")].iter().enumerate() {
         let t = Dir::new(&format!("missing-{n}")); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); t.put("s/a.log", "one\n"); if let Some(m) = more { t.put(&format!("s/{m}"), "two\n") } t.ok(&["pack", "s"]);
         t.put("o.c", "#include <fcntl.h>\n#include <stdlib.h>\n#include <unistd.h>\nint posix_fadvise(int fd, off_t a, off_t n, int how) { if (how == POSIX_FADV_DONTNEED) { static char b[65536]; int o = open(\"s.glass\", O_RDONLY); ssize_t k = read(o, b, sizeof b); ftruncate(fd, 0); pwrite(fd, b, k, 0); close(o); } return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }\n");
