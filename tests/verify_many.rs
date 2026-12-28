@@ -303,3 +303,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+/// 67. The sister of 61: an empty folder that is a file with something in it by the time of the comparison. `written` looks at files and links, never at folders; `glass verify d.glass d` says "changed: none", `pack --verify` nothing, with exit code 0.
+#[cfg(target_os = "linux")] #[test] fn review_an_empty_folder_that_became_a_file() {
+    let t = Dir::new("no-folder"); t.put("d/a.log", "one\n"); fs::create_dir(t.at("d/none")).unwrap(); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "rmdir d/none; echo important > d/none"); assert!(t.run(&["verify", "d.glass", "d"]).1.contains("changed: none"));
+    assert!(c == 1 && o.contains("1 file is the same") && e.contains("none has changed since it was packed"), "exit code {c}, and all that is said: {o}{e}");
+}
