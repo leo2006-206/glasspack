@@ -575,6 +575,13 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
     assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
 }
+/// 69. The same in a folder that Windows compresses (`compact /c`, or "Compress contents" in its properties): the new archive is made compressed there, and Windows reads such a file through its memory whatever the handle asks for. 0 to 1 MB of 128 came from the disk, so a disk that wrote something else is not noticed, and the originals are deleted after that.
+#[test] fn review_the_new_archive_is_read_from_the_disk_in_a_compressed_folder() {
+    const MB: u64 = 1 << 20; let t = Dir::new("from-disk-compressed"); let mut x = 11u64; let noise: Vec<u8> = (0..128 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); let o = Command::new("compact").arg("/c").arg(&t.0).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout)); t.put("d/a.bin", &noise);
+    let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
+    let n = count(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = count(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n; let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n;
+    let said = format!("MB read from the disk in a compressed folder: pack {}, with --verify {}, with --delete-originals {}", plain / MB, verified / MB, deleted / MB); println!("{said}"); assert!(verified > plain + 100 * MB && deleted > plain + 100 * MB, "{said}");
+}
 /// The repair for it could be taken out, and no test failed. A pattern is given to the program as it was typed: with an archive and a folder before it, it is a wrong command, whether it fits something or not.
 #[test] fn verify_with_a_pattern() {
     let t = Dir::new("verify-pattern"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "a.glass"]); t.put("one.log", "1\n");
