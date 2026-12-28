@@ -352,6 +352,9 @@ class Changing(Case):
         def go(**more): p = subprocess.run([sys.executable, script, "check", EXE, f"{self.d}/none"], env={**env, **more}, capture_output=True, text=True); return p.returncode, p.stdout.splitlines()[-1:], p.stderr
         self.assertEqual(go(GLASS_NO_LINKS="1"), (1, ["0 differences; links were NOT tested: this user may not make them here"], "")); c, o, e = go(GLASS_NO_LINKS="1", GITHUB_ACTIONS="true"); self.assertEqual((c, o), (1, [])); self.assertIn("links would go untested", e)
         if not WINDOWS: self.assertEqual(go(GITHUB_ACTIONS="true"), (1, ["0 differences"], ""))
+        for _ in range(100):  # Windows lists a program that has ended for a moment longer, and `tearDown` looks
+            if children() == self.before[0]: break
+            time.sleep(0.05)
     def test_too_many_names(self):
         """58. Other lists cannot be taken apart: then this is said, and not that glasspack does not run."""
         e = self.fails("usage", glasspack.pack, [f"{'n' * 200}{i}" for i in range(40_000)], f"{self.d}/o.glass"); self.assertIn("so many names do not fit in one command", e.message); self.assertIn("folder", e.fix)
