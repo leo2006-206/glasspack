@@ -447,15 +447,15 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 }
 /// The last file cannot be put in its place: all is taken back, and files in two folders that this disk calls the same are not taken for those of somebody else. No test noticed when they were.
 #[test] fn review_all_is_taken_back() {
-    let t = Dir::new("r-undo"); t.put("x.glass", made(&[(b"LOGS/x", 0o644, T, File_(b"1\n")), (b"logs/y", 0o644, T, File_(b"2\n")), (b"z/f", 0o644, T, File_(b"3\n"))])); fs::create_dir_all(t.at("there/z")).unwrap(); let z = t.at("there/z").display().to_string().replace('/', "\\"); assert!(t.shell(&format!("icacls \"{z}\" /deny *S-1-1-0:(WD,AD)")).status.success());
-    let o = t.run(&["unpack", "x.glass", "-o", "there"]); let e = text(&o.stderr); assert!(t.shell(&format!("icacls \"{z}\" /remove:d *S-1-1-0")).status.success()); let left: Vec<_> = fs::read_dir(t.at("there")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); assert!(o.status.code() == Some(2) && !e.contains("meanwhile") && left == ["z"], "={:?} {left:?} {e}", o.status.code());
+    let t = Dir::new("r-undo"); t.put("x.glass", made(&[(b"LOGS/x", 0o644, T, File_(b"1\n")), (b"logs/y", 0o644, T, File_(b"2\n")), (b"z/f", 0o644, T, File_(b"3\n"))])); fs::create_dir_all(t.at("there/z")).unwrap(); let z = File::options().read(true).share_mode(1).custom_flags(0x0200_0000).open(t.at("there/z")).unwrap(); // as a program that looks at the folder: nothing can be put into it
+    let o = t.run(&["unpack", "x.glass", "-o", "there"]); let e = text(&o.stderr); drop(z); let left: Vec<_> = fs::read_dir(t.at("there")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); assert!(o.status.code() == Some(2) && !e.contains("meanwhile") && left == ["z"], "={:?} {left:?} {e}", o.status.code());
 }
 /// The system deletes what is not complete however the program ends: on NTFS nothing is left, also when it is killed. No test noticed when it was.
 #[test] fn review_nothing_is_left_on_ntfs() {
-    let t = Dir::new("r-ntfs"); let top = t.0.display().to_string(); let fs_ = text(&t.shell(&format!("fsutil fsinfo volumeinfo {}\\", &top[..2])).stdout); if !fs_.contains("NTFS") { println!("no NTFS here: not tested"); return } let how = t.slowly(); let names = t.names("");
+    let t = Dir::new("r-ntfs"); let top: Vec<u16> = t.0.display().to_string()[..2].encode_utf16().chain([92, 0]).collect(); let mut kind = [0u16; 32]; assert!(unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW(top.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), kind.as_mut_ptr(), 32) } != 0); let kind = String::from_utf16_lossy(&kind); let kind = kind.trim_end_matches('\0'); if kind != "NTFS" { println!("{kind}, no NTFS: not tested"); return } let how = t.slowly(); let names = t.names("");
     let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none(), "too quick for this test"); assert!(t.names("").iter().any(|n| n.starts_with("d.glass.partial-"))); c.kill().unwrap(); c.wait().unwrap(); std::thread::sleep(Duration::from_millis(500)); assert_eq!(t.names(""), names);
 }
-/// What reads a file must not go through a link that was put in its place a moment ago. No test noticed when it did.
+/// What reads a file must not go through a link that was put in its place a moment ago.
 #[test] fn review_the_file_itself_is_opened() {
     let t = Dir::new("r-itself"); t.put("out/x", "x\n"); symlink("out/x", t.at("file")).unwrap(); symlink("out", t.at("folder")).unwrap(); t.junction("jump", "out"); assert!(glasspack::os::open_itself(&t.at("out/x")).is_ok()); for n in ["file", "folder", "jump"] { assert!(glasspack::os::open_itself(&t.at(n)).is_err(), "{n}") }
 }
