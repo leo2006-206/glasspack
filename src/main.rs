@@ -760,12 +760,13 @@ fn run(cli: Cli) -> Result<u8> {
             let h = c.render_help(); let (mut t, mut m) = (h.to_string(), h.ansi().to_string()); if all { for s in c.get_subcommands_mut().filter(|s| s.get_name() != "help") { let h = s.render_help(); t += &format!("\n--- {h}"); m += &format!("\n--- {}", h.ansi()) } } page(&t, &m, 1)?; Ok(0)
         }
         Cmd::Verify { archives, limits } => {
-            let l = limits.get()?; let mut given = stars(archives)?; let dirs = given.iter().filter(|p| p.is_dir()).count();
+            let l = limits.get()?; let dirs = |v: &[PathBuf]| v.iter().filter(|p| p.is_dir()).count();
+            let one_kind = |v: &[PathBuf]| if v.len() > 2 && !matches!(dirs(v), n if n == 0 || n == v.len()) { Err(Error::new("usage", "a folder is compared with one archive, and here are several").fix("one archive and its whole folder: glass verify ARCHIVE FOLDER; one file: glass cat ARCHIVE FILE | cmp - FILE; all archives in folders: give only folders")) } else { Ok(()) };
+            one_kind(&archives)?; let mut given = stars(archives)?; one_kind(&given)?; let dirs = dirs(&given); // as it was typed first: `ARCHIVE FOLDER *.log` means files in the archive
             let named = |p: &Path| bytes(p).to_ascii_lowercase().ends_with(b".glass") || std::fs::metadata(p).is_ok_and(|m| m.is_file()) && std::fs::File::open(p).is_ok_and(|f| glasspack::format::like_archive(&f).unwrap_or(false));
             // one alone, or one and what it is compared with; two that are the wrong way round are told so below
             let pair = given.len() == 2 && dirs < 2 && (dirs == 1 || !named(&given[1]));
             if dirs > 0 && !pair {
-                if dirs < given.len() { return Err(Error::new("usage", "a folder is compared with one archive, and here are several").fix("one archive and its whole folder: glass verify ARCHIVE FOLDER; one file: glass cat ARCHIVE FILE | cmp - FILE; all archives in folders: give only folders")) }
                 let (list, links) = archives_in(&given); if links > 0 { notes(&[if links == 1 { "1 link to a folder was not followed".into() } else { format!("{links} links to folders were not followed") }]) }
                 if given.len() > 1 || !matches!(&list[..], [(_, Some(e))] if e.code == "no-file") { return many(list, &l, json, &notes) } // a folder without archives: what is meant may stand beside it
             } else if given.len() > 1 && !pair { return many(given.into_iter().map(|p| (p, None)).collect(), &l, json, &notes) }
