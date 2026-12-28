@@ -346,6 +346,12 @@ class Changing(Case):
         b = bytearray(get(names[9])); b[12] ^= 0x40; put(names[9], b); self.assertEqual(both(names)[0], "damaged"); put(names[14], "none"); put(names[15], get(names[0]) + b"rest"); r = both(names); self.assertEqual(r[3], [names[i] for i in (2, 9, 14, 15, 17)]); self.assertIn("... and 2 more; 2 of them could not be looked at", r[1])
         for i in range(12): os.makedirs(f"{self.d}/f/{i:02}{'n' * 60}/in"); shutil.copy(names[0], f"{self.d}/f/{i:02}{'n' * 60}/in/a.glass")
         self.assertEqual(both(sorted(glob.glob(f"{self.d}/f/*")))[0]["archives"], 12)
+    def test_exchange_says_what_it_did_not_test(self):
+        """scripts/exchange.py without the right to make links: the last line says so, and on GitHub, where nobody reads it, that is an error."""
+        script = os.path.join(HERE, "..", "scripts", "exchange.py"); env = {k: v for k, v in os.environ.items() if k not in ("GLASS_NO_LINKS", "GITHUB_ACTIONS")}; os.makedirs(f"{self.d}/none")
+        def go(**more): p = subprocess.run([sys.executable, script, "check", EXE, f"{self.d}/none"], env={**env, **more}, capture_output=True, text=True); return p.returncode, p.stdout.splitlines()[-1:], p.stderr
+        self.assertEqual(go(GLASS_NO_LINKS="1"), (1, ["0 differences; links were NOT tested: this user may not make them here"], "")); c, o, e = go(GLASS_NO_LINKS="1", GITHUB_ACTIONS="true"); self.assertEqual((c, o), (1, [])); self.assertIn("links would go untested", e)
+        if not WINDOWS: self.assertEqual(go(GITHUB_ACTIONS="true"), (1, ["0 differences"], ""))
     def test_too_many_names(self):
         """58. Other lists cannot be taken apart: then this is said, and not that glasspack does not run."""
         e = self.fails("usage", glasspack.pack, [f"{'n' * 200}{i}" for i in range(40_000)], f"{self.d}/o.glass"); self.assertIn("so many names do not fit in one command", e.message); self.assertIn("folder", e.fix)
