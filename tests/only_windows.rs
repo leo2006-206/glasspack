@@ -565,8 +565,8 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 }
 
 /// `pack --verify` and `--delete-originals` promise to read the new archive back from the disk. The counter of the system says how much was read from the disks: what comes from the memory of the system does not count.
-/// It only forgets a file when nobody has it open in the usual way, and the program itself still has.
-#[test] fn review_the_new_archive_is_read_from_the_disk() {
+/// It only forgets a file when nobody has it open in the usual way, and the program itself still has: so it is read past that memory. Before, 0 to 33 MB of 256 came from the disk.
+#[test] fn the_new_archive_is_read_from_the_disk() {
     const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
     let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
     let n = count(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = count(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
@@ -575,8 +575,8 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
     assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
 }
-/// Passes today; the repair for it could be taken out, and no test failed. A pattern is given to the program as it was typed: with an archive and a folder before it, it is a wrong command, whether it fits something or not.
-#[test] fn review_verify_with_a_pattern() {
+/// The repair for it could be taken out, and no test failed. A pattern is given to the program as it was typed: with an archive and a folder before it, it is a wrong command, whether it fits something or not.
+#[test] fn verify_with_a_pattern() {
     let t = Dir::new("verify-pattern"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "a.glass"]); t.put("one.log", "1\n");
     for a in [["verify", "a.glass", "d", "*.log"], ["verify", "a.glass", "d", "*.none"]] { assert!(t.says(&a, 2).contains("error[usage]"), "{a:?}") } let e = t.says(&["verify", "a.glass", "d*"], 2); assert!(e.contains("error[usage]"), "{e}"); assert!(t.ok(&["verify", "*.glass"]).contains("all 2 archives are ok"));
 }

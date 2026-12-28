@@ -109,7 +109,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let r = with(&[("ORIGINAL", "d/b.log"), ("GROW", "1")], &["pack", "d", "-o", "g.glass", "--verify"]); assert!(r.0 == 0 && r.1.contains("2 files are the same"), "{r:?}"); assert_eq!(t.ok(&["cat", "g.glass", "b.log"]), "new\n");
 }
 
-// ---- From the third hostile review (rows 46 and on)
+// ---- From the third hostile review, faults 46 to 60: beside each test stands what was wrong
 
 /// Ends it after 20 seconds: some of these faults are hangs.
 #[cfg(unix)] fn within(mut c: Command) -> (i32, String, String) {
@@ -117,12 +117,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     while c.try_wait().unwrap().is_none() { if start.elapsed().as_secs() > 20 { c.kill().unwrap(); let o = c.wait_with_output().unwrap(); panic!("it hangs, after {:?}", String::from_utf8_lossy(&o.stdout)) } std::thread::sleep(std::time::Duration::from_millis(20)) } said(c.wait_with_output().unwrap())
 }
 /// 46. The system says that a file of the processes is empty, and it is not: the archive has nothing of it, and `pack` says so. Then it cannot count as "the same as the original".
-#[cfg(target_os = "linux")] #[test] fn review_a_file_cut_short_is_not_the_same() {
+#[cfg(target_os = "linux")] #[test] fn a_file_cut_short_is_not_the_same() {
     let t = Dir::new("short"); t.put("one.log", "one\n"); let (c, o, e) = t.run(&["pack", "/proc/version", "one.log", "-o", "a.glass", "--verify", "--json"]); assert!(c == 1 && e.contains("version has something in it"), "{c} {e}"); assert_eq!(t.ok(&["cat", "a.glass", "version"]), "");
     assert!(o.contains("\"verified\":1"), "only one.log is the same as its original: {o}");
 }
 /// 47. `--verify` is dropped without a word when `--delete-originals` stands beside it, and that one compares nothing as soon as something could not be packed: so nobody has read the archive.
-#[cfg(unix)] #[test] fn review_both_options_compare() {
+#[cfg(unix)] #[test] fn both_options_compare() {
     let t = Dir::new("both"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); sys::fifo(t.at("d/pipe"));
     let (c, o, e) = t.run(&["pack", "d", "--verify", "--delete-originals"]); assert!(c == 1 && e.contains("skipped pipe") && e.contains("no original was deleted") && t.at("d/a.log").exists(), "{c} {e}");
     assert!(o.contains("2 files are the same") || o.contains("compared with the archive"), "nothing says that the archive was compared, for it was not: {o}{e}");
@@ -133,31 +133,31 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "do.so", "do.c"]).current_dir(&t.0).status().unwrap().success()); within({ let mut c = t.cmd(a); c.env("LD_PRELOAD", t.at("do.so")).env("DO", line); c })
 }
 /// 48. The help of `--verify`: "only then it gets its name". With `--delete-originals` beside it the archive gets the name first, and keeps it when it turns out to be damaged. The disk changes a byte here, as in `a_disk_that_lies`.
-#[cfg(target_os = "linux")] #[test] fn review_a_bad_archive_gets_no_name_with_both_options() {
+#[cfg(target_os = "linux")] #[test] fn a_bad_archive_gets_no_name_with_both_options() {
     let t = Dir::new("name"); let mut x = 5u64; let noise: Vec<u8> = (0..60_000).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise); let lie = "printf '\\0\\0\\0\\0' | dd of=/proc/$PPID/fd/$FD bs=1 seek=200000 conv=notrunc 2>/dev/null";
     let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify"], lie); assert!(c == 2 && e.contains("was not kept") && !t.at("d.glass").exists(), "{c} {e}");
     let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify", "--delete-originals"], lie); assert!(c == 2 && e.contains("error[damaged]") && t.at("d/a.bin").exists(), "{c} {e}"); assert!(!t.at("d.glass").exists(), "a damaged archive has the name d.glass");
 }
 /// 49. One pipe whose name ends in .glass stops `verify` of a folder for good, and nothing says where it waits.
-#[cfg(unix)] #[test] fn review_a_pipe_among_the_archives() {
+#[cfg(unix)] #[test] fn a_pipe_among_the_archives() {
     let t = Dir::four("pipe"); sys::fifo(t.at("b/b.glass")); let (c, o, e) = within(t.cmd(&["verify", "b"])); let l = list(&o); assert!(c == 2 && l.len() == 5 && l[1] == ("b/b.glass".into(), false), "{c} {o}{e}");
 }
 /// 50. What grew is "the same as the original", though it is not: who deletes the originals after that loses what came last. It may stay "the same as far as it was packed", but then somebody has to say it.
-#[cfg(target_os = "linux")] #[test] fn review_what_grew_is_said() {
+#[cfg(target_os = "linux")] #[test] fn what_grew_is_said() {
     let t = Dir::new("grew"); t.put("d/a.log", "one\n"); t.put("d/later.log", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "echo important >> d/later.log"); assert!(matches!(c, 0 | 1), "{c} {e}"); assert_eq!(t.ok(&["cat", "d.glass", "later.log"]), "");
     assert_eq!(t.run(&["verify", "d.glass", "d"]).0, 1); assert!(e.contains("later.log") || o.contains("later.log"), "exit code {c}, and all that is said: {o}{e}");
 }
 /// 51. A file that changed after packing is not named if another message begins with its name and a space, here "skipped pipe: ...".
-#[cfg(target_os = "linux")] #[test] fn review_every_changed_file_is_named() {
+#[cfg(target_os = "linux")] #[test] fn every_changed_file_is_named() {
     let t = Dir::new("named"); t.put("d/a.log", "one\n"); t.put("d/skipped", "two\n"); sys::fifo(t.at("d/pipe")); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "echo other > d/skipped");
     assert!(c == 1 && o.contains("1 file is the same") && e.contains("skipped pipe: "), "{c} {o}{e}"); assert!(e.contains("skipped has changed since it was packed"), "2 files were packed, 1 is the same, and nobody says which one is not: {e}");
 }
 /// 52. An original that cannot be opened any more (other rights; on Windows another program that has it for itself) says nothing about the archive. It is called damaged and thrown away, and the user is sent to test the memory of the computer.
-#[cfg(target_os = "linux")] #[test] fn review_an_original_that_cannot_be_read_is_no_damage() {
+#[cfg(target_os = "linux")] #[test] fn an_original_that_cannot_be_read_is_no_damage() {
     if !sys::rights() { return } let t = Dir::new("unread"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify"], "chmod 0 d/a.log"); assert!(e.contains("a.log"), "{e}"); assert!(c != 0 && !e.contains("error[damaged]") && !e.contains("may be faulty"), "{c} {e}");
 }
 /// 53. "1 link to a folder was not followed" is said only if the folder can be looked at. If not, the archives behind it are left out without a word, and all is "ok".
-#[cfg(unix)] #[test] fn review_a_link_that_leads_behind_a_closed_door() {
+#[cfg(unix)] #[test] fn a_link_that_leads_behind_a_closed_door() {
     if !sys::rights() { return } let t = Dir::four("door"); fs::create_dir_all(t.at("shut/more")).unwrap(); fs::copy(t.at("b/a.glass"), t.at("shut/more/x.glass")).unwrap(); sys::symlink("../shut/more", t.at("b/way")).unwrap();
     let (c, _, e) = t.run(&["verify", "b"]); assert!(c == 0 && e.contains("1 link to a folder was not followed"), "{e}"); sys::chmod(t.at("shut"), 0).unwrap(); let (c, o, e) = t.run(&["verify", "b"]); sys::chmod(t.at("shut"), 0o755).unwrap(); assert!(c != 0 || e.contains("link"), "{c} {o}{e}");
 }
@@ -235,17 +235,17 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let (_, _, one) = t.run(&["verify", "b/own.glass"]); let fix = one.split("fix: ").nth(1).unwrap().split_whitespace().take(4).collect::<Vec<_>>().join(" "); let (c, o, e) = t.run(&["verify", "b"]); assert!(c == 2 && o.contains(&fix) && e.contains(&fix) && e.contains("1 of 5 archives is not ok: b/own.glass; it could not be looked at"), "{fix}\n{o}{e}");
 }
 
-// These pass today: each was a line that could be taken out of the program, and no test failed.
+// Each of these holds a line that could be taken out of the program, and no test failed.
 
 /// What is not on the disk yet cannot be forgotten, and would come from the memory: the writing to the disk has to end before that.
-#[cfg(target_os = "linux")] #[test] fn review_first_to_the_disk_then_back() {
+#[cfg(target_os = "linux")] #[test] fn first_to_the_disk_then_back() {
     let t = Dir::new("order"); t.put("d/a.log", "one\n"); t.put("o.c", "#include <fcntl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <sys/syscall.h>\nstatic int done[4096];\nint fsync(int fd) { if (fd >= 0 && fd < 4096) done[fd] = 1; return syscall(SYS_fsync, fd); }\nint posix_fadvise(int fd, off_t a, off_t n, int how) { if (how == POSIX_FADV_DONTNEED) { FILE *f = fopen(\"order\", \"a\"); fputs(done[fd] ? \"good\\n\" : \"too early\\n\", f); fclose(f); } return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }\n");
     assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "o.so", "o.c"]).current_dir(&t.0).status().unwrap().success()); let r = said(t.cmd(&["pack", "d", "--verify"]).env("LD_PRELOAD", t.at("o.so")).output().unwrap()); assert_eq!(r.0, 0, "{r:?}"); assert_eq!(fs::read_to_string(t.at("order")).unwrap(), "good\n");
 }
-#[cfg(target_os = "linux")] #[test] fn review_a_link_that_changed() {
+#[cfg(target_os = "linux")] #[test] fn a_link_that_changed() {
     let t = Dir::new("link"); t.put("d/a.log", "one\n"); sys::symlink("a.log", t.at("d/way")).unwrap(); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "ln -sfn elsewhere d/way"); assert!(c == 1 && o.contains("1 file is the same") && e.contains("way has changed since it was packed"), "{c} {o}{e}");
 }
-#[test] fn review_what_else_is_said_of_many() {
+#[test] fn what_else_is_said_of_many() {
     let t = Dir::four("else"); t.put("d/x", "x\n");
     // the second of two is known by its content too, not only by its name; and one that is damaged gives the error its name, whatever came before it
     fs::copy(t.at("b/a.glass"), t.at("old.bak")).unwrap(); let (c, o, e) = t.run(&["verify", "b/z.glass", "old.bak"]); assert_eq!((c, list(&o).len()), (0, 2), "{o}{e}"); t.hurt("b/a.glass"); let (c, _, e) = t.run(&["verify", "gone.glass", "b/z.glass", "b/a.glass"]); assert!(c == 2 && e.contains("error[damaged]: 2 of 3") && e.replace('"', "").contains("glass verify b/a.glass"), "{e}");
@@ -255,6 +255,6 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 }
 
 /// 60. One archive alone gets a way out, `use --memory 40M or more`; of several, only that they are "not ok", as if the archives were bad.
-#[test] fn review_a_way_out_for_many() {
+#[test] fn a_way_out_for_many() {
     let t = Dir::four("way-out"); let (_, _, e) = t.run(&["verify", "b/a.glass", "--memory", "10M"]); assert!(e.contains("fix: use --memory"), "{e}"); let (c, o, e) = t.run(&["verify", "b", "--memory", "10M"]); assert_eq!(c, 2); assert!(o.contains("use --memory") || e.contains("use --memory"), "{o}{e}");
 }

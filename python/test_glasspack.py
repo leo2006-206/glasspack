@@ -323,11 +323,11 @@ class Changing(Case):
         self.assertNotIn("archives", glasspack.verify(f"{d}/a.glass")); self.assertRaises(ValueError, glasspack.verify, []); self.assertRaises(ValueError, glasspack.verify, [f"{d}/a.glass", d]); self.assertRaises(TypeError, glasspack.verify, 5); self.fails("not-glass", glasspack.verify, f"{self.d}/none")
         b = bytearray(get(f"{d}/in/b.glass")); b[12] ^= 0x40; put(f"{d}/in/b.glass", b); e = self.fails("damaged", glasspack.verify, d); self.assertEqual([os.path.basename(x) for x in e.files], ["b.glass"]); self.assertIn("1 of 3", e.message)
     @unittest.skipIf(WINDOWS, "a pipe")
-    def test_review_verify_with_delete_originals(self):
+    def test_verify_with_delete_originals(self):
         """57. "with `verify` also verified", says the text of `pack`; not if `delete_originals` stands beside it, and then nothing says whether anything was compared."""
         put(f"{self.d}/s/a.log", "x\n"); r = glasspack.pack(f"{self.d}/s", verify=True, delete_originals=True); self.assertEqual(r.get("verified"), 1, r)
         put(f"{self.d}/t/a.log", "x\n"); os.mkfifo(f"{self.d}/t/pipe"); r, n = self.notes(glasspack.pack, f"{self.d}/t", verify=True, delete_originals=True); self.assertEqual((r["files"], r.get("verified")), (1, 1), (r, n))
-    def test_review_verify_very_many(self):
+    def test_verify_very_many(self):
         """58. A list as long as that of the user who asked for this (37,766 archives) does not fit in a command line; then the error says that glasspack does not run, and to install it again."""
         put(f"{self.d}/one.log", "x\n"); a = f"{self.d}/{'n' * 60}.glass"; glasspack.pack(f"{self.d}/one.log", a); self.assertEqual(glasspack.verify([a] * 40_000), {"ok": True, "archives": 40_000, "files": 40_000, "bytes": 80_000})
     def test_lists_in_parts(self):
@@ -439,8 +439,8 @@ class Leaving(Case):
                 kept.close(); print(len(glasspack._live), KIDS, flush=True)""").replace("HERE", repr(HERE)).replace("ARCHIVE", repr(self.a.path)).replace("KIDS", 'open(f"/proc/self/task/{os.getpid()}/children").read().split()' if LINUX else '__import__("subprocess").run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()')
         for work in ("list(a.grep('line'))", "a.read_bytes('a.log')", "a.query('t.csv').pandas()" if "pandas" in sys.modules else "a.read_columns('t.csv')", "a.read_bytes('s.txt')", "glasspack.verify(a)", "sum(map(len, a.slice('a.log')))", "len(a)"):  # no generator of the test's own: the next test
             p = subprocess.Popen([sys.executable, "-c", code.replace("WORK", work)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True); self.assertEqual(p.stdout.readline(), "go\n"); time.sleep(random.uniform(0.02, 0.15)); p.send_signal(signal.SIGINT); out, err = p.communicate(timeout=20); self.assertEqual((out, err), ("0 []\n", ""), work)
-    def test_review_ctrl_c_while_a_large_module_is_loaded(self):
-        """Passes today. `test_ctrl_c` meets that moment about once in 60 runs, so the repair could go and nothing failed: here a module that drops the exception, as pandas and pyarrow do somewhere, gets it for certain."""
+    def test_ctrl_c_while_a_large_module_is_loaded(self):
+        """`test_ctrl_c` meets that moment about once in 60 runs, so the repair could go and nothing failed: here a module that drops the exception, as pandas and pyarrow do somewhere, gets it for certain."""
         for name, f in (("pandas", "pandas"), ("pyarrow", "arrow")):
             put(f"{self.d}/{name}.py", "import signal\ntry: signal.raise_signal(signal.SIGINT)\nexcept KeyboardInterrupt: pass\n")
             code = f"import sys; sys.path[:0] = [{self.d!r}, {HERE!r}]; sys.dont_write_bytecode = True; import glasspack; r = glasspack.open({self.a.path!r}).query('t.csv')\ntry: r.{f}(); print('lost')\nexcept KeyboardInterrupt: print('came')\nexcept AttributeError: print('lost')"

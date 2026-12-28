@@ -142,13 +142,13 @@ mod tests {
         let mut last = f64::MIN; let a = of(&[-m, -1e300, 0., 1e300, m]); for p in 0..=10_000 { let x = a.get(What::At(p)).unwrap(); assert!(x.is_finite() && x >= last, "{p}: {x} after {last}"); last = x }
     }
     /// From the third hostile review, 54: 0.1.0 gives 3.3333333333333334e-151. Times 2^-600 a value under about 1e-143 is nothing, and where the large ones cancel out, it was all there was.
-    #[test] fn review_small_beside_far() { let mut a = Acc::default(); for x in [1e200, -1e200, 1e-150] { a.add(x) } assert_eq!(a.get(What::Avg), Some(1e-150 / 3.)) }
+    #[test] fn small_beside_far() { let mut a = Acc::default(); for x in [1e200, -1e200, 1e-150] { a.add(x) } assert_eq!(a.get(What::Avg), Some(1e-150 / 3.)) }
     /// 55. Values up to 1e150 are not "far", but the sum of so many squares is: 1.8e8 rows, less than 2 GB of text.
-    #[test] fn review_many_that_are_almost_far() { let mut a = Acc::default(); for i in 0..180_000_000u64 { a.add(if i % 2 == 0 { 1e150 } else { -1e150 }) } let s = a.get(What::Std).unwrap(); assert!((s / 1e150 - 1.).abs() < 1e-6, "{s}") }
+    #[test] fn many_that_are_almost_far() { let mut a = Acc::default(); for i in 0..180_000_000u64 { a.add(if i % 2 == 0 { 1e150 } else { -1e150 }) } let s = a.get(What::Std).unwrap(); assert!((s / 1e150 - 1.).abs() < 1e-6, "{s}") }
     /// 56. The other end, in 0.1.0 too: the squares of very small numbers are nothing, so their deviation is 0.
-    #[test] fn review_very_small_numbers() { let mut a = Acc::default(); for x in [1e-200, 3e-200] { a.add(x) } let s = a.get(What::Std).unwrap(); assert!((s / (2f64.sqrt() * 1e-200) - 1.).abs() < 1e-12, "{s}") }
+    #[test] fn very_small_numbers() { let mut a = Acc::default(); for x in [1e-200, 3e-200] { a.add(x) } let s = a.get(What::Std).unwrap(); assert!((s / (2f64.sqrt() * 1e-200) - 1.).abs() < 1e-12, "{s}") }
     /// What came before the first far value counts as before; nothing noticed when the change to the other scale forgot it.
-    #[test] fn review_far_in_the_middle() {
+    #[test] fn far_in_the_middle() {
         let of = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } (a.get(What::Avg).unwrap(), a.get(What::Std).unwrap()) }; let v = [9e149, -4e149, 7e149, 2e150, 1e149, 3e150]; let k = 2f64.powi(-40); let (a, s) = of(&v); let (b, t) = of(&v.map(|x| x * k)); assert!((a * k / b - 1.).abs() < 1e-15 && (s * k / t - 1.).abs() < 1e-15, "{a} {s}");
     }
     /// The sum is exact: in whatever order the values come, and whatever cancels out, the average is right to the last digit.
