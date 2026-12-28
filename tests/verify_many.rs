@@ -198,6 +198,11 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("length"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "touch -r d/a.log t; echo something else > d/a.log; touch -r t d/a.log"); assert!(c == 1 && o.contains("1 file is the same") && e.contains("a.log has changed since it was packed"), "{c} {o}{e}");
 }
 
+/// 59, on Linux: `--delete-originals` alone reads the archive from the disk too, and a disk that wrote something else costs no original.
+#[cfg(target_os = "linux")] #[test] fn delete_originals_looks_at_the_disk() {
+    let t = Dir::new("alone"); let mut x = 5u64; let noise: Vec<u8> = (0..60_000).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise); t.put("d/b.log", "b\n");
+    let (c, _, e) = meanwhile(&t, &["pack", "d", "--delete-originals"], "printf '\\0\\0\\0\\0' | dd of=d.glass bs=1 seek=200000 conv=notrunc 2>/dev/null"); assert!(c == 2 && e.contains("error[damaged]") && t.at("d/a.bin").exists() && t.at("d/b.log").exists(), "{c} {e}");
+}
 /// 49. A pipe is said to be one wherever it stands: typed, alone or not, behind a link; and if somebody puts it there in the moment after the program has looked.
 #[cfg(unix)] #[test] fn pipes_are_never_waited_for() {
     let t = Dir::four("pipes"); sys::fifo(t.at("b/b.glass")); sys::symlink("b.glass", t.at("b/way.glass")).unwrap(); let socket = cfg!(target_os = "linux") && unsafe { libc::mknod(std::ffi::CString::new(t.at("b/in/s.glass").to_str().unwrap()).unwrap().as_ptr(), libc::S_IFSOCK | 0o600, 0) } == 0; let it = "not ok, it is a pipe, not a file\n";
