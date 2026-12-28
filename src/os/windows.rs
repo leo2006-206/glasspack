@@ -433,15 +433,24 @@ fn ours(d: &[u64]) -> bool { let (mut o, mut x, mut is) = (null_mut(), 0, 0); un
 fn of_its_own(f: &File, list: &[u64], p: &Path, dir: bool) -> io::Result<bool> {
     let d = list.as_ptr() as PSECURITY_DESCRIPTOR; let (mut control, mut x) = (0, 0); if unsafe { GetSecurityDescriptorControl(d, &mut control, &mut x) } != 0 && control & SE_DACL_PROTECTED != 0 { return Ok(true) }
     let Some(l) = (unsafe { list_of(d) }) else { return Ok(true) }; let mut v = unsafe { entries(l) }; v.retain(|e| e.1 as u32 & INHERITED_ACE == 0); if v.is_empty() { return Ok(false) }
-    // the owner has an entry too, which does not say so; and who comes by the network can be another owner here, such as the group of administrators
-    let mut new = usual(p, dir, None)?; if let Some(o) = security(f, OWNER_SECURITY_INFORMATION).ok().filter(|o| ours(o)) { new.extend(usual(p, dir, Some(&o))?) }
-    // the same one; or one that allows no more than another does for the same user, as the system joins two into one when it can. But not where somebody may not do something, for then the order counts
-    let never = new.iter().any(|n| n.0 != 0); let within = |e: &Entry, n: &Entry| !never && e.0 == 0 && (e.1 | n.1) & !(INHERITED_ACE as u8 | 3) == 0 && e.1 & 3 & !n.1 == 0 && e.2 & !n.2 == 0 && e.3 == n.3;
-    Ok(v.iter().any(|e| !new.iter().any(|n| (n.0, n.1 & !(INHERITED_ACE as u8), n.2, &n.3) == (e.0, e.1, e.2, &e.3) || within(e, n))))
+    // It is the usual one if each entry is in the list that a new one would get, and each of that list here: it may allow neither more nor less. An entry may also lie within another for the same user, as the system joins two
+    // into one when it can; but not where somebody may not do something, for then the order counts.
+    let all = unsafe { entries(l) }; let flags = |e: &Entry| e.1 & !(INHERITED_ACE as u8);
+    let same = |new: Vec<Entry>| { let never = new.iter().chain(&all).any(|n| n.0 != 0); let within = |e: &Entry, n: &Entry| (e.0, flags(e), e.2, &e.3) == (n.0, flags(n), n.2, &n.3) || !never && (flags(e) | flags(n)) & !3 == 0 && flags(e) & !flags(n) == 0 && e.2 & !n.2 == 0 && e.3 == n.3; v.iter().all(|e| new.iter().any(|n| within(e, n))) && new.iter().all(|n| all.iter().any(|e| within(n, e))) };
+    if same(usual(p, dir, None)?) { return Ok(false) }
+    // the owner has an entry too; and who comes by the network can be another owner here, such as the group of administrators. If the system does not say what that one would get, it stays a list of its own
+    Ok(!security(f, OWNER_SECURITY_INFORMATION).ok().filter(|o| ours(o)).and_then(|o| usual(p, dir, Some(&o)).ok()).is_some_and(same))
+}
+/// In a folder that tells upper and lower case apart: another file there with this name in other letters. Of the two `unpack` makes only one elsewhere, so both stay. The last folder that was asked for is remembered.
+fn twin(p: &Path) -> Option<String> {
+    static LAST: Mutex<Option<(PathBuf, HashMap<Vec<u8>, Vec<OsString>>)>> = Mutex::new(None); let up = p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); let name = p.file_name()?; let mut last = LAST.lock().unwrap(); let mut key = vec![];
+    if last.as_ref().is_none_or(|l| l.0 != up) { let mut all: HashMap<Vec<u8>, Vec<OsString>> = HashMap::new(); if open(up, 0, false).is_ok_and(|f| tells_apart(&f)) { for e in fs::read_dir(up).into_iter().flatten().flatten() { let n = e.file_name(); fold(n.as_encoded_bytes(), &mut key); all.entry(key.clone()).or_default().push(n) } } *last = Some((up.into(), all)) }
+    fold(name.as_encoded_bytes(), &mut key); let other = last.as_ref()?.1.get(&key)?.iter().find(|n| *n != name)?; Some(format!("its folder tells upper and lower case apart and holds {} too: unpack would make only one of them in another place", other.to_string_lossy()))
 }
 pub fn special(p: &Path, m: &Metadata) -> Option<String> {
     let a = m.file_attributes(); for (sign, what) in [(FILE_ATTRIBUTE_HIDDEN, "is hidden"), (FILE_ATTRIBUTE_SYSTEM, "is marked as a file of the system"), (FILE_ATTRIBUTE_ENCRYPTED, "is encrypted by Windows")] { if a & sign != 0 { return Some(format!("it {what}, which the archive cannot keep")) } }
     match streams(p) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has more than its content ({}), which the archive cannot keep", v.iter().map(|s| s.trim_start_matches(':').trim_end_matches(":$DATA")).collect::<Vec<_>>().join(", "))), Err(e) => return Some(format!("its streams cannot be read: {e}")) }
+    if let Some(why) = if m.is_dir() { None } else { twin(p) } { return Some(why) }
     if m.is_dir() && open(p, 0, true).is_ok_and(|f| tells_apart(&f)) { return Some("it tells upper and lower case apart, which the archive cannot keep".into()) }
     match open(p, FILE_READ_EA, true).and_then(|f| attributes(&f)) { Ok(v) if v.is_empty() => {} Ok(v) => return Some(format!("it has extended attributes ({}), which the archive cannot keep", v.join(", "))), Err(e) => return Some(format!("its extended attributes cannot be read: {e}")) }
     match open(p, READ_CONTROL, true).and_then(|f| access(&f)?.map_or(Ok(false), |l| of_its_own(&f, &l, p, m.is_dir()))) { Ok(true) => Some("it has an access list of its own, which the archive cannot keep".into()), Ok(false) => None, Err(e) => Some(format!("its access list cannot be read: {e}")) }
@@ -449,7 +458,7 @@ pub fn special(p: &Path, m: &Metadata) -> Option<String> {
 pub fn special_link(p: &Path) -> Option<String> {
     if open(p, 0, true).ok().and_then(|f| leads(&f)) == Some(JUNCTION) { return Some("it is a junction, and unpack would make a link of it".into()) }
     if fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0) { return Some("it is hidden, which the archive cannot keep".into()) }
-    match read_link(p) { Ok(t) => far(&t).or_else(|| (!may_link()).then(|| NO_LINKS.into())).map(|why| format!("unpack would leave it out: {why}")), Err(e) => Some(e.to_string()) }
+    match read_link(p) { Ok(t) => far(&t).or_else(|| (!may_link()).then(|| NO_LINKS.into())).map(|why| format!("unpack would leave it out: {why}")).or_else(|| twin(p)), Err(e) => Some(e.to_string()) }
 }
 /// May this user make links? Tried once.
 fn may_link() -> bool {
