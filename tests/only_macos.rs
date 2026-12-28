@@ -306,3 +306,8 @@ fn accents_on(kind: &str, t: &Dir) {
     let t = Dir::new("r-undo"); t.put("x.glass", made(&[(b"LOGS/x", 0o644, T, File(b"1\n")), (b"logs/y", 0o644, T, File(b"2\n")), (b"z/f", 0o644, T, File(b"3\n"))])); fs::create_dir_all(t.at("there/z")).unwrap(); let z = t.at("there/z"); fs::set_permissions(&z, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
     let o = t.run(&["unpack", "x.glass", "-o", "there"]); let e = text(&o.stderr); fs::set_permissions(&z, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap(); let left: Vec<_> = fs::read_dir(t.at("there")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); assert!(o.status.code() == Some(2) && !e.contains("meanwhile") && left == ["z"], "={:?} {left:?} {e}", o.status.code());
 }
+/// A locked file (`chflags uchg`, or "Locked" in Finder) comes back without its lock: with `--delete-originals` it stays, and why is said. No test noticed when that was not looked at.
+#[test] fn review_a_locked_file_stays() {
+    let t = Dir::new("r-locked"); t.put("d/f", "f\n"); t.put("d/held", "h\n"); t.tool("chflags", &["uchg", "d/held"]); let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr); let there = t.at("d/held").exists(); if there { t.tool("chflags", &["nouchg", "d/held"]); } println!("{e}");
+    assert!(there && !t.at("d/f").exists(), "={:?} {e}", o.status.code()); assert!(e.contains("held") && e.contains("locked"), "{e}");
+}
