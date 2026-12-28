@@ -44,24 +44,37 @@ impl Stats {
     }
 }
 
-/// Kept of one column in one group. `rest`: what `sum` lost by rounding (Neumaier); `mean`, `m2`: Welford's way to the deviation. `all`: every value, for percentiles.
-/// `far`: a value came whose square, or a sum of such, may be more than a float can hold; from then on `sum`, `rest` and `mean` are kept times `SMALL`, and `m2` times its square. What is lost by that is far below the last digit.
+/// Kept of one column in one group. `sum`, `rest` (what `sum` lost by rounding) and `odd` together are the exact sum. `mean`, `m2`: Welford's way to the deviation, kept times `BY[size]`, so that no square is too large or too small for a float;
+/// `size` belongs to the largest value so far, and what is too small beside that is far below the last digit. `all`: every value, for percentiles.
 #[derive(Default)]
-struct Acc { n: u64, sum: f64, rest: f64, mean: f64, m2: f64, far: bool, all: Vec<f64> }
-/// 2^-600: a power of two changes no digit.
-const SMALL: f64 = f64::from_bits((1023 - 600) << 52);
+struct Acc { n: u64, sum: f64, rest: f64, mean: f64, m2: f64, size: u8, odd: Option<Box<Odd>>, all: Vec<f64> }
+/// For the few sums that need more: `more`, what `rest` lost, and `far`, the values from `FAR` on, times `LESS`. No two numbers of a list overlap, the largest is the last (Shewchuk, as in Python's `fsum`): so there are never more than about 40.
+#[derive(Default)]
+struct Odd { more: Vec<f64>, far: Vec<f64> }
+const fn two_to(k: i32) -> f64 { f64::from_bits(((1023 + k) as u64) << 52) } // times a power of two changes no digit
+const FROM: [f64; 3] = [two_to(-400), two_to(480), f64::INFINITY]; const BY: [f64; 3] = [two_to(600), 1., two_to(-600)];
+const FAR: f64 = two_to(900); const LESS: f64 = two_to(-100);
+/// a + b as a float, and what that lost: exact.
+fn two(a: f64, b: f64) -> (f64, f64) { let s = a + b; let t = s - a; (s, (a - (s - t)) + (b - t)) }
+/// Adds x to such a list.
+fn put(v: &mut Vec<f64>, mut x: f64) { let mut k = 0; for i in 0..v.len() { let (s, e) = two(v[i], x); if e != 0. { v[k] = e; k += 1 } x = s } v.truncate(k); if x != 0. { v.push(x) } }
 impl Acc {
-    fn add(&mut self, mut x: f64) {
-        if x.abs() > 1e150 && !self.far { self.far = true; self.sum *= SMALL; self.rest *= SMALL; self.mean *= SMALL; self.m2 = self.m2 * SMALL * SMALL } if self.far { x *= SMALL }
-        self.n += 1; let s = self.sum + x; self.rest += if self.sum.abs() >= x.abs() { (self.sum - s) + x } else { (x - s) + self.sum }; self.sum = s;
-        let d = x - self.mean; self.mean += d / self.n as f64; self.m2 += d * (x - self.mean);
+    fn add(&mut self, x: f64) {
+        self.n += 1;
+        if x.abs() < FAR { let (s, e) = two(self.sum, x); let (r, e) = two(self.rest, e); (self.sum, self.rest) = (s, r); if e != 0. { put(&mut self.odd.get_or_insert_default().more, e) } } else { put(&mut self.odd.get_or_insert_default().far, x * LESS) }
+        while x.abs() >= FROM[self.size as usize] { self.size += 1; self.mean *= BY[2]; self.m2 = self.m2 * BY[2] * BY[2] }
+        let x = x * BY[self.size as usize]; let d = x - self.mean; self.mean += d / self.n as f64; self.m2 += d * (x - self.mean);
+    }
+    fn avg(&self) -> f64 {
+        let n = self.n as f64; let Some(o) = &self.odd else { return (self.sum + self.rest) / n }; let all = |v: &[f64]| v.iter().rev().sum::<f64>() / n;
+        let mut v = o.more.clone(); put(&mut v, self.rest); put(&mut v, self.sum); if o.far.is_empty() { return all(&v) } let mut far = o.far.clone(); for x in v { put(&mut far, x * LESS) } all(&far) / LESS
     }
     /// `all` is sorted.
     fn get(&self, w: What) -> Option<f64> {
-        if self.n == 0 { return None } let back = |x: f64| if self.far { x / SMALL } else { x };
+        if self.n == 0 { return None }
         match w {
-            What::Avg => Some(back((self.sum + self.rest) / self.n as f64).clamp(f64::MIN, f64::MAX)), // a mean is never beyond its values; rounding could make it so
-            What::Std => (self.n > 1).then(|| back((self.m2 / (self.n - 1) as f64).sqrt())),
+            What::Avg => Some(self.avg().clamp(f64::MIN, f64::MAX)), // a mean is never beyond its values; rounding could make it so
+            What::Std => (self.n > 1).then(|| (self.m2 / (self.n - 1) as f64).sqrt() / BY[self.size as usize]),
             What::At(p) => { // as NumPy computes it, step by step, so that the last digit is the same
                 let at = (self.all.len() - 1) as f64 * (p as f64 / 100. / 100.); let i = at.floor(); let t = at - i; let a = self.all[i as usize]; let b = self.all[(i as usize + 1).min(self.all.len() - 1)];
                 let d = b - a; Some(if d.is_infinite() { a * (1. - t) + b * t } else if t >= 0.5 { b - d * (1. - t) } else { a + d * t })
@@ -81,7 +94,7 @@ impl Groups {
         let k = self.cols.len();
         for (i, (kind, t)) in vals.enumerate() {
             let Some(x) = number(kind, t) else { if kind == Kind::None || t.is_empty() { self.none[i] += 1 } else { if self.other[i] == 0 { self.such[i] = String::from_utf8_lossy(&t[..t.len().min(30)]).into_owned() } self.other[i] += 1 } continue };
-            let a = &mut self.acc[group as usize * k + i]; a.add(x); if !self.cols[i] { continue }
+            let a = &mut self.acc[group as usize * k + i]; let usual = a.odd.is_none(); a.add(x); if usual && a.odd.is_some() { self.held += 200 /* about */ } if !self.cols[i] { continue }
             if a.all.len() == a.all.capacity() { // while it moves, it is there twice
                 let more = (a.all.len() / 2).max(4); if self.held + besides + (a.all.len() + more) * 8 > self.room { return Err(Error::new("memory", format!("the values for --percentile do not fit in the {} kept for them", show(self.room as u64))).fix("leave rows out with --where, or give a larger --memory")) }
                 a.all.reserve_exact(more); self.held += more * 8;
@@ -133,6 +146,13 @@ mod tests {
     /// What came before the first far value counts as before; nothing noticed when the change to the other scale forgot it.
     #[test] fn review_far_in_the_middle() {
         let of = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } (a.get(What::Avg).unwrap(), a.get(What::Std).unwrap()) }; let v = [9e149, -4e149, 7e149, 2e150, 1e149, 3e150]; let k = 2f64.powi(-40); let (a, s) = of(&v); let (b, t) = of(&v.map(|x| x * k)); assert!((a * k / b - 1.).abs() < 1e-15 && (s * k / t - 1.).abs() < 1e-15, "{a} {s}");
+    }
+    /// The sum is exact: in whatever order the values come, and whatever cancels out, the average is right to the last digit.
+    #[test] fn exact_sums() {
+        let m = f64::MAX; let avg = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } a.get(What::Avg).unwrap() };
+        for (v, want) in [(vec![1e300, 1e150, 1., -1e300, -1e150], 0.2), (vec![m, m, -m, 5e-324, -m, 3.], 0.5), (vec![1e16, 1., 1e-16, -1e16], 0.25), (vec![m, m, m, 1e-300], m * 0.75), (vec![1e280, 1e264, 1e-20, -1e280, 1e248, -1e264, -1e248, 0.], 1.25e-21), (vec![5e-324, 5e-324], 5e-324), (vec![1e300, -1e300], 0.)] {
+            let mut v = v; for _ in 0..v.len() { v.rotate_left(1); assert_eq!(avg(&v), want, "{v:?}"); v.reverse(); assert_eq!(avg(&v), want, "{v:?}"); v.swap(0, 1) }
+        }
     }
     #[test] fn in_text() { for (x, t) in [(0., "0"), (-0., "0"), (5., "5"), (0.1 + 0.2, "0.30000000000000004"), (1e16, "1e16"), (1e-5, "1e-5"), (0.0001, "0.0001"), (-2.5e-300, "-2.5e-300"), (123456789012345., "123456789012345")] { assert_eq!(text(x), t) } }
 }
