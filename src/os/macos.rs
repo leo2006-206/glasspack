@@ -88,7 +88,7 @@ pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8]
             let key = (at, *number[&n[from..end]].as_ref().unwrap()); let folder = end < n.len() || dir; from = end + 1;
             match there.get(&key) {
                 Some((Some(f), _)) if folder => at = *f,
-                Some((_, first)) => { out.push((i, if *first == &n[..end] { format!("the archive has {} twice, as a folder and as a file or link", show(first)) } else { format!("this disk takes {} and {} for the same name", if end < n.len() { show(&n[..end]) } else { "it".into() }, show(first)) })); continue 'names }
+                Some((_, first)) => { out.push((i, if *first == &n[..end] { format!("the archive has {} twice, as a folder and as a file or link", show(first)) } else { format!("on this disk {} is the same name as {}, which comes first in the archive", show(&n[..end]), show(first)) })); continue 'names }
                 None => { let f = folder.then(|| { folders += 1; folders }); there.insert(key, (f, &n[..end])); at = f.unwrap_or(0) }
             }
         }

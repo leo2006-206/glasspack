@@ -299,7 +299,7 @@ fn accents_on(kind: &str, t: &Dir) {
 /// What `unpack` would leave out here is kept by `--delete-originals`, and named; the rest goes.
 #[test] fn n1_originals_that_do_not_come_back() {
     let t = Dir::new("stay"); let _disk = Disk::new(&t, "MS-DOS FAT32", "60m"); for top in ["", "disk/"] { let at = |n: &str| format!("{top}{n}"); for (n, s) in [("a/x.log", "one\n"), ("b/X.LOG", "two\n"), ("b/y.log", "y\n")] { t.put(&at(n), s) } let x = at("x.glass");
-        let e = t.says(&["pack", &at("a/x.log"), &at("b/X.LOG"), &at("b/y.log"), "-o", &x, "--delete-originals"], 1); assert!(e.contains("kept x.log: here unpack would leave it out: this disk takes it and X.LOG for the same name"), "{e}"); assert_eq!((t.at(&at("a/x.log")).exists(), t.at(&at("b/X.LOG")).exists(), t.at(&at("b/y.log")).exists()), (true, false, false)); assert_eq!(t.ok(&["cat", &x, "x.log"]), "one\n"); }
+        let e = t.says(&["pack", &at("a/x.log"), &at("b/X.LOG"), &at("b/y.log"), "-o", &x, "--delete-originals"], 1); assert!(e.contains("kept x.log: here unpack would leave it out: on this disk x.log is the same name as X.LOG, which comes first in the archive"), "{e}"); assert_eq!((t.at(&at("a/x.log")).exists(), t.at(&at("b/X.LOG")).exists(), t.at(&at("b/y.log")).exists()), (true, false, false)); assert_eq!(t.ok(&["cat", &x, "x.log"]), "one\n"); }
 }
 /// Several programs change one archive at once, and one makes it small again and again: what was said to be done is there. On APFS, and on disks without locks or numbers of their own.
 #[test] fn review_many_at_once() {
