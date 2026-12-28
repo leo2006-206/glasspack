@@ -138,3 +138,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify"], lie); assert!(c == 2 && e.contains("was not kept") && !t.at("d.glass").exists(), "{c} {e}");
     let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify", "--delete-originals"], lie); assert!(c == 2 && e.contains("error[damaged]") && t.at("d/a.bin").exists(), "{c} {e}"); assert!(!t.at("d.glass").exists(), "a damaged archive has the name d.glass");
 }
+/// 49. One pipe whose name ends in .glass stops `verify` of a folder for good, and nothing says where it waits.
+#[cfg(unix)] #[test] fn review_a_pipe_among_the_archives() {
+    let t = Dir::four("pipe"); sys::fifo(t.at("b/b.glass")); let (c, o, e) = within(t.cmd(&["verify", "b"])); let l = list(&o); assert!(c == 2 && l.len() == 5 && l[1] == ("b/b.glass".into(), false), "{c} {o}{e}");
+}
