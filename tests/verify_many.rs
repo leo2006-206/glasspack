@@ -142,3 +142,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 #[cfg(unix)] #[test] fn review_a_pipe_among_the_archives() {
     let t = Dir::four("pipe"); sys::fifo(t.at("b/b.glass")); let (c, o, e) = within(t.cmd(&["verify", "b"])); let l = list(&o); assert!(c == 2 && l.len() == 5 && l[1] == ("b/b.glass".into(), false), "{c} {o}{e}");
 }
+/// 50. What grew is "the same as the original", though it is not: who deletes the originals after that loses what came last. It may stay "the same as far as it was packed", but then somebody has to say it.
+#[cfg(target_os = "linux")] #[test] fn review_what_grew_is_said() {
+    let t = Dir::new("grew"); t.put("d/a.log", "one\n"); t.put("d/later.log", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "echo important >> d/later.log"); assert!(matches!(c, 0 | 1), "{c} {e}"); assert_eq!(t.ok(&["cat", "d.glass", "later.log"]), "");
+    assert_eq!(t.run(&["verify", "d.glass", "d"]).0, 1); assert!(e.contains("later.log") || o.contains("later.log"), "exit code {c}, and all that is said: {o}{e}");
+}
