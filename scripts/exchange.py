@@ -59,19 +59,21 @@ def write(top, files, links={}):
         p = on_disk(top, n); os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f: f.write(b)
         os.utime(p, ns=(TIMES[i % 4],) * 2); os.chmod(p, MODES[i % 5])
+    if links: os.mkdir(on_disk(top, b"empty folder"))
     for n, t in links.items(): os.symlink(as_word(t) if not WINDOWS else t.decode().replace("/", "\\"), on_disk(top, n), target_is_directory=n in (b"to-folder", b"tables/round"))
+    for i, n in enumerate(sorted(look(top)[1], key=len, reverse=True)): p = on_disk(top, n); os.chmod(p, [0o755, 0o700, 0o750][i % 3]); os.utime(p, ns=(TIMES[i % 4],) * 2)
 
 def look(top):
-    """What is in a folder: each file and link with all that has to be the same."""
-    found = {}
+    """What is in a folder: the files and links, and the folders, each with all that has to be the same."""
+    found, folders = {}, {}
     def go(d, before):
         for e in os.scandir(d):
-            n = before + os.fsencode(e.name) if not WINDOWS else before + e.name.encode("utf-8"); s = e.stat(follow_symlinks=False)
+            n = before + os.fsencode(e.name) if not WINDOWS else before + e.name.encode("utf-8"); s = os.lstat(e.path)
             if e.is_symlink(): t = os.readlink(e.path); found[n] = {"link": (t if WINDOWS else os.fsdecode(t)).replace("\\", "/")}; continue
-            if e.is_dir(follow_symlinks=False): go(e.path, n + b"/"); continue
+            if e.is_dir(follow_symlinks=False): folders[n] = {"time": os.stat(e.path).st_mtime_ns, "mode": 0o755 if WINDOWS else stat.S_IMODE(s.st_mode)}; go(e.path, n + b"/"); continue
             with open(e.path, "rb") as f: b = f.read()
             m = stat.S_IMODE(s.st_mode); found[n] = {"sha": sha(b), "size": len(b), "time": s.st_mtime_ns, "mode": (0o644 if m & 0o200 else 0o444) if WINDOWS else m}
-    go(on_disk(top, b".") if not WINDOWS else "\\\\?\\" + os.path.abspath(top), b""); return {(n[2:] if n.startswith(b"./") else n): v for n, v in found.items()}
+    go(on_disk(top, b".") if not WINDOWS else "\\\\?\\" + os.path.abspath(top), b""); return found, folders
 
 def run(program, *a, data=None, codes=(0,), cwd=None):
     p = subprocess.run([program, *a], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, timeout=300)
@@ -87,26 +89,26 @@ def answers(program, archive):
 def make(program, folder, name):
     os.makedirs(folder, exist_ok=True); plain, hard = content(); tell = {"system": SYSTEM, "archives": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
-        def done(kind, want, **more): tell["archives"][f"{name}-{kind}.glass"] = {"files": {base64.b64encode(n).decode(): v for n, v in want.items()}, **more}
+        def done(kind, want, folders, **more): coded = lambda d: {base64.b64encode(n).decode(): v for n, v in d.items()}; tell["archives"][f"{name}-{kind}.glass"] = {"files": coded(want), "folders": coded(folders), **more}
         def to(kind): p = os.path.abspath(os.path.join(folder, f"{name}-{kind}.glass")); assert not os.path.exists(p), p; return p
-        top = os.path.join(t, "plain"); os.mkdir(top); write(top, plain, LINKS); want = look(top); assert set(want) == set(plain) | set(LINKS), "this system changed a name"
-        for kind, how in ("plain", []), ("fast", ["--fast"]), ("lz4", ["--backend", "lz4"]): p = to(kind); run(program, "pack", top, "-o", p, *how); done(kind, want, answers=answers(program, p))
+        top = os.path.join(t, "plain"); os.mkdir(top); write(top, plain, LINKS); want, dirs = look(top); assert set(want) == set(plain) | set(LINKS), "this system changed a name"
+        for kind, how in ("plain", []), ("fast", ["--fast"]), ("lz4", ["--backend", "lz4"]): p = to(kind); run(program, "pack", top, "-o", p, *how); done(kind, want, dirs, answers=answers(program, p))
         # one with a history: files added, replaced and removed
         p = to("changed"); few = {n: plain[n] for n in (b"logs/app.log", b"tables/hosts.csv", b"empty.txt", b"events/a.jsonl")}; top = os.path.join(t, "changed"); os.mkdir(top); write(top, few); run(program, "pack", top, "-o", p)
-        os.chmod(on_disk(top, b"tables/hosts.csv"), 0o644); write(top, {b"tables/hosts.csv": b"id,host\n1,new\n", b"new/x.log": b"added\n"}); run(program, "add", p, os.path.join(top, "tables"), os.path.join(top, "new"), "--force"); run(program, "rm", p, "empty.txt"); want = look(top); del want[b"empty.txt"]; done("changed", want)
+        os.chmod(on_disk(top, b"tables/hosts.csv"), 0o644); write(top, {b"tables/hosts.csv": b"id,host\n1,new\n", b"new/x.log": b"added\n"}); run(program, "add", p, os.path.join(top, "tables"), os.path.join(top, "new"), "--force"); run(program, "rm", p, "empty.txt"); want, dirs = look(top); del want[b"empty.txt"]; done("changed", want, dirs)
         # the traps: from the disk what this system can have, of names that are one here the first
         top = os.path.join(t, "hard"); os.mkdir(top); seen, some = set(), {}
         for n, b in hard.items():
             if cannot(n) or one_name(n) in seen: continue
             seen.add(one_name(n)); some[n] = b
-        write(top, some); want = look(top); assert len(want) == len(some), "this system took two names for one"; p = to("hard"); run(program, "pack", top, "-o", p); done("hard", want)
+        write(top, some); want, dirs = look(top); assert len(want) == len(some), "this system took two names for one"; p = to("hard"); run(program, "pack", top, "-o", p); done("hard", want, dirs)
         # and one by one through the standard input, where a name need not be one that this system can have
         if name != "linux-0.1.0":
             p = to("piped"); want = {}
             for n, b in hard.items():
                 if len(n) > 255 or WINDOWS and cannot(n): continue # --name takes no more on any system
                 run(program, "add" if want else "pack", *([p, "-"] if want else ["-", "-o", p]), "--name", as_word(n), data=b); want[n] = {"sha": sha(b), "size": len(b)}
-            done("piped", want)
+            done("piped", want, {})
     with open(os.path.join(folder, f"{name}.json"), "w", encoding="ascii") as f: json.dump(tell, f, indent=1)
     print(f"{name}: {len(tell['archives'])} archives, {sum(len(a['files']) for a in tell['archives'].values())} files")
 
@@ -116,7 +118,7 @@ def check(program, folder, old):
     for f in tells:
         with open(os.path.join(folder, f), encoding="ascii") as h: tell = json.load(h)
         for archive, a in tell["archives"].items():
-            path = os.path.abspath(os.path.join(folder, archive)); want = {base64.b64decode(n): v for n, v in a["files"].items()}; before = sha(open(path, "rb").read()); at = f"{archive} on {SYSTEM}{' with 0.1.0' if old else ''}:"
+            path = os.path.abspath(os.path.join(folder, archive)); want, folders = ({base64.b64decode(n): v for n, v in a[k].items()} for k in ("files", "folders")); before = sha(open(path, "rb").read()); at = f"{archive} on {SYSTEM}{' with 0.1.0' if old else ''}:"
             run(program, "verify", path)
             listed = {base64.b64decode(x["file_base64"]) if "file_base64" in x else x["file"].encode("utf-8") for x in map(json.loads, run(program, "ls", path, "--json").stdout.splitlines()) if x.get("type") != "folder"}
             if listed != set(want): say(at, "ls:", [show(n) for n in listed ^ set(want)])
@@ -130,10 +132,10 @@ def check(program, folder, old):
             twins = [g for g in groups.values() if len(g) > 1]; left = len(out) + sum(len(g) - 1 for g in twins)
             if old and any(cannot(n) == "too long" for n in out): print(at, "0.1.0 stops at a name that is too long"); continue
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
-                to = os.path.join(t, "o"); p = run(program, "unpack", path, "-o", to, codes=(0, 1)); err = p.stderr.decode("utf-8", "replace"); got = look(to)
+                to = os.path.join(t, "o"); p = run(program, "unpack", path, "-o", to, codes=(0, 1)); err = p.stderr.decode("utf-8", "replace"); got, there = look(to)
                 if p.returncode != (1 if left else 0): say(at, "unpack: exit code", p.returncode, "with", left, "names that cannot be here", err[:500])
-                named = err.count("not unpacked")
-                if named != left: say(at, "unpack names", named, "of", left, "that it left out:", err[:3000])
+                named = sum(l.startswith("not unpacked: ") for l in err.splitlines()); odd = sum(1 for n in folders if cannot(n))
+                if named != left + odd: say(at, "unpack names", named, "of", left, "files and", odd, "folders that it left out:", err[:3000])
                 for g in twins:
                     if not any(one_name(g[0]) == one_name(x) for x in got): say(at, "none is there of", [show(n) for n in g])
                 here = {one_name(n): (n, v) for n, v in got.items()}
@@ -150,6 +152,13 @@ def check(program, folder, old):
                         if WINDOWS and k == "time": w = w // 100 * 100
                         if WINDOWS and k == "mode": w = 0o644 if w & 0o200 else 0o444
                         if x.get(k) != w: say(at, show(n)[:80], k, "is", x.get(k), "and was", w)
+                same = lambda f, v: WINDOWS and (f["time"] == v["time"] // 100 * 100) or f == v; by = {}
+                for n, v in there.items(): by.setdefault(one_name(n), []).append(v)
+                for n, v in folders.items():
+                    if cannot(n): continue
+                    x = by.get(one_name(n), []); like = [w for m, w in folders.items() if not cannot(m) and one_name(m) == one_name(n)]
+                    if not any(same(f, w) for f in x for w in like): say(at, "folder", show(n)[:80], "is", x, "and was", like)
+                if a["folders"] and len(there) != len({one_name(n) for n in folders if not cannot(n)}): say(at, len(there), "folders", [show(n)[:80] for n in there])
                 p = run(program, "verify", path, to, codes=(0, 1))
                 if p.returncode != (1 if left else 0): say(at, "verify with the folder: exit code", p.returncode, p.stdout.decode("utf-8", "replace")[-500:], p.stderr.decode("utf-8", "replace")[-500:])
                 # what stayed out can still be read
