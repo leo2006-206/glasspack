@@ -549,7 +549,7 @@ fn run(cli: Cli) -> Result<u8> {
             let gate = pack::Gate::default();
             #[cfg(feature = "experimental")] let gate = std::env::var("GLASS_GATE").ok().and_then(|v| { let (a, b) = v.split_once(',')?; Some(pack::Gate { far: a.parse().ok()?, near: b.parse().ok()? }) }).unwrap_or(gate);
             let backend = Backend::parse(level.get().or(config::get()?.backend.as_deref()).unwrap_or("zstd:9"))?; let l = limits.get()?;
-            let o = pack::Options { backend, limits: l, force, gate, deletes: delete_originals, verify: verify && !delete_originals, exclude };
+            let o = pack::Options { backend, limits: l, force, gate, deletes: delete_originals, verify, exclude };
             let (r, scan) = { let _shown = progress::show(mode); if whole { pack::pack(folder, &dest, &o)? } else { pack::pack_all(&inputs, stdin.as_deref(), &dest, &o)? } };
             notes(&r.notes); notes(&r.warnings); next(&unread(r.lost));
             if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); if let Some((n, grown)) = r.verified { j.num("verified", n as u64); if grown > 0 { j.num("grown", grown as u64); } } left_json(j, &scan); lost_json(j, r.lost); })? }
