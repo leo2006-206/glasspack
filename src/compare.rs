@@ -77,18 +77,19 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
 /// What `written` found. `same`: how many files are; `grown`: those of them that have more by now. What could not be compared: `changed`, for the original has, and `unread`, for it cannot be read any more, with the reason.
 pub struct Written { pub same: usize, pub grown: Vec<Vec<u8>>, pub changed: Vec<Vec<u8>>, pub unread: Vec<(Vec<u8>, String)> }
 /// `pack --verify`: reads the archive `f`, which has no name yet, back from the disk, checks it as `verify` does, and compares every file with its original. `doubts`: files of which `pack` has said already that the archive may not have them as they are; they never count as the same.
+/// The memory of the list `scan` is not reckoned here: `pack` needed several times as much as this does.
 /// An error if the archive is damaged, or a file differs whose original has the size and the time that it had.
 pub fn written(f: &File, scan: &Scan, doubts: &[Doubt], l: &Limits) -> Result<Written> {
     os::sync(f)?; let again = "the disk or the memory of this computer may be faulty: try again, and test them if it comes back";
     let not = |e: Error| if matches!(e.code, "damaged" | "not-glass" | "format") { Error::new("damaged", format!("read back from the disk, the new archive is not good, and was not kept: {}", e.msg)).fix(again) } else { e };
-    let l = l.without(crate::plan::Held::Bytes(scan.memory())); let a = Archive::of(os::from_disk(f)?, f.metadata()?.len(), l.memory).map_err(not)?; let ix = &a.index;
+    let a = Archive::of(os::from_disk(f)?, f.metadata()?.len(), l.memory).map_err(not)?; let ix = &a.index;
     let of: Vec<&Item> = { let names: HashMap<&[u8], &Item> = scan.items.iter().map(|i| (scan.path(i), i)).collect(); ix.entries.iter().map(|e| names[ix.path(e)]).collect() };
     let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(0)).collect(); let why = Mutex::new(HashMap::new());
     let (of, st, why) = (&of, &state, &why); let unread = move |n: usize, e: std::io::Error| { st[n].fetch_max(UNREAD, Relaxed); why.lock().unwrap().entry(n).or_insert(e.to_string()); };
     let open = move |n: usize| -> Option<File> { let i = of[n]; match scan.given(i) { Some(g) => g.try_clone(), None => os::open_itself(&scan.real(i)) }.map_err(|e| unread(n, e)).ok() };
     for (n, e) in ix.entries.iter().enumerate().filter(|(_, e)| e.kind == Kind::Link) { let p = scan.real(of[n]); if !os::leads_to(&p, ix.target(e)) { match os::read_link(&p) { Ok(_) => st[n].store(CHANGED, Relaxed), Err(e) => unread(n, e) } } }
     crate::progress::begin("compared", ix.entries.iter().map(|e| e.size).sum());
-    a.verify(&l, &|| {
+    a.verify(l, &|| {
         let (mut held, mut buf): (Option<(usize, Option<File>)>, Vec<u8>) = (None, vec![]);
         Box::new(move |n, at, d| {
             if held.as_ref().map_or(true, |h| h.0 != n) { held = None; held = Some((n, open(n))) } let Some(f) = &held.as_ref().unwrap().1 else { return Ok(()) };

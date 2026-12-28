@@ -154,9 +154,13 @@ mod tests {
     /// The sum is exact: in whatever order the values come, and whatever cancels out, the average is right to the last digit.
     #[test] fn exact_sums() {
         let m = f64::MAX; let avg = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } a.get(What::Avg).unwrap() };
-        for (v, want) in [(vec![1e300, 1e150, 1., -1e300, -1e150], 0.2), (vec![m, m, -m, 5e-324, -m, 3.], 0.5), (vec![1e16, 1., 1e-16, -1e16], 0.25), (vec![m, m, m, 1e-300], m * 0.75), (vec![1e280, 1e264, 1e-20, -1e280, 1e248, -1e264, -1e248, 0.], 1.25e-21), (vec![5e-324, 5e-324], 5e-324), (vec![1e300, -1e300], 0.)] {
+        for (v, want) in [(vec![1e300, 1e150, 1., -1e300, -1e150], 0.2), (vec![m, m, -m, 5e-324, -m, 3.], 0.5), (vec![1e16, 1., 1e-16, -1e16], 0.25), (vec![m, m, m, 1e-300], m * 0.75), (vec![1e280, 1e264, 1e-20, -1e280, 1e248, -1e264, -1e248, 0.], 1.25e-21), (vec![5e-324, 5e-324], 5e-324), (vec![1e300, -1e300], 0.), (vec![1., f64::EPSILON / 2., 1e-40, 0.], (1. + f64::EPSILON) / 4.), (vec![1., f64::EPSILON / 2., -1e-40, 0.], 0.25)] {
             let mut v = v; for _ in 0..v.len() { v.rotate_left(1); assert_eq!(avg(&v), want, "{v:?}"); v.reverse(); assert_eq!(avg(&v), want, "{v:?}"); v.swap(0, 1) }
         }
+    }
+    /// What such sums take counts for `--memory`.
+    #[test] fn odd_sums_are_counted() {
+        let s = Stats { list: vec![], cols: vec![(0, false)] }; let grown = |t: &'static str| { let mut g = Groups::new(&s, 1 << 20); let n = g.open(); let was = g.held(); for _ in 0..9 { g.add(n, [(Kind::Text, t.as_bytes())].into_iter(), 0).unwrap() } g.held() - was }; assert_eq!((grown("0.1"), grown("1e300")), (0, 200));
     }
     #[test] fn in_text() { for (x, t) in [(0., "0"), (-0., "0"), (5., "5"), (0.1 + 0.2, "0.30000000000000004"), (1e16, "1e16"), (1e-5, "1e-5"), (0.0001, "0.0001"), (-2.5e-300, "-2.5e-300"), (123456789012345., "123456789012345")] { assert_eq!(text(x), t) } }
 }

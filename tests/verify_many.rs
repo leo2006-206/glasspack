@@ -204,6 +204,11 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::four("moment"); t.put("w.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nint open64(const char *p, int how, int mode) { static int (*real)(const char *, int, int); if (!real) real = dlsym(RTLD_NEXT, \"open64\"); size_t n = strlen(p); if (n >= 7 && !strcmp(p + n - 7, \"z.glass\")) { unlink(p); mkfifo(p, 0600); } return real(p, how, mode); }\n");
     assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "w.so", "w.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); let mut c = t.cmd(&["verify", "b"]); c.env("LD_PRELOAD", t.at("w.so")); let (c, o, e) = within(c); assert!(c == 2 && list(&o).len() == 4 && o.contains("b/z.glass: not ok, it is a pipe, not a file"), "{c} {o}{e}");
 }
+/// Another program may hold a file so that it is asked before anybody opens it (a lease, as Samba takes): then the archive is read a moment later, and not called unreadable.
+#[cfg(target_os = "linux")] #[test] fn a_file_that_is_lent() {
+    use std::os::fd::AsRawFd; let t = Dir::four("lease"); unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN); } let f = File::options().read(true).write(true).open(t.at("b/z.glass")).unwrap(); if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } != 0 { return eprintln!("no leases here") }
+    let h = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(700)); unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) }; }); let (c, o, e) = within(t.cmd(&["verify", "b"])); h.join().unwrap(); assert!(c == 0 && list(&o).len() == 4, "{c} {o}{e}");
+}
 /// 53. Links are named, and of many the first five; and one behind which nobody can look is told apart. One that leads to nothing hides nothing.
 #[cfg(unix)] #[test] fn links_are_named() {
     let t = Dir::four("named-links"); sys::symlink("nowhere", t.at("b/nothing")).unwrap(); let (c, _, e) = t.run(&["verify", "b"]); assert_eq!((c, &e[..]), (0, "")); for n in 0..7 { sys::symlink("in", t.at(&format!("b/w{n}"))).unwrap() }
