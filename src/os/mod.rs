@@ -26,6 +26,8 @@ use std::{borrow::Cow, ffi::{OsStr, OsString}, fs::{self, DirEntry, File, Metada
 /// Given are the number of the entry, its name, and whether it is a folder; two folders that are one on the disk do no harm by themselves, but files in them can meet. Linux: none, without a look; if a disk there
 /// does take two names for one, making the second one fails and nothing is unpacked. Names and paths that are too long are left out on every system: whether a name is, the disk of `dest` is asked.
 #[inline] pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { sys::refused(dest, names) }
+/// Why there is no room for this path, which is one in the working folder of `unpack`. `refused` has asked that already, but for the shortest name that this folder can have.
+#[inline] pub fn no_room(p: &Path) -> Option<String> { sys::no_room(p) }
 /// After `refused`: does it depend on the order in which the files are made whether the disk takes two of these names for one? Then they are made in the order of the archive, after the folders.
 pub fn in_order() -> bool { sys::in_order() }
 /// May two folders of an archive become one on the disk? `refused` has seen to it then that no two files in them meet. Linux: no, for there `refused` does not look.

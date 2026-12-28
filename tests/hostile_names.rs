@@ -88,6 +88,21 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
     let t = Dir::new("long"); let n = format!("{}.txt", "\u{65e5}".repeat(100)); t.put("x.glass", made(&[(b"a", 0o644, (1_700_000_000, 0), File(b"one\n")), (n.as_bytes(), 0o644, (1_700_000_000, 0), File(b"long\n")), (b"z", 0o644, (1_700_000_000, 0), File(b"last\n"))])); let (c, _, e) = t.run(&["unpack", "x.glass", "-o", "o"]);
     let there = fs::read(t.at("o").join(&n)).is_ok(); assert!(there && c == 0 || c == 1 && e.contains("not unpacked: "), "={c} {e}"); assert_eq!((fs::read(t.at("o/a")).unwrap(), fs::read(t.at("o/z")).unwrap()), (b"one\n".to_vec(), b"last\n".to_vec()));
 }
+/// A path that just fits is unpacked, one byte more is left out and named, and the rest is there: for a new folder, for one that is there, when the working folder needs a longer name because something has the usual one, and by way of a link.
+#[cfg(unix)] #[test] fn paths_that_just_fit() {
+    let t = Dir::new("room"); let most = libc::PATH_MAX as usize - 1; let mut bad = vec![]; let when = (1_700_000_000, 0); fs::create_dir_all(t.at("real/way/to/a/folder")).unwrap(); symlink("real/way/to/a/folder", t.at("link")).unwrap(); fs::create_dir(t.at("in")).unwrap(); let whole = fs::canonicalize(t.at("in")).unwrap().display().to_string();
+    for (dest, taken, work) in [("o", "", "o.glass-partial/files/"), ("in", "", "in/.glass-partial/files/"), ("in/", "", "in/.glass-partial/files/"), ("o", "o.glass-partial/mine", "o.glass-partial-2/files/"), ("in", "in/.glass-partial/mine", "in/.glass-partial-2/files/"), ("link/o", "", "link/o.glass-partial/files/")] {
+        // a folder that is there is taken by its complete path
+        let room = most - work.len() - if work.starts_with("in/") { whole.len() - 2 } else { 0 }; let link = dest.starts_with("link"); let mut last = true;
+        for n in (room - 24..room + 8).filter(|n| link || (room - 6..=room + 6).contains(n)) {
+            let mut name = String::new(); while n - name.len() > 251 { name += &"p".repeat(200); name.push('/') } name += &"f".repeat(n - name.len()); if dest == "in/" { t.put("in/mine", "mine\n") } if !taken.is_empty() { t.put(taken, "mine\n") }
+            t.put("x.glass", made(&[(name.as_bytes(), 0o644, when, File(b"deep\n")), (b"z", 0o644, when, File(b"z\n"))])); let (c, _, e) = t.run(&["unpack", "x.glass", "-o", dest]); let there = !e.contains("not unpacked: ");
+            // how much a link takes away differs between systems; but what fits is unpacked, and nothing longer after it
+            let right = if link { last || !there } else { there == (n <= room) }; if !right || c != !there as i32 || fs::read(t.at(dest).join("z")).ok().as_deref() != Some(b"z\n") || cfg!(target_os = "linux") && there != (n <= room) { bad.push(format!("{dest} {taken}: {n} bytes, room for {room}: ={c} {}", e.chars().rev().take(150).collect::<Vec<_>>().into_iter().rev().collect::<String>())) } last = there;
+            for d in ["o", "in", "o.glass-partial", "link/o"] { clean(&t.at(d)) } fs::create_dir(t.at("in")).unwrap()
+        }
+    } assert!(bad.is_empty(), "{bad:#?}");
+}
 /// In a pattern `?` is one letter and `[..]` one of several, also when a letter is more than one byte.
 #[test] fn a_question_mark_is_one_letter() {
     let t = Dir::new("letter"); t.put("d/cafe.txt", "1\n"); t.put("d/caf\u{e9}.txt", "2\n"); t.put("d/\u{65e5}.txt", "3\n"); assert_eq!(t.run(&["pack", "d"]).0, 0);
