@@ -1,27 +1,28 @@
 //! macOS only. What each function promises stands in `mod.rs`. A function of a name that `unix.rs` has too goes before that one.
 pub use super::unix::*;
-use std::{cell::Cell, collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr, OsString}, fs::{self, File, Metadata}, io::{self, ErrorKind, Read, Write}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ffi::{c_char, c_int, c_void, CStr, OsStr, OsString}, fs::{self, File, Metadata}, io::{self, ErrorKind, Read, Write}, mem::ManuallyDrop, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Relaxed}},
     os::{fd::{AsRawFd, FromRawFd}, macos::fs::MetadataExt as Flags, unix::{ffi::OsStrExt, fs::{DirEntryExt, MetadataExt}}}};
 use xxhash_rust::xxh3::xxh3_64;
 
 // names
 
 /// A folder in which the disk is asked what it takes for one name. It goes at the end.
-struct Trial { dir: PathBuf, last: Cell<u64>, far: bool }
-impl Drop for Trial { fn drop(&mut self) { let _ = remove_dir_all(&self.dir); } }
+struct Trial { dir: PathBuf, last: Cell<u64>, far: bool, made: RefCell<Vec<PathBuf>> }
+/// Each file goes by the name that it was made with: by the name that the folder gives, one with an accent has to take the long way of `gone` on ExFAT. To delete any file takes macOS about 40 ms there and on FAT.
+impl Drop for Trial { fn drop(&mut self) { for p in self.made.get_mut() { let _ = fs::remove_file(p); } let _ = remove_dir_all(&self.dir); } }
 impl Trial {
     /// On the disk of `near`; with the temporary files of the system, if they are on the same one, for these are cleared up after a kill too, or if nothing can be written to `near`: then `far` says so.
     fn new(near: &Path) -> io::Result<Trial> {
         static N: AtomicU32 = AtomicU32::new(0); let disk = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok(); let t = std::env::temp_dir(); let same = disk(&t).is_some() && disk(&t) == disk(near); let mut last = ErrorKind::NotFound.into();
         for d in if same { [&*t, near] } else { [near, &*t] } { for _ in 0..1000 {
-            let dir = d.join(format!(".glass-names-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))); match new_dir(&dir) { Ok(()) => return Ok(Trial { dir, last: Cell::new(0), far: !same && d == t }), Err(e) => { let taken = e.kind() == ErrorKind::AlreadyExists; last = e; if !taken { break } } }
+            let dir = d.join(format!(".glass-names-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))); match new_dir(&dir) { Ok(()) => return Ok(Trial { dir, last: Cell::new(0), far: !same && d == t, made: RefCell::default() }), Err(e) => { let taken = e.kind() == ErrorKind::AlreadyExists; last = e; if !taken { break } } }
         } } Err(last)
     }
     /// A number that nothing has yet.
     fn number(&self) -> u64 { self.last.set(self.last.get() + 1); self.last.get() }
     /// The number of the file that has this name, or a name that is the same here. `make`: if there is none, it is made. The number is what the file holds, not its inode: FAT makes one up for an empty file.
     fn ask(&self, name: &[u8], make: bool) -> io::Result<Option<u64>> {
-        let p = self.dir.join(OsStr::from_bytes(name)); if make { match new_file(&p) { Ok(mut f) => { let n = self.number(); f.write_all(&n.to_le_bytes())?; return Ok(Some(n)) } Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) } }
+        let p = self.dir.join(OsStr::from_bytes(name)); if make { match new_file(&p) { Ok(mut f) => { let n = self.number(); self.made.borrow_mut().push(p); f.write_all(&n.to_le_bytes())?; return Ok(Some(n)) } Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) } }
         match File::open(&p) { Ok(mut f) => { let mut b = [0; 8]; f.read_exact(&mut b)?; Ok(Some(u64::from_le_bytes(b))) } Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
     }
 }

@@ -230,6 +230,12 @@ fn accents_on(kind: &str, t: &Dir) {
     t.put("full/\u{c4}/\u{e9}", "1\n"); t.put("full/\u{e9}", "1\n"); t.put("full/\u{e9}z", vec![b'z'; 60_000_000]); t.ok(&["pack", "full"]); let was = own("disk"); for o in ["disk/new", "disk/there"] { if o == "disk/there" { t.put("disk/there/mine", "mine\n") } let r = t.run(&["unpack", "full.glass", "-o", o]); let e = text(&r.stderr); assert!(!r.status.success(), "{kind}"); eprintln!("{kind}: {e}"); if o == "disk/there" { assert_eq!(own(o), ["mine"], "{kind} {e}"); fs::remove_dir_all(t.at(o)).unwrap() } assert_eq!(own("disk"), was, "{kind} {e}") } drop(d);
 }
 #[test] fn n7_accents_on_exfat() { accents_on("ExFAT", &Dir::new("accents-exfat")) }
+/// 1. ExFAT under macOS: `ς` and `σ` are one folder on the disk and two in the memory of the system, so a file made by way of the one is listed by the other and cannot be opened. `--delete-originals` may not delete what it could not read, and has to name it: when the disk is put in again, every file is there or in the archive.
+#[test] fn n8_a_file_that_macos_hides() {
+    let t = Dir::new("hidden"); let disk = Disk::new(&t, "ExFAT", "60m"); let (a, b) = ("disk/\u{3c2}", "disk/\u{3c3}"); fs::create_dir(t.at(a)).unwrap(); fs::write(t.at(a).join("one"), "1\n").unwrap(); fs::write(t.at(b).join("two"), "2\n").unwrap();
+    let hidden = fs::symlink_metadata(t.at(a).join("two")).is_err(); let o = t.run(&["pack", a, "-o", "x.glass", "--delete-originals"]); let said = text(&o.stderr); println!("hidden {hidden}: ={:?} {said}", o.status.code()); if hidden { assert_eq!(o.status.code(), Some(1), "{said}"); assert!(said.contains("two"), "{said}") }
+    disk.again(&t); let names = t.ok(&["ls", "x.glass"]); for (n, c) in [("one", "1\n"), ("two", "2\n")] { let there = fs::read_to_string(t.at(a).join(n)).is_ok_and(|s| s == c); let packed = names.lines().any(|l| l.ends_with(n)) && t.ok(&["cat", "x.glass", n]) == c; assert!(there || packed, "{n} is lost: {names} {said}") }
+}
 #[test] fn n7_accents_on_fat() { accents_on("MS-DOS FAT32", &Dir::new("accents-fat")) }
 
 // ---- From the hostile review of the port

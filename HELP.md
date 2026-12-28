@@ -38,6 +38,8 @@ An archive opens on Linux, macOS and Windows. What a system cannot hold is said 
 
 **Links are missing on Windows.** Making them needs the developer mode (*Settings, System, For developers*) or an administrator.
 
+**Unpacking to a USB stick is slow on macOS** when thousands of names have accents or other special letters. glasspack asks the stick about each of them, and macOS is slow at that on ExFAT and FAT32. Unpack to the disk of the Mac, and copy from there.
+
 **Permissions on Windows.** There is only "read-only". What an archive from Linux or macOS knows beyond that stays in it when you change it on Windows.
 
 **`--delete-originals` keeps more on macOS and Windows.** It deletes only what `unpack` brings back whole. Files with a quarantine mark, tags, more streams or access lists of their own stay, and it says why.
