@@ -41,9 +41,9 @@ impl Out {
     /// A new file on the disk of `dest`, for its owner only.
     fn nameless(dest: &Path, force: bool) -> Result<Out> {
         let dir = match dest.parent() { Some(p) if !p.as_os_str().is_empty() => p, _ => Path::new(".") }; let out = |f, tmp| Ok(Out { f, dest: dest.into(), tmp, force, swap: None });
-        if let (true, Ok(f)) = (os::can_give_name(), os::nameless(dir)) { return out(f, None) }
+        if let (true, Ok(f)) = (os::can_give_name(), os::nameless(dir)) { os::uncompressed(&f); return out(f, None) }
         // a system or a file system without nameless files
-        let (tmp, f) = Self::beside(dest, os::new_file).map_err(|e| { let x = io_at(dest)(e); if dir.is_dir() { x } else { x.fix(format!("there is no folder {}", dir.display())) } })?; os::unfinished(Some(&tmp)); out(f, Some(tmp))
+        let (tmp, f) = Self::beside(dest, os::new_file).map_err(|e| { let x = io_at(dest)(e); if dir.is_dir() { x } else { x.fix(format!("there is no folder {}", dir.display())) } })?; os::unfinished(Some(&tmp)); os::uncompressed(&f); out(f, Some(tmp))
     }
     /// For a file that takes the place of the archive `dest`, which is `old` and locked: with its owner, permissions, access list and attributes. Also says what could not be kept.
     pub fn instead(dest: &Path, old: File) -> Result<(Out, Vec<String>)> {

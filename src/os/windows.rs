@@ -2,7 +2,7 @@
 use super::{Id, Lock, Stamp};
 use std::{borrow::Cow, collections::{BTreeMap, HashMap, HashSet}, ffi::{c_void, OsStr, OsString}, fs::{self, DirEntry, File, Metadata, OpenOptions}, io::{self, ErrorKind}, mem::{size_of, zeroed, ManuallyDrop}, path::{Component, Path, PathBuf, Prefix}, process::ExitCode, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration,
     os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt}, io::{AsRawHandle, FromRawHandle}}};
-use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::{GetCurrentProcess, OpenProcessToken}, IO::OVERLAPPED}};
+use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Ioctl::FSCTL_SET_COMPRESSION, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::{GetCurrentProcess, OpenProcessToken}, IO::{DeviceIoControl, OVERLAPPED}}};
 
 fn h(f: &File) -> HANDLE { f.as_raw_handle() as HANDLE }
 fn done(r: i32) -> io::Result<()> { if r != 0 { Ok(()) } else { Err(io::Error::last_os_error()) } }
@@ -302,10 +302,13 @@ impl At for File {
 }
 pub fn bad_spot(e: &io::Error) -> bool { matches!(code(e), ERROR_CRC | ERROR_IO_DEVICE | ERROR_SECTOR_NOT_FOUND | ERROR_READ_FAULT | ERROR_SEEK) }
 /// Past the memory of the system: it never forgets a file that somebody has open in the usual way, and we have.
-pub fn from_disk(f: &File) -> io::Result<File> {
-    let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g == INVALID_HANDLE_VALUE { return f.try_clone() }
-    let g = unsafe { File::from_raw_handle(g as _) }; match sectors(&g, &mut [0], 0) { Err(e) if !bad_spot(&e) => f.try_clone(), _ => Ok(g) } // a spot that cannot be read is no reason to look into the memory instead
+pub fn from_disk(f: &File) -> io::Result<Option<File>> {
+    // what Windows compresses it reads through its memory whatever the handle asks for. An archive of this run is not compressed; another one stays as it is, for a handle that only reads cannot change that
+    let packed = || f.metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0); if packed() { uncompressed(f); let _ = f.sync_all(); if packed() { return Ok(None) } }
+    let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g == INVALID_HANDLE_VALUE { return Ok(None) }
+    let g = unsafe { File::from_raw_handle(g as _) }; match sectors(&g, &mut [0], 0) { Err(e) if !bad_spot(&e) => Ok(None), _ => Ok(Some(g)) } // a spot that cannot be read is no reason to look into the memory instead
 }
+pub fn uncompressed(f: &File) { let (how, mut n) = (COMPRESSION_FORMAT_NONE, 0); unsafe { DeviceIoControl(h(f), FSCTL_SET_COMPRESSION, (&raw const how).cast(), size_of_val(&how) as u32, null_mut(), 0, &mut n, null_mut()) }; }
 /// Such a file gives only whole sectors, and only into memory that begins like one; anything else is an invalid parameter. `PART` is a multiple of the sectors of every disk.
 fn sectors(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> {
     const PART: usize = 64 << 10; let skip = (at % PART as u64) as usize; let n = (skip + b.len().min(1 << 20)).next_multiple_of(PART); let mut v = vec![0u8; n + PART]; let k = v.as_ptr().align_offset(PART); let v = &mut v[k..k + n];

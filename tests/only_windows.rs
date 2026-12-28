@@ -585,6 +585,13 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let run = |a: &[&str]| { let n = quiet(); t.ok(a); (count() - n) / MB }; let (plain, verified, deleted) = (run(&["pack", "d", "-o", "p.glass"]), run(&["pack", "d", "-o", "v.glass", "--verify"]), run(&["pack", "d", "--delete-originals"]));
     let said = format!("in a compressed folder {} of 128 MB of a new file came from the disk; pack read {plain} MB, with --verify {verified}, with --delete-originals {deleted}", read / MB); println!("{said}"); assert!(read > 100 * MB && deleted > 100, "{said}");
 }
+/// 69. A new archive is not compressed in such a folder, whoever makes it; what is unpacked there is, as the user set it. An archive that is compressed already stays so when something is added to it: then the check goes on, and says that it could not look at the disk.
+#[test] fn a_compressed_folder_and_a_compressed_archive() {
+    let t = Dir::new("compressed"); let compact = |p: &Path| { let o = Command::new("compact").arg("/c").arg(p).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout)) }; let packed = |p: &str| fs::metadata(t.at(p)).unwrap().file_attributes() & 0x800 != 0; let note = "could not be read from the disk itself";
+    compact(&t.0); t.put("d/a.log", "a line\n".repeat(9000)); assert!(packed("d/a.log"), "the folder does not compress"); let says = |a: &[&str]| { let o = t.run(a); assert_eq!(o.status.code(), Some(0), "{a:?} {}", text(&o.stderr)); text(&o.stderr).to_string() };
+    assert!(!says(&["pack", "d", "--verify"]).contains(note)); t.ok(&["pack", "d", "-o", "e.glass"]); t.ok(&["merge", "d.glass", "e.glass", "-o", "m.glass"]); t.ok(&["compact", "d.glass", "-o", "c.glass"]); for a in ["d.glass", "e.glass", "m.glass", "c.glass"] { assert!(!packed(a), "{a}") } t.ok(&["unpack", "d.glass", "-o", "u"]); assert!(packed("u/a.log"));
+    t.put("n/new.log", "new\n"); assert!(!says(&["add", "d.glass", "n/new.log", "--delete-originals"]).contains(note) && !t.at("n/new.log").exists()); compact(&t.at("d.glass")); assert!(packed("d.glass")); t.put("n/more.log", "more\n"); let e = says(&["add", "d.glass", "n/more.log", "--delete-originals"]); assert!(e.matches(note).count() == 1 && !t.at("n/more.log").exists() && packed("d.glass"), "{e}");
+}
 /// The repair for it could be taken out, and no test failed. A pattern is given to the program as it was typed: with an archive and a folder before it, it is a wrong command, whether it fits something or not.
 #[test] fn verify_with_a_pattern() {
     let t = Dir::new("verify-pattern"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "a.glass"]); t.put("one.log", "1\n");

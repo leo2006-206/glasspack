@@ -11,7 +11,7 @@
 #[cfg(target_os = "windows")] mod windows;
 #[cfg(target_os = "windows")] use windows as sys;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))] compile_error!("glasspack runs on Linux, macOS and Windows");
-use std::{borrow::Cow, ffi::{OsStr, OsString}, fs::{self, DirEntry, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode};
+use std::{borrow::Cow, ffi::{OsStr, OsString}, fs::{self, DirEntry, File, Metadata}, io, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
 // ---- Names. In an archive a name is bytes, with `/` between folders, the same on every system. On the disk it is a path.
 
@@ -144,8 +144,14 @@ pub fn sync_dir(dir: &Path) { sys::sync_dir(dir) }
 pub use sys::At;
 /// Is this error a spot on the disk that cannot be read? Then the rest of the file may still be good.
 pub fn bad_spot(e: &io::Error) -> bool { sys::bad_spot(e) }
-/// The same file, to be read from the disk itself and not from the copy that the system has of it in memory; what was written to it is on the disk already (`sync`). A disk that has no way for that (in the network, in memory) is read as usual.
-pub fn from_disk(f: &File) -> io::Result<File> { sys::from_disk(f) }
+/// The same file, to be read from the disk itself and not from the copy that the system has of it in memory; what was written to it is on the disk already (`sync`). Where there is no way for that it is read as usual, and `from_memory` says so from then on.
+pub fn from_disk(f: &File) -> io::Result<File> { match sys::from_disk(f)? { Some(g) => Ok(g), None => { FROM_MEMORY.store(true, Relaxed); f.try_clone() } } }
+/// Did `from_disk` have to give a file that is read as usual, so that what the disk holds was perhaps not looked at? Not every system can tell: a disk in memory, or in the network, may keep a copy of its own.
+pub fn from_memory() -> bool { FROM_MEMORY.load(Relaxed) }
+static FROM_MEMORY: AtomicBool = AtomicBool::new(false);
+/// For a new archive, open to write: the system is not to compress it, even if it does so with all files of the folder. It would not get smaller, and `from_disk` could not get past the memory. If that cannot be done, it stays as it is.
+#[cfg(not(target_os = "windows"))] #[inline] pub fn uncompressed(_: &File) {}
+#[cfg(target_os = "windows")] pub use sys::uncompressed;
 
 /// The disk, and the number of the file on it: two paths or open files with the same `Id` are one file, whatever they are called, as long as one of them is open or nothing was deleted meanwhile.
 /// The number also stands in the marks of `partial.rs` and `pack.rs`: it must be the same in the next run.

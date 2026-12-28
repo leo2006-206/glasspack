@@ -346,3 +346,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         let (c, o, e) = meanwhile(&t, &["pack", "d", "--delete-originals"], "cat s.glass > d.glass"); assert!(c == 2 && e.contains("error[damaged]: ") && e.contains(&format!("{why}; no original was deleted")) && t.at("d/a.log").exists() && t.at("d/b.log").exists(), "{other}: {c} {o}{e}");
     }
 }
+/// 69. Where the archive cannot be read from the disk itself the check goes on, and says so: once, also with both options, and it is no error. Here the system refuses to forget it.
+#[cfg(target_os = "linux")] #[test] fn what_comes_from_the_memory_is_said() {
+    let t = Dir::new("from-memory"); t.put("n.c", "#include <errno.h>\n#include <fcntl.h>\nint posix_fadvise(int fd, off_t a, off_t n, int how) { return EINVAL; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return EINVAL; }\n"); assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "n.so", "n.c"]).current_dir(&t.0).status().unwrap().success());
+    let put = || { t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n") }; let run = |a: &[&str]| within({ let mut c = t.cmd(a); c.env("LD_PRELOAD", t.at("n.so")); c }); let note = "could not be read from the disk itself: what was compared came from the memory of the system";
+    put(); for a in [&["pack", "d", "--verify"][..], &["add", "d.glass", "d/.", "--force", "--delete-originals"], &["pack", "d", "-o", "e.glass", "--delete-originals"], &["pack", "d", "-o", "f.glass", "--verify", "--delete-originals"]] {
+        put(); let (c, o, e) = run(a); assert!(e.matches(note).count() == 1 && !o.contains("from the disk") && c == 0, "{a:?}: {c} {o}{e}"); assert_eq!(t.at("d/a.log").exists(), a.len() == 3); assert_eq!(o.contains("read back: 2 files are the same as the originals"), a.contains(&"--verify"), "{o}");
+    }
+    put(); for a in [&["pack", "d", "-o", "g.glass", "--verify"][..], &["pack", "d", "-o", "h.glass", "--delete-originals"]] { let (c, _, e) = t.run(a); assert_eq!((c, &e[..]), (0, "")) } put(); assert_eq!(run(&["pack", "d", "-o", "i.glass"]).2, "");
+}
