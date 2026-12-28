@@ -176,3 +176,14 @@ fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::colle
         let (c, o, _) = t.run(&["verify", "x.glass", "o"]); if c != 0 { bad.push(format!("{}: {one}, {two}: verify ={c} {o}", t.0.display())) } let (c, o, e) = t.run(&["add", "x.glass", "o/."]); if c != 0 || !o.contains("added 0 files") { bad.push(format!("{}: {one}, {two}: add ={c} {o} {e}", t.0.display())) } wipe(&t.at("o")) } }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+/// The disk is asked folder by folder which short name (`ALONGF~1.TXT`) it gives to a longer one, and Windows remembers for some seconds what a deleted name had (tunneling): what it said of one folder must not be the answer for the next.
+/// Seen on FAT32. Every file is there or named, and what `--delete-originals` deletes comes back.
+#[test] fn short_names_in_two_folders() {
+    let mut bad = vec![]; let long = "a long file name.txt"; for t in tops("short-two") { for k in 0..4 {
+        let list = [("ALONGF~1.TXT/x".to_string(), "1\n"), (format!("{long}/ALONGF~1.TXT"), "2\n"), (format!("{long}/{long}/y"), "3\n")]; t.put("x.glass", made(&list.iter().map(|(n, c)| (n.as_bytes(), 0o644, (1_700_000_000, 0), File(c.as_bytes()))).collect::<Vec<_>>()));
+        let (c, _, e) = t.run(&["unpack", "x.glass", "-o", "o"]); let now = held(&t.at("o")); let missing: Vec<_> = list.iter().filter(|(n, s)| !now.contains(*s) && !e.contains(&format!("not unpacked: {n}: "))).collect(); if c == 2 || !missing.is_empty() { bad.push(format!("{} {k}: ={c}, neither there nor named: {missing:?} {e}", t.0.display())) } wipe(&t.at("o"));
+        // the same from the disk: the short name first, so that both have room
+        t.put("d/ALONGF~1.TXT", "new 1\n"); t.put(&format!("d/{long}/y"), "new 2\n"); let all = held(&t.at("d")); t.put("x.glass", made(&[(b"ALONGF~1.TXT/x", 0o644, (1_700_000_000, 0), File(b"1\n"))])); let (c, _, e) = t.run(&["add", "x.glass", "d/.", "--at", long, "--delete-originals"]); let here = held(&t.at("d")); let (u, _, ue) = t.run(&["unpack", "x.glass", "-o", "o"]); let back = held(&t.at("o"));
+        let lost: Vec<_> = all.iter().filter(|s| !here.contains(*s) && !back.contains(*s)).collect(); if !lost.is_empty() { bad.push(format!("{} {k}: add ={c} {e} deleted and not back: {lost:?}; unpack ={u} {ue}", t.0.display())) } for d in ["d", "o"] { wipe(&t.at(d)) } } }
+    assert!(bad.is_empty(), "{} of them:\n{}", bad.len(), bad.join("\n"));
+}
