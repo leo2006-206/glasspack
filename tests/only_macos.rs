@@ -33,9 +33,13 @@ fn skipped(e: &str) -> Vec<&str> { e.lines().filter_map(|l| l.strip_prefix("not 
 struct Disk(PathBuf);
 impl Disk {
     fn new(t: &Dir, kind: &str, size: &str) -> Disk {
-        let at = t.at("disk"); fs::create_dir(&at).unwrap(); t.tool("hdiutil", &["create", "-quiet", "-size", size, "-fs", kind, "-volname", "glass-test", "disk.dmg"]);
-        for i in 0.. { let o = Command::new("hdiutil").args(["attach", "-quiet", "-nobrowse", "-mountpoint"]).arg(&at).arg(t.at("disk.dmg")).output().unwrap(); if o.status.success() { break } assert!(i < 10, "{}", text(&o.stderr)); std::thread::sleep(Duration::from_secs(1)) } Disk(at)
+        let at = t.at("disk"); fs::create_dir(&at).unwrap(); t.tool("hdiutil", &["create", "-quiet", "-size", size, "-fs", kind, "-volname", "glass-test", "disk.dmg"]); Disk::attach(t); Disk(at)
     }
+    fn attach(t: &Dir) {
+        let at = t.at("disk"); for i in 0.. { let o = Command::new("hdiutil").args(["attach", "-quiet", "-nobrowse", "-mountpoint"]).arg(&at).arg(t.at("disk.dmg")).output().unwrap(); if o.status.success() { break } assert!(i < 10, "{}", text(&o.stderr)); std::thread::sleep(Duration::from_secs(1)) }
+    }
+    /// Taken out and put in again: then it is seen what is really on it.
+    fn again(&self, t: &Dir) { for i in 0.. { if Command::new("hdiutil").args(["detach", "-quiet"]).arg(&self.0).status().unwrap().success() { break } assert!(i < 20, "it cannot be taken out"); std::thread::sleep(Duration::from_millis(500)) } Disk::attach(t) }
 }
 impl Drop for Disk { fn drop(&mut self) { for _ in 0..10 { if Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.0).status().is_ok_and(|s| s.success()) { return } std::thread::sleep(Duration::from_millis(500)) } } }
 
@@ -310,4 +314,12 @@ fn accents_on(kind: &str, t: &Dir) {
 #[test] fn review_a_locked_file_stays() {
     let t = Dir::new("r-locked"); t.put("d/f", "f\n"); t.put("d/held", "h\n"); t.tool("chflags", &["uchg", "d/held"]); let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr); let there = t.at("d/held").exists(); if there { t.tool("chflags", &["nouchg", "d/held"]); } println!("{e}");
     assert!(there && !t.at("d/f").exists(), "={:?} {e}", o.status.code()); assert!(e.contains("held") && e.contains("locked"), "{e}");
+}
+/// 6. A stick that was taken out and put in again: each file still has its own time, however it got its place: with its folder, by itself, or alone. On FAT32 a file gets the time of the renaming, and sometimes that is seen only then.
+#[test] fn n6_times_when_the_stick_was_out() {
+    use sys::Meta; let mut bad = vec![]; for kind in ["MS-DOS FAT32", "ExFAT", "HFS+"] { let t = Dir::new(&format!("times-{}", &kind[..2])); let disk = Disk::new(&t, kind, "60m"); let large = noise(7, 5 << 20); let f = |n: &'static str, mode, s: i64, c: &str| (n, mode, s, c.to_string());
+        let list = [f("small", 0o644, 1_700_000_000, "x\n"), f("closed", 0o444, 1_650_000_000, "y\n"), f("empty", 0o644, 1_600_000_000, ""), f("large", 0o644, 1_500_000_000, &large), f("d/in", 0o644, 1_400_000_000, "z\n")]; let v: Vec<(&[u8], u32, (i64, u32), forge::What)> = list.iter().map(|(n, m, s, c)| (n.as_bytes(), *m, (*s, 0), File(c.as_bytes()))).collect();
+        t.put("x.glass", made(&v)); t.put("large.glass", made(&v[3..4])); t.put("small.glass", made(&v[..1])); t.put("disk/there/mine", "mine\n"); for a in [&["unpack", "x.glass", "-o", "disk/new"][..], &["unpack", "x.glass", "-o", "disk/there"]] { t.ok(a); } for a in ["../small.glass", "../large.glass"] { assert!(t.cmd(&["unpack", a]).current_dir(t.at("disk")).status().unwrap().success()) }
+        for when in ["at once", "put in again"] { if when != "at once" { disk.again(&t) } for (top, n, s) in list.iter().flat_map(|x| [("disk/new", x.0, x.2), ("disk/there", x.0, x.2)]).chain([("disk", "small", 1_700_000_000), ("disk", "large", 1_500_000_000)]) { let is = fs::metadata(t.at(top).join(n)).unwrap().mtime(); if (is - s).abs() > 2 { bad.push(format!("{kind}, {when}: {top}/{n} is {} s later", is - s)) } } } }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
