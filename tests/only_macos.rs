@@ -227,3 +227,46 @@ fn accents_on(kind: &str, t: &Dir) {
 }
 #[test] fn n7_accents_on_exfat() { accents_on("ExFAT", &Dir::new("accents-exfat")) }
 #[test] fn n7_accents_on_fat() { accents_on("MS-DOS FAT32", &Dir::new("accents-fat")) }
+
+// ---- From the hostile review of the port
+
+/// `X.GLASS` typed for `x.glass`: it is the archive itself, and no hard link.
+#[test] fn review_the_archive_typed_in_other_letters() {
+    let t = Dir::new("r-itself"); t.put("a.log", "a\n"); t.ok(&["pack", ".", "-o", "x.glass", "--exclude", "home"]); t.put("b.log", "b\n"); let o = t.run(&["add", "X.GLASS", ".", "--exclude", "home"]); let e = text(&o.stderr); assert_eq!((o.status.code(), e.contains("hard link")), (Some(0), false), "{e}"); assert_eq!(t.ok(&["ls", "x.glass"]), "a.log\nb.log\n");
+}
+/// A file typed in other letters than the disk has goes in under the name that it has; a new version of it takes the place of the old one, and is what comes back.
+#[test] fn review_a_file_typed_in_other_letters() {
+    let t = Dir::new("r-typed"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d/app.log", "d", "-o", "x.glass"]); t.ok(&["pack", "d/APP.LOG", "-o", "y.glass"]); assert_eq!(t.ok(&["ls", "y.glass"]), "app.log\n");
+    t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "x.glass", "d/App.Log", "--force", "--delete-originals"]); assert!(matches!(o.status.code(), Some(0 | 1 | 2)), "{}", text(&o.stderr)); t.run(&["unpack", "x.glass", "-o", "o"]); assert!(t.get("o/app.log") == "new and longer\n" || t.at("d/app.log").exists(), "the new version was deleted, and unpack brings back the old one");
+}
+/// The same file by two ways, once in other letters: what `--exclude` leaves out by one of them stays, as it does where every file has only one name.
+#[test] fn review_exclude_in_other_letters() {
+    let t = Dir::new("r-exclude"); t.put("d/a.log", "a\n"); t.put("d/b.log", "b\n"); let o = t.run(&["pack", "d", "D/A.LOG", "-o", "x.glass", "--exclude", "d/a.log", "--delete-originals"]); assert!(t.at("d/a.log").exists(), "={:?} {}", o.status.code(), text(&o.stderr));
+}
+/// Two files that go in under names that are one here: what `unpack` cannot bring back is not deleted.
+#[test] fn review_two_files_that_become_one() {
+    let t = Dir::new("r-two"); for (i, (a, b)) in [("a/x.log", "b/X.LOG"), ("a/caf\u{e9}", "b/cafe\u{301}")].iter().enumerate() { t.put(a, "one\n"); t.put(b, "two\n"); let x = format!("x{i}.glass"); let o = t.run(&["pack", a, b, "-o", &x, "--delete-originals"]);
+        if !t.at(a).exists() && !t.at(b).exists() { let out = format!("o{i}"); let e = t.run(&["unpack", &x, "-o", &out]); assert_eq!(e.status.code(), Some(0), "both originals were deleted (={:?}), and unpack: {}", o.status.code(), text(&e.stderr)); assert_eq!(sys::files(&t.at(&out)).len(), 2) } }
+}
+/// Names longer than this disk takes (Windows and HFS+ count letters, and there 255 of three bytes are fine), and paths longer than the system takes: left out and named, the rest is there.
+#[test] fn review_names_too_long() {
+    let t = Dir::new("r-long"); let wide = "\u{65e5}".repeat(100); let mixed = format!("{}x.txt", "\u{e9}".repeat(200)); let deep = vec!["d".repeat(200); 7].join("/"); let mut bad = vec![];
+    for n in [wide, mixed, "n".repeat(256), format!("{deep}/x")] { t.put("x.glass", made(&[(b"a", 0o644, T, File(b"one\n")), (n.as_bytes(), 0o644, T, File(b"long\n")), (b"z", 0o644, T, File(b"last\n"))])); for o in ["new", "there"] { t.put("there/mine", "mine\n");
+        let r = t.run(&["unpack", "x.glass", "-o", o]); let e = text(&r.stderr); let short: String = n.chars().take(9).collect(); let come = fs::read(t.at(o).join(&n)).is_ok(); eprintln!("{short} {o}: {:?} {come}", r.status.code());
+        if !(t.at(o).join("a").exists() && t.at(o).join("z").exists() && (come && r.status.code() == Some(0) || r.status.code() == Some(1) && skipped(&e).len() == 1)) { bad.push(format!("{short}... {o}: ={:?} {}", r.status.code(), e.chars().take(300).collect::<String>())) } clean(&t.at(o)); } } assert!(bad.is_empty(), "{bad:#?}");
+}
+/// A path that this system takes for something inside a file: its second part.
+#[test] fn review_the_second_part_of_a_file() {
+    let t = Dir::new("r-fork"); for n in ["a/..namedfork/rsrc", "..namedfork/rsrc", "z/..namedfork/data"] { t.put("x.glass", made(&[(b"a", 0o644, T, File(b"one\n")), (n.as_bytes(), 0o644, T, File(b"fork\n")), (b"zz", 0o644, T, File(b"last\n"))])); let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); eprintln!("{n}: {:?} {e}", o.status.code());
+        assert!(o.status.code() == Some(1) && skipped(&e).len() == 1 || o.status.code() == Some(0) && t.names("o").len() == 3, "{n}: {e}"); assert_eq!((t.get("o/a"), t.get("o/zz")), ("one\n".into(), "last\n".into())); clean(&t.at("o")) }
+}
+/// Several programs change one archive at once, and one makes it small again and again: what was said to be done is there. On APFS, and on disks without locks or numbers of their own.
+#[test] fn review_many_at_once() {
+    let t = Dir::new("r-many"); let mut disks = vec![]; fs::create_dir(t.at("own")).unwrap(); let mut tops = vec!["own".to_string()]; for (i, k) in ["ExFAT", "MS-DOS FAT32"].iter().enumerate() { let u = Dir::new(&format!("r-many-{i}")); disks.push((Disk::new(&u, k, "60m"), u)) } for (_, u) in &disks { tops.push(u.at("disk").to_str().unwrap().into()) }
+    for top in &tops {
+        let at = |n: &str| format!("{top}/{n}"); let a = at("d.glass"); fs::write(t.at(&at("first")), noise(9, 100_000)).unwrap(); t.ok(&["pack", &at("first"), "-o", &a]); let stop = AtomicBool::new(false); let done = std::sync::Mutex::new(vec![]); use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        std::thread::scope(|s| { for _ in 0..2 { s.spawn(|| while !stop.load(Relaxed) { let o = t.run(&["compact", &a]); assert!(matches!(o.status.code(), Some(0 | 2)), "{}", text(&o.stderr)) }); }
+            let v: Vec<_> = (0..3).map(|w| { let (done, at, a, t) = (&done, &at, &a, &t); s.spawn(move || for i in 0..12 { let n = format!("{w}-{i}"); fs::write(t.at(&at(&n)), noise(100 * w + i, 20_000)).unwrap(); for _ in 0..40 { if t.run(&["add", a, &at(&n)]).status.success() { done.lock().unwrap().push(n); break } } }) }).collect(); let r: Vec<_> = v.into_iter().map(|v| v.join()).collect(); stop.store(true, Relaxed); for r in r { r.unwrap() } });
+        let done = done.into_inner().unwrap(); eprintln!("{top}: {} added", done.len()); t.ok(&["verify", &a]); let ls = t.ok(&["ls", &a]); for n in &done { assert!(ls.lines().any(|l| l == n), "{top}: add said that {n} is in the archive, and it is not") } assert!(done.len() > 10, "{top}: {}", done.len());
+    }
+}
