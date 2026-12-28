@@ -58,6 +58,10 @@ const FAR: f64 = two_to(900); const LESS: f64 = two_to(-100);
 fn two(a: f64, b: f64) -> (f64, f64) { let s = a + b; let t = s - a; (s, (a - (s - t)) + (b - t)) }
 /// Adds x to such a list.
 fn put(v: &mut Vec<f64>, mut x: f64) { let mut k = 0; for i in 0..v.len() { let (s, e) = two(v[i], x); if e != 0. { v[k] = e; k += 1 } x = s } v.truncate(k); if x != 0. { v.push(x) } }
+/// The sum of such a list, rounded once, so that no mean is beyond the values: if what is left out is half a last digit, the next number decides.
+fn all(v: &[f64]) -> f64 {
+    let mut v = v.iter().rev(); let mut sum = 0.; while let Some(&x) = v.next() { let (s, e) = two(sum, x); sum = s; if e != 0. { let t = s + 2. * e; return if v.next().is_some_and(|y| (*y < 0.) == (e < 0.)) && t - s == 2. * e { t } else { s } } } sum
+}
 impl Acc {
     fn add(&mut self, x: f64) {
         self.n += 1;
@@ -66,14 +70,14 @@ impl Acc {
         let x = x * BY[self.size as usize]; let d = x - self.mean; self.mean += d / self.n as f64; self.m2 += d * (x - self.mean);
     }
     fn avg(&self) -> f64 {
-        let n = self.n as f64; let Some(o) = &self.odd else { return (self.sum + self.rest) / n }; let all = |v: &[f64]| v.iter().rev().sum::<f64>() / n;
-        let mut v = o.more.clone(); put(&mut v, self.rest); put(&mut v, self.sum); if o.far.is_empty() { return all(&v) } let mut far = o.far.clone(); for x in v { put(&mut far, x * LESS) } all(&far) / LESS
+        let n = self.n as f64; let Some(o) = &self.odd else { return (self.sum + self.rest) / n };
+        let mut v = o.more.clone(); put(&mut v, self.rest); put(&mut v, self.sum); if o.far.is_empty() { return all(&v) / n } let mut far = o.far.clone(); for x in v { put(&mut far, x * LESS) } all(&far) / n / LESS
     }
     /// `all` is sorted.
     fn get(&self, w: What) -> Option<f64> {
         if self.n == 0 { return None }
         match w {
-            What::Avg => Some(self.avg().clamp(f64::MIN, f64::MAX)), // a mean is never beyond its values; rounding could make it so
+            What::Avg => Some(self.avg()),
             What::Std => (self.n > 1).then(|| (self.m2 / (self.n - 1) as f64).sqrt() / BY[self.size as usize]),
             What::At(p) => { // as NumPy computes it, step by step, so that the last digit is the same
                 let at = (self.all.len() - 1) as f64 * (p as f64 / 100. / 100.); let i = at.floor(); let t = at - i; let a = self.all[i as usize]; let b = self.all[(i as usize + 1).min(self.all.len() - 1)];
