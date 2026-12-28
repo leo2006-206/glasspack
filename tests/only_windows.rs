@@ -418,6 +418,17 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     // a folder of the user that only the disk calls so
     t.put("there/a long folder/mine", "mine\n"); t.put("x.glass", made(&[f(b"ALONGF~1/y", b"2\n")])); let o = t.run(&["unpack", "x.glass", "-o", "there"]); if t.at("there/a long folder/y").exists() { bad.push(format!("={:?}: ALONGF~1/y went into `a long folder` of the user: {}", o.status.code(), text(&o.stderr))) } assert!(bad.is_empty(), "{bad:#?}");
 }
+/// What short name a disk makes of letters that are not ASCII nobody knows, so `\u{6771}\u{4eac}.log` could get that of the file beside it, and in another place one of the two would be lost: both stay with `--delete-originals`, and why is said.
+/// Seen on a real Windows 11 and accepted: it errs on the side of keeping. The rest goes. It is a matter of the names alone, whatever this disk does.
+#[test] fn n19_what_could_get_a_short_name_stays() {
+    let t = Dir::new("tokyo"); let city = "\u{6771}\u{4eac}.log"; for n in ["ALONGF~1.TXT", city, "z.log", "in/\u{4eac}.log"] { t.put(&format!("d/{n}"), n) } let o = t.run(&["pack", "d", "--delete-originals"]); let e = text(&o.stderr); assert_eq!((o.status.code(), t.names("d")), (Some(1), vec!["ALONGF~1.TXT".into(), city.into()]), "{e}");
+    for (a, b) in [("ALONGF~1.TXT", city), (city, "ALONGF~1.TXT")] { assert!(e.contains(&format!("kept {a}: unpack would make only one of it and {b} in another place")), "{e}") } assert_eq!(t.ok(&["ls", "d.glass"]).lines().count(), 4);
+}
+/// Our mark on a file that is not complete holds the time of that file: writing it, also over an older one, must not change the time.
+#[test] fn the_mark_leaves_the_time() {
+    let t = Dir::new("mark"); let when = std::time::UNIX_EPOCH + Duration::from_nanos(1_000_000_000_123_456_700); for i in 0..50 { let p = t.at(&format!("f{i}")); fs::write(&p, "x").unwrap(); let f = fs::File::options().read(true).write(true).open(&p).unwrap(); f.set_modified(when).unwrap();
+        for k in 0..3 { glasspack::os::mark(&f, format!("mark {k}").as_bytes()); if glasspack::os::marked(&f).is_none() { return println!("no streams here: not tested") } assert_eq!(f.metadata().unwrap().modified().unwrap(), when, "{i} {k}"); } drop(f); assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), when, "{i}, closed") }
+}
 /// A new folder in one that tells upper and lower case apart: both files come back.
 #[test] fn review_a_new_folder_where_case_counts() {
     let t = Dir::new("r-apart"); fs::create_dir(t.at("apart")).unwrap(); if !t.shell(&format!("fsutil file setCaseSensitiveInfo \"{}\" enable", t.at("apart").display())).status.success() { println!("no folders here that tell case apart: not tested"); return } fs::create_dir(t.at("apart/sub")).unwrap(); fs::write(t.at("apart/sub/a"), "").unwrap(); if t.at("apart/sub/A").exists() { println!("a new folder does not take that over: not tested"); return }
