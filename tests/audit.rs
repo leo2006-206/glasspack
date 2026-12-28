@@ -1,9 +1,10 @@
 //! One test for each finding of the first review. Every run of the program has a time limit, so that a hang fails instead of waiting for ever.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one from before the fixes each of them fails.
 #![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
-use std::{ffi::{OsStr, OsString}, fs, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
+use std::{ffi::{OsStr, OsString}, fs, io::{Read, Write}, path::{Path, PathBuf}, process::{Output, Stdio}, time::{Duration, Instant}};
 mod speed;
 mod sys;
+use sys::Command;
 use sys::{symlink, Meta};
 
 struct Dir(PathBuf);
@@ -308,7 +309,6 @@ fn set_mode(p: &Path, m: u32) { sys::chmod(p, m).unwrap() }
 /// An archive gives nobody more than the folder did, and unpacking gives the folder its own permissions back.
 /// Only Unix: Windows has no such permissions
 #[cfg(unix)] #[test] fn m5_private_folders_stay_private() {
-    use std::os::unix::process::CommandExt;
     let t = Dir::new("m5"); let run = |a: &[&str]| { let mut c = t.cmd(&a.iter().map(OsStr::new).collect::<Vec<_>>()); unsafe { c.pre_exec(|| { libc::umask(0o002); Ok(()) }); } ok(within(20, c)) };
     for (m, archive) in [(0o700, 0o600), (0o750, 0o640), (0o755, 0o644), (0o775, 0o664), (0o711, 0o600), (0o500, 0o600), (0o555, 0o644)] {
         let _ = sys::chmod(t.at("s"), 0o755); put(&t.at("s/a.log"), log(9)); put(&t.at("new.log"), "n\n"); set_mode(&t.at("s"), m);

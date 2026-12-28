@@ -1,6 +1,7 @@
 //! `verify` of several archives, and `pack --verify`: both asked for by the first user who moved 37,766 archives (2026-12-28).
-use std::{fs::{self, File}, path::PathBuf, process::{Command, Output, Stdio}};
+use std::{fs::{self, File}, path::PathBuf, process::{Output, Stdio}};
 mod sys;
+use sys::Command;
 
 struct Dir(PathBuf);
 impl Dir {

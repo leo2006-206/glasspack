@@ -1,5 +1,7 @@
 //! Number columns in all their forms: query and grep on the columns must answer as they do on the text.
-use std::{fs, path::{Path, PathBuf}, process::Command};
+use std::{fs, path::{Path, PathBuf}};
+mod sys;
+use sys::Command;
 struct Dir(PathBuf);
 impl Dir { fn new(n: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{n}-{}", std::process::id())); let _ = fs::remove_dir_all(&p); fs::create_dir_all(p.join("s")).unwrap(); Dir(p) } }
 impl Drop for Dir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }

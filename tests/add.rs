@@ -1,6 +1,7 @@
 //! Adding, replacing the originals, other backends, the config file. Through the program.
-use std::{ffi::OsStr, fs, io::Write, path::{Path, PathBuf}, process::{Command, Output}};
+use std::{ffi::OsStr, fs, io::Write, path::{Path, PathBuf}, process::Output};
 mod sys;
+use sys::Command;
 use sys::{same, symlink, Meta};
 
 struct Dir(PathBuf);

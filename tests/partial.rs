@@ -1,8 +1,9 @@
 //! The working folder of `unpack`: only what glasspack can prove to be its own left-over is deleted, however it is called.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
-use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Child, Output, Stdio}, time::{Duration, Instant}};
 
 mod sys;
+use sys::Command;
 use sys::{go_on, pause, symlink, Meta};
 struct Dir(PathBuf);
 impl Dir {

@@ -1,8 +1,9 @@
 //! What the UX review of 2026-12-22 found (docs/UX.md): small slips must give an error or a note, never a plausible wrong number.
 //! `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one from before the fixes each of them fails.
-use std::{ffi::OsStr, fs, io::Read, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant}};
+use std::{ffi::OsStr, fs, io::Read, path::{Path, PathBuf}, process::{Output, Stdio}, time::{Duration, Instant}};
 mod speed;
 mod sys;
+use sys::Command;
 use sys::{symlink, Meta};
 
 struct Dir(PathBuf);

@@ -4,8 +4,9 @@
 #![cfg(target_os = "windows")]
 mod forge;
 use forge::{made, What::{File as File_, Folder, Link}};
-use std::{ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use std::{ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
 mod sys;
+use sys::Command;
 use sys::{clean, symlink, Meta};
 struct Dir(PathBuf);
 impl Dir {
@@ -280,7 +281,12 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn n15_ended_in_the_middle() {
     use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT}; let t = Dir::new("break"); let how = t.slowly(); t.put("f", "f\n"); let names = t.names("");
     for kill in [false, true] {
-        let start = std::time::Instant::now(); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists()); if kill { c.kill().unwrap() } else { assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()) } let s = c.wait().unwrap(); assert!(!s.success(), "kill: {kill}, ended {:?} after its start, {s}, archive there: {}", start.elapsed(), t.at("d.glass").exists()); std::thread::sleep(Duration::from_millis(300));
+        let start = std::time::Instant::now(); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists());
+        // Windows Server 2022 loses up to 3 of 100 breaks when programs of the same group start or end in that moment, as they do here; so it is sent until the program ends (70)
+        let mut sent = 0; if kill { c.kill().unwrap() } else { while sent < 10 && c.try_wait().unwrap().is_none() {
+            assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()); sent += 1; for _ in 0..75 { if c.try_wait().unwrap().is_some() { break } std::thread::sleep(Duration::from_millis(20)) }
+        } }
+        let s = c.wait().unwrap(); assert!(!s.success(), "kill: {kill}, {sent} breaks sent, ended {:?} after its start, {s}, archive there: {}", start.elapsed(), t.at("d.glass").exists()); std::thread::sleep(Duration::from_millis(300));
         let left: Vec<String> = t.names("").into_iter().filter(|n| !names.contains(n)).collect(); assert!(left.len() <= kill as usize && left.iter().all(|n| n.starts_with("d.glass.partial-")), "{left:?}"); for n in &left { assert_eq!(t.run(&["ls", n]).status.code(), Some(2)) } t.ok(&["pack", "f", "-o", "d.glass"]); assert_eq!(t.ok(&["ls", "d.glass"]), "f\n"); fs::remove_file(t.at("d.glass")).unwrap(); for n in &left { fs::remove_file(t.at(n)).unwrap() }
     }
 }

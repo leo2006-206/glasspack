@@ -1,5 +1,6 @@
 //! Columns of the block: ids, times and 32-bit numbers from all over a block, in lines that are split and in lines that are kept whole. Exact, for any level; damage gives an error.
 use std::collections::BTreeSet;
+mod sys;
 use glasspack::{backend::Backend, block::{Parts, Worker}, view::{Columns, View}, transform::{lines::*, split::classify, Class, Input, Scratch, Step, Streams}};
 
 struct Rng(u64);
@@ -182,7 +183,7 @@ fn piece(r: &mut Rng, l: &str) -> Option<String> {
 /// Tables and records of which some rows are not like the others, with times and numbers side by side: a query that reads columns gives the same rows as one that reads lines.
 #[test] fn cells() {
     let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cells-{}", std::env::var("FUZZ").unwrap_or_default())); std::fs::create_dir_all(&d).unwrap(); let mut r = seed(12); let mut rows = 0;
-    let run = |a: &[&str]| { let o = std::process::Command::new(env!("CARGO_BIN_EXE_glass")).args(a).current_dir(&d).output().unwrap(); (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()) };
+    let run = |a: &[&str]| { let o = sys::Command::new(env!("CARGO_BIN_EXE_glass")).args(a).current_dir(&d).output().unwrap(); (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()) };
     for _ in 0..60 {
         let json = r.below(4) == 0; let sep = r.pick(&[",", ",", ",", ";", "\t"]); let n = [30, 300, 2000][r.below(3)]; let t0 = r.below(2_000_000_000) as i64; let kinds: Vec<usize> = (0..2 + r.below(4)).map(|_| r.below(9)).collect(); let (uneven, quote) = (r.below(3) * 30, r.pick(&["\"", ""]));
         let cell = |r: &mut Rng, k: usize, i: usize| match k { 0..=2 => { let t = time(t0 + i as i64, [1, 6, 7][k], 0); if json || r.below(2) == 0 { t } else { t.replace('T', " ").replace('Z', "") } }, 3..=5 => format!("{}", 100 + r.below(900)), 6 => uuid(r, 0), 7 => format!("a{}b7", r.below(999)), _ => String::new() };

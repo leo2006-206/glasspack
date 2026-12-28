@@ -1,9 +1,10 @@
 //! The commands of step 1 of INTERFACE.md: files and the standard input as archives, `head`, `tail`, `slice`, `wc`, no limit unless asked for, tables, `A.glass:FILE`.
 //! What GNU has too is compared with GNU `head`, `tail`, `wc` and `sed -n`.
 #![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
-use std::{fs::{self, File}, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{fs::{self, File}, io::{Read, Write}, path::{Path, PathBuf}, process::{Output, Stdio}};
 
 mod sys;
+use sys::Command;
 use sys::Meta;
 struct Dir(PathBuf);
 impl Dir {

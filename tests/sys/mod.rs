@@ -2,7 +2,9 @@
 //! A test that cannot run on a system has a `cfg` with the reason beside it. Where only a part of a test needs something, that part stands behind `cfg!(unix)` or `rights()`.
 //! Nothing here may use the program or its library for what a test checks; only on Windows a few (`ino`, `lock`) ask `glasspack::os`, for only the program knows where its lock is and which number it writes down.
 #![allow(dead_code, unused_imports, unused_variables)]
-use std::{ffi::OsStr, fs::{self, File, Metadata}, io, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{ffi::OsStr, fs::{self, File, Metadata}, io, path::{Path, PathBuf}, process::{Child, Output, Stdio}, time::{Duration, SystemTime, UNIX_EPOCH}};
+mod command;
+pub use command::Command;
 #[cfg(unix)] use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 #[cfg(unix)] pub use std::os::unix::fs::MetadataExt as Meta;
 #[cfg(unix)] fn c(p: &Path) -> std::ffi::CString { std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap() }
@@ -154,7 +156,7 @@ pub fn bash(line: &str) -> Command { let mut c = Command::new(if cfg!(windows) {
 }
 /// The program cannot write a file longer than this: the nearest to a full disk that needs no disk.
 #[cfg(unix)] pub fn no_longer_than(c: &mut Command, n: u64) {
-    use std::os::unix::process::CommandExt; unsafe { c.pre_exec(move || { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); let l = libc::rlimit { rlim_cur: n, rlim_max: n }; libc::setrlimit(libc::RLIMIT_FSIZE, &l); Ok(()) }) };
+    unsafe { c.pre_exec(move || { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); let l = libc::rlimit { rlim_cur: n, rlim_max: n }; libc::setrlimit(libc::RLIMIT_FSIZE, &l); Ok(()) }) };
 }
 /// Ctrl-C.
 #[cfg(unix)] pub fn interrupt(c: &Child) { unsafe { libc::kill(c.id() as i32, libc::SIGINT); } }
@@ -181,7 +183,7 @@ pub fn slashes(said: String) -> String { if cfg!(windows) { said.replace('\\', "
 #[cfg(unix)] pub fn told(line: &str, glass: &OsStr) -> Command { let mut c = sh(&line.replace("glass add", "\"$T\" add")); c.env("T", glass); c }
 /// Windows: by cmd. What comes in two parts there is run one after the other.
 #[cfg(windows)] pub fn told(line: &str, glass: &OsStr) -> Command {
-    let mut c = Command::new("cmd"); std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/d /s /c \"{}\"", line.replace("   and then: ", " && ").replace("glass add", &format!("\"{}\" add", glass.to_str().unwrap())))); c
+    let mut c = Command::new("cmd"); c.raw_arg(format!("/d /s /c \"{}\"", line.replace("   and then: ", " && ").replace("glass add", &format!("\"{}\" add", glass.to_str().unwrap())))); c
 }
 
 // ---- Memory of this process

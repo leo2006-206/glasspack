@@ -1,6 +1,8 @@
 //! Columns stored as what is left after other columns: they come back exactly, answer as the text does, never open more than six columns, and
 //! made-up links in circles, to text or to nowhere give an error.
-use std::{fs, path::{Path, PathBuf}, process::Command};
+use std::{fs, path::{Path, PathBuf}};
+mod sys;
+use sys::Command;
 use glasspack::{backend::Backend, block::Worker, transform::{column::{self, linked}, lines::{Content, Head, Lines}, link::{Terms, MAX_OPEN}, split::SLOT, Class, Input, Scratch, Step, Streams}, util::{vint, Cur}, view::{Columns, View}};
 
 struct Rng(u64);

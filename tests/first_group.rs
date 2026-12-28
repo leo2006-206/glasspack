@@ -1,8 +1,9 @@
 //! What a user meets when something goes wrong: answers that are true, advice that can be run, shortcuts, and examples.
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
-use std::{fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{fs, path::{Path, PathBuf}, process::{Output, Stdio}};
 
 mod sys;
+use sys::Command;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("first-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }

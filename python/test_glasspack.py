@@ -2,7 +2,7 @@
 what needs pandas or pyarrow is skipped without them. The tests of the wheel need uv, on the PATH or in $UV; $GLASS_WHEEL names a wheel to test, else one is made around $GLASS.
 With $GLASS_BUILD=1 it is also built from the source, as `pip install FOLDER` does, which takes a minute.
 Everything happens in a new folder in $GLASS_TMP, or in the usual place for temporary files."""
-import ast, atexit, collections, contextlib, csv, ctypes, decimal, gc, glob, inspect, io, json, os, pathlib, pickle, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, textwrap, threading, time, typing, unittest, warnings, zipfile
+import ast, atexit, collections, contextlib, csv, ctypes, decimal, faulthandler, gc, glob, inspect, io, json, os, pathlib, pickle, random, re, shutil, signal, stat, statistics, struct, subprocess, sys, tempfile, textwrap, threading, time, typing, unittest, warnings, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.dont_write_bytecode = True
 import glasspack, backend
 WINDOWS, MACOS, LINUX = (sys.platform == x for x in ("win32", "darwin", "linux"))
@@ -55,7 +55,16 @@ def fds():
     return sorted(os.listdir("/dev/fd")) if MACOS else []
 
 
-class Case(unittest.TestCase):
+class Limited(unittest.TestCase):
+    """A test that hangs ends all of it after five minutes, and says in which line it waited: else the whole job stops, and nobody learns why."""
+    LIMIT = 300
+    def run(self, result=None):
+        faulthandler.dump_traceback_later(self.LIMIT, exit=True)
+        try: return super().run(result)
+        finally: faulthandler.dump_traceback_later(self.LIMIT, exit=True)  # for what comes between two tests
+
+
+class Case(Limited):
     maxDiff = 2000
     def setUp(self):
         self.d = tempfile.mkdtemp(dir=TMP); self.before = (children(), fds()); warnings.simplefilter("error", glasspack.Note)  # a note that no test expects is a fault
@@ -361,6 +370,10 @@ class Changing(Case):
         """66. Whatever is in a word: it never takes more in the command line than is counted for it."""
         r = random.Random(66)
         for _ in range(20_000): w = "".join(r.choice('\\\\\\" \ta\u00e9\u65e5\U0001f600') for _ in range(r.randrange(12))); self.assertLessEqual(len(subprocess.list2cmdline([w]).encode("utf-16-le")) // 2, glasspack._in_command(w.encode()) + 2, repr(w))
+    def test_a_test_that_hangs_is_ended(self):
+        """70. With the line in which it waited."""
+        code = f"import sys, time; sys.argv[1:] = ['Hangs']; exec(open({os.path.abspath(__file__)!r}, encoding='utf-8').read().rsplit('if __name__', 1)[0], globals())\nclass Hangs(Limited):\n    LIMIT = 1\n    def test_it(self): waits_here()\ndef waits_here(): time.sleep(60)\nunittest.main()"
+        start = time.time(); p = subprocess.run([sys.executable, "-c", code.replace("exec(open(", "__file__ = " + repr(os.path.abspath(__file__)) + "; exec(open(", 1)], capture_output=True, text=True, env={**os.environ, "GLASS_TMP": self.d}); self.assertNotEqual(p.returncode, 0); self.assertIn("waits_here", p.stderr); self.assertLess(time.time() - start, 30)
     def test_exchange_says_what_it_did_not_test(self):
         """scripts/exchange.py without the right to make links: the last line says so, and on GitHub, where nobody reads it, that is an error."""
         script = os.path.join(HERE, "..", "scripts", "exchange.py"); env = {k: v for k, v in os.environ.items() if k not in ("GLASS_NO_LINKS", "GITHUB_ACTIONS")}; os.makedirs(f"{self.d}/none")
@@ -665,7 +678,7 @@ class Systems(Case):
 
 
 @unittest.skipIf(WINDOWS, "a terminal of Unix, and permissions are part of the sizes on the page")
-class Examples(unittest.TestCase):
+class Examples(Limited):
     """Runs examples/README.md from the top, the shell and Python each in a folder of its own, and compares what it prints with the page. GLASS_WRITE=1 writes it into the page instead."""
     PAGE = os.path.join(os.path.dirname(HERE), "examples", "README.md")
     def shell(self, d, code):

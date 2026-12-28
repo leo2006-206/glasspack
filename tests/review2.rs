@@ -1,9 +1,10 @@
 //! What the two reviews of 2026-12-26 found. `GLASS_BIN=/path/to/other/glass` runs them
 //! on another build: on the one before, each fails.
 #![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
-use std::{ffi::{OsStr, OsString}, fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{ffi::{OsStr, OsString}, fs, path::{Path, PathBuf}, process::{Output, Stdio}};
 
 mod sys;
+use sys::Command;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("review2-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }

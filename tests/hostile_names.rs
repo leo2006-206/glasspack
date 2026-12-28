@@ -2,8 +2,9 @@
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
 mod forge;
 use forge::{made, renamed, What::*};
-use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs, path::{Path, PathBuf}, process::Stdio};
 mod sys;
+use sys::Command;
 use sys::{clean, symlink};
 struct Dir(PathBuf);
 impl Dir {

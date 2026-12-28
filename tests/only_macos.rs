@@ -3,8 +3,9 @@
 #![cfg(target_os = "macos")]
 mod forge;
 use forge::{made, What::*};
-use std::{fs, os::unix::{ffi::OsStrExt, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use std::{fs, os::unix::{ffi::OsStrExt, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
 mod sys;
+use sys::Command;
 use sys::{clean, symlink};
 struct Dir(PathBuf);
 impl Dir {
@@ -192,7 +193,7 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 /// 6. `kill` and a window that is closed are as Ctrl-C; what `nohup` protects goes on.
 #[test] fn n6_other_ways_to_end() {
     let t = Dir::new("signals"); let how = t.slowly(); let names = t.names(""); for s in [libc::SIGTERM, libc::SIGHUP] { let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, s) }; assert_eq!(c.wait().unwrap().signal(), Some(s)); assert_eq!(t.names(""), names) }
-    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
+    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { c.pre_exec(|| { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
 }
 /// 3. APFS also refuses characters that its edition of Unicode does not have. Nothing else may be lost for that, and the reason is not "not UTF-8".
 #[test] fn n1_letters_that_the_disk_does_not_know() {

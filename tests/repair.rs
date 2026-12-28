@@ -2,9 +2,10 @@
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
 mod forge;
 use forge::forge;
-use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::Stdio, time::{Duration, Instant}};
 mod speed;
 mod sys;
+use sys::Command;
 use sys::Meta;
 
 struct Dir(PathBuf);

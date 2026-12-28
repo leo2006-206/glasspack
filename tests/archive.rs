@@ -1,6 +1,7 @@
 //! Whole archives through the program: exact restore of awkward folders, the same bytes for any thread count, reading, damage.
-use std::{ffi::OsStr, fs, path::{Path, PathBuf}, process::{Command, Output}};
+use std::{ffi::OsStr, fs, path::{Path, PathBuf}, process::Output};
 mod sys;
+use sys::Command;
 use sys::{same, symlink};
 use xxhash_rust::xxh3::xxh3_64;
 

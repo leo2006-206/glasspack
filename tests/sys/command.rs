@@ -1,0 +1,63 @@
+//! `Command` as in std, but no program that a test starts runs for good: what is still there after `LIMIT` is ended with all that it started, and the log of the test says which command it was. A test that waits for it goes on then, and fails.
+//! Without that a program that hangs stops the whole job, and nobody learns which one it was (70). `one_place.rs` sees to it that no test uses the one of std.
+use std::{ffi::OsStr, fmt, io, path::Path, process::{self, Child, ExitStatus, Output, Stdio}, sync::{Mutex, Once}, time::{Duration, Instant}};
+
+/// Far more than any of them needs, also on a slow machine.
+const LIMIT: Duration = Duration::from_secs(300);
+pub struct Command { c: process::Command, limit: Duration, /** Which of the standard input, output and error were set. */ set: [bool; 3] }
+impl fmt::Debug for Command { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { self.c.fmt(f) } }
+impl Command {
+    pub fn new(p: impl AsRef<OsStr>) -> Command { Command { c: process::Command::new(p), limit: LIMIT, set: [false; 3] } }
+    /// Another limit, for the test of this.
+    pub fn limit(&mut self, t: Duration) -> &mut Command { self.limit = t; self }
+    pub fn arg(&mut self, a: impl AsRef<OsStr>) -> &mut Command { self.c.arg(a); self }
+    pub fn args(&mut self, a: impl IntoIterator<Item = impl AsRef<OsStr>>) -> &mut Command { self.c.args(a); self }
+    pub fn env(&mut self, k: impl AsRef<OsStr>, v: impl AsRef<OsStr>) -> &mut Command { self.c.env(k, v); self }
+    pub fn envs(&mut self, v: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>) -> &mut Command { self.c.envs(v); self }
+    pub fn env_remove(&mut self, k: impl AsRef<OsStr>) -> &mut Command { self.c.env_remove(k); self }
+    pub fn current_dir(&mut self, d: impl AsRef<Path>) -> &mut Command { self.c.current_dir(d); self }
+    pub fn stdin(&mut self, s: impl Into<Stdio>) -> &mut Command { self.set[0] = true; self.c.stdin(s); self }
+    pub fn stdout(&mut self, s: impl Into<Stdio>) -> &mut Command { self.set[1] = true; self.c.stdout(s); self }
+    pub fn stderr(&mut self, s: impl Into<Stdio>) -> &mut Command { self.set[2] = true; self.c.stderr(s); self }
+    pub fn get_program(&self) -> &OsStr { self.c.get_program() }
+    #[cfg(unix)] pub unsafe fn pre_exec(&mut self, f: impl FnMut() -> io::Result<()> + Send + Sync + 'static) -> &mut Command { std::os::unix::process::CommandExt::pre_exec(&mut self.c, f); self }
+    #[cfg(windows)] pub fn raw_arg(&mut self, a: impl AsRef<OsStr>) -> &mut Command { std::os::windows::process::CommandExt::raw_arg(&mut self.c, a); self }
+    #[cfg(windows)] pub fn creation_flags(&mut self, n: u32) -> &mut Command { std::os::windows::process::CommandExt::creation_flags(&mut self.c, n); self }
+    pub fn spawn(&mut self) -> io::Result<Child> { let c = self.c.spawn()?; watch(&c, format!("{:?}", self.c), self.limit); Ok(c) }
+    pub fn status(&mut self) -> io::Result<ExitStatus> { self.spawn()?.wait() }
+    /// What was not set is as std has it here: no input, and the rest is caught.
+    pub fn output(&mut self) -> io::Result<Output> {
+        if !self.set[0] { self.c.stdin(Stdio::null()); } if !self.set[1] { self.c.stdout(Stdio::piped()); } if !self.set[2] { self.c.stderr(Stdio::piped()); } self.spawn()?.wait_with_output()
+    }
+}
+
+struct Watched { p: Running, line: String, since: Instant, limit: Duration }
+static ALL: Mutex<Vec<Watched>> = Mutex::new(vec![]);
+fn watch(c: &Child, line: String, limit: Duration) {
+    ALL.lock().unwrap().push(Watched { p: Running::of(c), line, since: Instant::now(), limit });
+    static ONCE: Once = Once::new(); ONCE.call_once(|| { std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_millis(500)); let mut v = ALL.lock().unwrap();
+        v.retain(|w| { if !w.p.is_there() { return false } if w.since.elapsed() < w.limit { return true }
+            let _ = io::Write::write_all(&mut io::stderr(), format!("\nstill running after {:?}, so it is ended: {}\n", w.limit, w.line).as_bytes()); w.p.end(); false });
+    }); });
+}
+
+/// A program that this one has started. Its number is never that of another one: who has ended keeps it until somebody has waited for him, and then it is none of our children.
+#[cfg(unix)] struct Running(libc::pid_t);
+#[cfg(unix)] impl Running {
+    fn of(c: &Child) -> Running { Running(c.id() as _) }
+    fn is_there(&self) -> bool { unsafe { let mut s: libc::siginfo_t = std::mem::zeroed(); libc::waitid(libc::P_PID, self.0 as _, &mut s, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && s.si_pid() == 0 } }
+    /// With its children, and theirs: they may hold the other end of a pipe that the test reads.
+    fn end(&self) {
+        let o = process::Command::new("ps").args(["-axo", "pid=,ppid="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let list: Vec<(libc::pid_t, libc::pid_t)> = o.lines().filter_map(|l| { let mut n = l.split_whitespace().map(|x| x.parse().ok()); Some((n.next()??, n.next()??)) }).collect();
+        let mut v = vec![self.0]; let mut i = 0; while i < v.len() { let p = v[i]; v.extend(list.iter().filter(|x| x.1 == p).map(|x| x.0)); i += 1 } for p in v { unsafe { libc::kill(p, libc::SIGKILL); } }
+    }
+}
+/// Its number stays its own as long as somebody has a handle for it.
+#[cfg(windows)] struct Running(std::os::windows::io::OwnedHandle, u32);
+#[cfg(windows)] impl Running {
+    fn of(c: &Child) -> Running { Running(std::os::windows::io::AsHandle::as_handle(c).try_clone_to_owned().unwrap(), c.id()) }
+    fn is_there(&self) -> bool { unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(std::os::windows::io::AsRawHandle::as_raw_handle(&self.0), 0) == windows_sys::Win32::Foundation::WAIT_TIMEOUT } }
+    fn end(&self) { let _ = process::Command::new("taskkill").args(["/t", "/f", "/pid", &self.1.to_string()]).output(); }
+}

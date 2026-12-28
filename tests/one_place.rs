@@ -1,5 +1,6 @@
 //! All that depends on the operating system stands in `src/os/`: whoever writes the part of one system finds everything there, and does not touch the parts of the others.
 use std::{fs, path::Path};
+mod sys;
 #[test] fn system_code_stands_in_one_place() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut todo = vec![src.clone()]; let (mut n, mut bad) = (0, vec![]);
     let words = ["libc::", "std::os::", "os::unix", "os::linux", "os::macos", "os::windows", "windows_sys", "/proc", "/dev/", "target_os", "target_family", "cfg(unix", "cfg(windows", "(unix", "(windows"];
@@ -26,4 +27,18 @@ use std::{fs, path::Path};
         for (i, l) in fs::read_to_string(&p).unwrap().lines().enumerate() { if (l.contains("File::open(") || l.contains("OpenOptions::") && !(p == src.join("read.rs") && l.contains("file(&fs::metadata(p)"))) && !l.trim_start().starts_with("//") { bad.push(format!("{}:{}", p.strip_prefix(&src).unwrap().display(), i + 1)) } }
     } }
     assert!(n > 40, "{n} files"); assert!(bad.is_empty(), "with os::open_itself, os::open_at_once or read::open instead:\n{}", bad.join("\n"));
+}
+/// 70. A program that hangs in a test stops the whole job, and nobody learns which one it was: so every program is started by `sys::Command`, which has a limit.
+#[test] fn every_program_of_a_test_has_a_limit() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"); let mut bad = vec![]; let mut n = 0;
+    for f in fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).chain(["sys/mod.rs", "forge/mod.rs", "speed/mod.rs"].map(|f| dir.join(f))).filter(|f| f.extension().is_some_and(|x| x == "rs") && !f.ends_with("one_place.rs")) {
+        n += 1; let s = fs::read_to_string(&f).unwrap(); let std = regex::Regex::new(r"process::(\{[^{}]*\b)?Command\b").unwrap(); if std.is_match(&s) { bad.push(f.display().to_string()) }
+    }
+    assert!(n > 30, "{n} files"); assert!(bad.is_empty(), "with sys::Command instead: {}", bad.join(", "));
+}
+/// And the limit is kept: also for what the program has started, which holds the other end of a pipe here. What is quick is left alone.
+#[test] fn a_program_that_hangs_is_ended() {
+    let long = |n: u32| if cfg!(windows) { format!("ping -n {} 127.0.0.1", n + 1) } else { format!("sleep {n}") }; let sh = || { let mut c = sys::Command::new(if cfg!(windows) { "cmd" } else { "sh" }); c.arg(if cfg!(windows) { "/c" } else { "-c" }); c }; let start = std::time::Instant::now();
+    let o = sh().arg(format!("{} & echo end", long(60)).replace("& echo", if cfg!(windows) { "& echo" } else { "; echo" })).limit(std::time::Duration::from_secs(2)).output().unwrap(); assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("end"), "{o:?}"); assert!((2..30).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    let o = sh().arg(long(3)).output().unwrap(); assert!(o.status.success(), "{o:?}");
 }

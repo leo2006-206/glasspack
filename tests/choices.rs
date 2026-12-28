@@ -1,7 +1,8 @@
 //! Seven changes of 2026-12-26. `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
-use std::{ffi::OsStr, fs, io::Write, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{ffi::OsStr, fs, io::Write, path::{Path, PathBuf}, process::{Output, Stdio}};
 
 mod sys;
+use sys::Command;
 use sys::symlink;
 struct Dir(PathBuf);
 impl Dir {
