@@ -1,5 +1,5 @@
 //! What Linux and macOS share. What each function promises stands in `mod.rs`.
-use super::{Id, Lock, Stamp};
+use super::{Id, Lock, Stamp}; use crate::partial;
 use std::{borrow::Cow, collections::HashMap, ffi::{c_void, CString, OsStr, OsString}, fs::{self, DirBuilder, DirEntry, File, Metadata, OpenOptions, Permissions}, io::{self, ErrorKind}, mem::ManuallyDrop, path::{Path, PathBuf}, process::ExitCode, ptr,
     os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}}}};
 pub use std::os::unix::fs::FileExt as At;
@@ -29,12 +29,16 @@ pub fn to_rename(from: &str, to: &str, then: &str) -> String { format!("mv {from
 #[inline] pub fn rules(dir: &Path) -> io::Result<(u64, bool)> { Ok((fs::metadata(dir)?.dev(), false)) }
 /// The folder that is there on the way to `dest`, or `dest` itself.
 pub(super) fn near(dest: &Path) -> &Path { dest.ancestors().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).find(|p| p.is_dir()).unwrap_or(Path::new(".")) }
-/// Why a name of an archive is too long to be unpacked into `dest`. How long a part of it may be differs between disks (255 bytes, 255 letters, 143 bytes if names are encrypted), so the disk is asked: it says so also when there is no such file.
+/// Is this path longer than the system takes? It says so before it looks whether anything is there. macOS counts what a link on the way leads to as well (`/tmp` is `/private/tmp`), so it is asked, not reckoned.
+fn far(p: &Path) -> bool { p.as_os_str().len() > MOST / 2 && fs::symlink_metadata(p).is_err_and(|e| e.raw_os_error() == Some(libc::ENAMETOOLONG)) }
+const MOST: usize = libc::PATH_MAX as usize - 1;
+/// Why a name of an archive is too long to be unpacked into `dest`, by way of the working folder that `unpack` takes first; if it has to take another, it looks again. How long a part of it may be differs between disks (255 bytes, 255 letters, 143 bytes if names are encrypted), so the disk is asked: it says so also when there is no such file.
 pub(super) fn too_long(dest: &Path, near: &Path, name: &[u8]) -> Option<String> {
-    const MOST: usize = libc::PATH_MAX as usize - 1; const WORKING: usize = 27; // `/.glass-partial-1000/files/`, see `partial.rs`
     if name.len() > 143 && name.split(|&c| c == b'/').any(|p| p.len() > 143 && fs::symlink_metadata(near.join(word(p))).is_err_and(|e| e.raw_os_error() == Some(libc::ENAMETOOLONG))) { return Some(TOO_LONG.into()) }
-    (dest.as_os_str().len() + WORKING + name.len() > MOST).then(|| format!("with the folder that it goes into it is longer than the {MOST} bytes that a path can have here"))
+    if dest.as_os_str().len() + name.len() < MOST / 2 { return None } far(&partial::first(dest, dest.is_dir()).join(word(name))).then(no_room_for)
 }
+pub fn no_room(p: &Path) -> Option<String> { far(p).then(no_room_for) }
+fn no_room_for() -> String { format!("with the folder that it goes into it is longer than the {MOST} bytes that a path can have here") }
 pub(super) const TOO_LONG: &str = "a name in it is longer than this disk allows";
 
 // new files

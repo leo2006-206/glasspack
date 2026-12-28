@@ -3,7 +3,7 @@
 //! Only that file and `files/` beside it are ever deleted. The folder is made under another name, locked and marked, and then renamed: so one of ours
 //! under its final name is always marked, and locked for as long as its run lives.
 use crate::{os, util::*};
-use std::{collections::HashSet, ffi::OsStr, fs::{self, File}, io::{ErrorKind, Read, Write}, path::{Path, PathBuf}};
+use std::{collections::HashSet, ffi::{OsStr, OsString}, fs::{self, File}, io::{ErrorKind, Read, Write}, path::{Path, PathBuf}};
 
 /// How the name of a working folder ends. If something else has it, `-2` and so on follow.
 pub const PARTIAL: &str = ".glass-partial";
@@ -12,6 +12,15 @@ const MARK: &str = "glass-unpack.txt";
 const FILES: &str = "files";
 fn first_line(id: os::Id) -> String { format!("working folder of glass unpack, inode {}\n", id.1) }
 const REST: &str = "If no glasspack is running, it was left by one that was interrupted. The next unpack to the same place deletes it, and so may you: keep nothing in here.\n";
+
+/// The folder in which `dest` is made, as it was typed, and how the name of the working folder in it begins: a longer one leaves no room for the end.
+fn split(dest: &Path) -> (&Path, &OsStr) {
+    let mut b = dest.as_os_str().as_encoded_bytes(); while b.len() > 1 && os::between(b[b.len() - 1]) { b = &b[..b.len() - 1] } let (up, name) = b.split_at(b.iter().rposition(|&c| os::between(c)).map_or(0, |k| k + 1));
+    (if up.is_empty() { Path::new("") } else { Path::new(os::word(up)) }, os::short(os::word(name)))
+}
+fn called(name: &OsStr, n: usize) -> OsString { let mut s = name.to_owned(); s.push(PARTIAL); if n > 1 { s.push(format!("-{n}")) } s }
+/// Where `unpack` puts the files first, if nothing else has the name of its working folder. `inside`: `dest` is there.
+pub fn first(dest: &Path, inside: bool) -> PathBuf { let (up, name) = if inside { (dest, OsStr::new("")) } else { split(dest) }; up.join(called(name, 1)).join(FILES) }
 
 /// Did an `unpack` of ours make this folder? `m`: its metadata. A copy of such a folder is not one.
 fn marked(p: &Path, m: &fs::Metadata) -> bool {
@@ -44,14 +53,13 @@ impl Partial {
     pub fn inside(dir: &Path, tops: &HashSet<&[u8]>) -> Result<(Partial, Vec<String>)> { Self::at(dir, "".as_ref(), dir, tops) }
     /// Beside a folder that is to be made.
     pub fn beside(dest: &Path) -> Result<(Partial, Vec<String>)> {
-        let mut b = dest.as_os_str().as_encoded_bytes(); while b.len() > 1 && os::between(b[b.len() - 1]) { b = &b[..b.len() - 1] } let (up, name) = b.split_at(b.iter().rposition(|&c| os::between(c)).map_or(0, |k| k + 1)); no_file(dest)?;
-        let up = if up.is_empty() { Path::new("") } else { Path::new(os::word(up)) };
+        let (up, name) = split(dest); no_file(dest)?;
         if !up.as_os_str().is_empty() && !up.exists() { return Err(Error::new("io", format!("there is no folder {}", up.display())).fix(format!("make it first: {}", os::to_make_dir(&shell(up))))) }
-        Self::at(up, os::short(os::word(name)), dest, &HashSet::new()) // a longer one leaves no room for the end
+        Self::at(up, name, dest, &HashSet::new())
     }
     fn at(up: &Path, name: &OsStr, dest: &Path, tops: &HashSet<&[u8]>) -> Result<(Partial, Vec<String>)> {
         let busy = || Error::new("busy", format!("another glasspack is unpacking into {}", dest.display())).fix("wait until it is done"); let mut notes = vec![];
-        let called = |n: usize| { let mut s = name.to_owned(); s.push(PARTIAL); if n > 1 { s.push(format!("-{n}")) } s };
+        let called = |n: usize| called(name, n);
         // Does a name of the archive lead to what is at `p`, though it has other letters? The disk knows; what went in there would go with our folder.
         let id = |p: &Path| fs::symlink_metadata(p).and_then(|m| os::id_of(&m, || p.into())).ok(); let meets = |p: &Path| !tops.is_empty() && id(p).is_some_and(|i| tops.iter().any(|t| os::path_of(t).is_ok_and(|t| id(&up.join(t)) == Some(i))));
         let (mut new, mut n): (Option<Partial>, _) = (None, 1);

@@ -82,6 +82,7 @@ fn fold(name: &[u8], to: &mut Vec<u8>) {
     to.clear(); if name.is_ascii() { to.extend(name.iter().map(u8::to_ascii_uppercase)); return }
     for x in name.utf8_chunks() { for c in x.valid().chars() { let u = u16::try_from(c as u32).ok().and_then(|c| char::from_u32(unsafe { RtlUpcaseUnicodeChar(c) } as u32)).unwrap_or(c); to.extend_from_slice(u.encode_utf8(&mut [0; 4]).as_bytes()) } to.extend_from_slice(x.invalid()) }
 }
+pub fn no_room(_: &Path) -> Option<String> { None } // `path_of` leaves room for every working folder
 /// A folder can be set to tell `File` and `file` apart, and mostly new ones in it take that over: then ours will.
 pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> {
     let there = fs::symlink_metadata(dest).is_ok(); let base = if there { dest } else { dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")) }; let top = open(base, 0, false); let is = |f: &io::Result<File>| f.as_ref().is_ok_and(tells_apart);
