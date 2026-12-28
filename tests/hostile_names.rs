@@ -53,3 +53,11 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
     let mut list = vec![(&b"a.txt"[..], 0o644, (1_700_000_000, 0), File(&b"one\n"[..]))]; for n in bad { list.push((n.as_bytes(), 0o644, (1_700_000_000, 0), File(b"BAD\n"))) } list.push((b"z/z.txt", 0o644, (1_700_000_000, 0), File(b"last\n")));
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/names.glass"); if std::env::var_os("GLASS_WRITE").is_some() { fs::write(&p, made(&list)).unwrap() } let p = forge::Parts::of(&fs::read(p).unwrap()); assert_eq!(p.names(), list.iter().map(|x| x.0.to_vec()).collect::<Vec<_>>());
 }
+/// The folder in which `unpack` works, `.glass-partial`, under a name of the archive that this disk takes for the same: nothing goes into it and is deleted with it. Every file is there afterwards, or named.
+#[test] fn the_working_folder_in_other_letters() {
+    let t = Dir::new("working"); for n in [".GLASS-PARTIAL", ".Glass-Partial", ".glass-partial", ".GLASS-PARTIAL-2"] { for rest in ["files/x", "x", "glass-unpack.txt", "files/files/x"] {
+        let name = format!("{n}/{rest}"); t.put("x.glass", made(&[(name.as_bytes(), 0o644, (1_700_000_000, 0), File(b"theirs\n")), (b"good", 0o644, (1_700_000_000, 0), File(b"good\n"))])); t.put("there/mine", "mine\n");
+        let (c, o, e) = t.run(&["unpack", "x.glass", "-o", "there"]); assert!(!e.contains("panicked"), "{e}"); let is = fs::read(t.at("there").join(&name)).ok(); assert!(is.as_deref() == Some(b"theirs\n") || c != 0 && e.contains(n), "{name}: ={c}, but the file is gone: {o} {e}");
+        if c == 0 { assert_eq!(sys::files(&t.at("there")).len(), 3, "{name}") } assert_eq!(fs::read(t.at("there/mine")).unwrap(), b"mine\n"); clean(&t.at("there"));
+    } }
+}
