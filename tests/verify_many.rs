@@ -108,3 +108,16 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     // a log that only grew is the same as far as it was packed
     let r = with(&[("ORIGINAL", "d/b.log"), ("GROW", "1")], &["pack", "d", "-o", "g.glass", "--verify"]); assert!(r.0 == 0 && r.1.contains("2 files are the same"), "{r:?}"); assert_eq!(t.ok(&["cat", "g.glass", "b.log"]), "new\n");
 }
+
+// ---- From the third hostile review (rows 46 and on)
+
+/// Ends it after 20 seconds: some of these faults are hangs.
+#[cfg(unix)] fn within(mut c: Command) -> (i32, String, String) {
+    let mut c = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); let start = std::time::Instant::now();
+    while c.try_wait().unwrap().is_none() { if start.elapsed().as_secs() > 20 { c.kill().unwrap(); let o = c.wait_with_output().unwrap(); panic!("it hangs, after {:?}", String::from_utf8_lossy(&o.stdout)) } std::thread::sleep(std::time::Duration::from_millis(20)) } said(c.wait_with_output().unwrap())
+}
+/// 46. The system says that a file of the processes is empty, and it is not: the archive has nothing of it, and `pack` says so. Then it cannot count as "the same as the original".
+#[cfg(target_os = "linux")] #[test] fn review_a_file_cut_short_is_not_the_same() {
+    let t = Dir::new("short"); t.put("one.log", "one\n"); let (c, o, e) = t.run(&["pack", "/proc/version", "one.log", "-o", "a.glass", "--verify", "--json"]); assert!(c == 1 && e.contains("version has something in it"), "{c} {e}"); assert_eq!(t.ok(&["cat", "a.glass", "version"]), "");
+    assert!(o.contains("\"verified\":1"), "only one.log is the same as its original: {o}");
+}
