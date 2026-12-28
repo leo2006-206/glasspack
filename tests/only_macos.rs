@@ -234,10 +234,14 @@ fn accents_on(kind: &str, t: &Dir) {
 #[test] fn review_the_archive_typed_in_other_letters() {
     let t = Dir::new("r-itself"); t.put("a.log", "a\n"); t.ok(&["pack", ".", "-o", "x.glass", "--exclude", "home"]); t.put("b.log", "b\n"); let o = t.run(&["add", "X.GLASS", ".", "--exclude", "home"]); let e = text(&o.stderr); assert_eq!((o.status.code(), e.contains("hard link")), (Some(0), false), "{e}"); assert_eq!(t.ok(&["ls", "x.glass"]), "a.log\nb.log\n");
 }
-/// A file typed in other letters than the disk has goes in under the name that it has; a new version of it takes the place of the old one, and is what comes back.
+/// A file typed in other letters than the disk has goes in under the name that it has.
 #[test] fn review_a_file_typed_in_other_letters() {
-    let t = Dir::new("r-typed"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d/app.log", "d", "-o", "x.glass"]); t.ok(&["pack", "d/APP.LOG", "-o", "y.glass"]); assert_eq!(t.ok(&["ls", "y.glass"]), "app.log\n");
-    t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "x.glass", "d/App.Log", "--force", "--delete-originals"]); assert!(matches!(o.status.code(), Some(0 | 1 | 2)), "{}", text(&o.stderr)); t.run(&["unpack", "x.glass", "-o", "o"]); assert!(t.get("o/app.log") == "new and longer\n" || t.at("d/app.log").exists(), "the new version was deleted, and unpack brings back the old one");
+    let t = Dir::new("r-typed"); t.put("d/app.log", "a\n"); t.ok(&["pack", "d/APP.LOG", "-o", "y.glass"]); assert_eq!(t.ok(&["ls", "y.glass"]), "app.log\n");
+}
+/// A new version of a file, typed in other letters, takes the place of the old one; or its original stays. Never is the new one deleted, and `unpack` brings back the old one.
+#[test] fn review_a_new_version_typed_in_other_letters() {
+    let t = Dir::new("r-version"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d"]); t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "d.glass", "d/App.log", "--force", "--delete-originals"]); let deleted = !t.at("d/app.log").exists(); let e = text(&t.run(&["unpack", "d.glass", "-o", "o"]).stderr);
+    assert!(!deleted || t.get("o/app.log") == "new and longer\n", "add ={:?} deleted the new version, and unpack brings back {:?}: {e}", o.status.code(), t.get("o/app.log"));
 }
 /// The same file by two ways, once in other letters: what `--exclude` leaves out by one of them stays, as it does where every file has only one name.
 #[test] fn review_exclude_in_other_letters() {

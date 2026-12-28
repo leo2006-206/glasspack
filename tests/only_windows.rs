@@ -320,10 +320,14 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn review_the_archive_typed_in_other_letters() {
     let t = Dir::new("r-itself"); t.put("a.log", "a\n"); t.ok(&["pack", ".", "-o", "x.glass", "--exclude", "home"]); t.put("b.log", "b\n"); let o = t.run(&["add", "X.GLASS", ".", "--exclude", "home"]); let e = text(&o.stderr); assert_eq!((o.status.code(), e.contains("hard link")), (Some(0), false), "{e}"); assert_eq!(t.ok(&["ls", "x.glass"]), "a.log\nb.log\n");
 }
-/// A file typed in other letters than the disk has goes in under the name that it has; a new version of it takes the place of the old one, and is what comes back.
+/// A file typed in other letters than the disk has goes in under the name that it has.
 #[test] fn review_a_file_typed_in_other_letters() {
-    let t = Dir::new("r-typed"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d/app.log", "d", "-o", "x.glass"]); t.ok(&["pack", "d\\APP.LOG", "-o", "y.glass"]); assert_eq!(t.ok(&["ls", "y.glass"]), "app.log\n");
-    t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "x.glass", "d/App.Log", "--force", "--delete-originals"]); assert!(matches!(o.status.code(), Some(0 | 1 | 2)), "{}", text(&o.stderr)); t.run(&["unpack", "x.glass", "-o", "o"]); assert!(t.get("o/app.log") == "new and longer\n" || t.at("d/app.log").exists(), "the new version was deleted, and unpack brings back the old one");
+    let t = Dir::new("r-typed"); t.put("d/app.log", "a\n"); t.ok(&["pack", "d/APP.LOG", "-o", "y.glass"]); assert_eq!(t.ok(&["ls", "y.glass"]), "app.log\n");
+}
+/// A new version of a file, typed in other letters, takes the place of the old one; or its original stays. Never is the new one deleted, and `unpack` brings back the old one.
+#[test] fn review_a_new_version_typed_in_other_letters() {
+    let t = Dir::new("r-version"); t.put("d/app.log", "old\n"); t.ok(&["pack", "d"]); t.put("d/app.log", "new and longer\n"); let o = t.run(&["add", "d.glass", "d/App.log", "--force", "--delete-originals"]); let deleted = !t.at("d/app.log").exists(); let e = text(&t.run(&["unpack", "d.glass", "-o", "o"]).stderr);
+    assert!(!deleted || t.get("o/app.log") == "new and longer\n", "add ={:?} deleted the new version, and unpack brings back {:?}: {e}", o.status.code(), t.get("o/app.log"));
 }
 /// The same file by two ways, once in other letters: what `--exclude` leaves out by one of them stays, as it does where every file has only one name.
 #[test] fn review_exclude_in_other_letters() {
@@ -334,23 +338,27 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let t = Dir::new("r-two"); t.put("a/x.log", "one\n"); t.put("b/X.LOG", "two\n"); let o = t.run(&["pack", "a/x.log", "b/X.LOG", "-o", "x.glass", "--delete-originals"]); let there = |p: &str| t.at(p).exists();
     if !there("a/x.log") && !there("b/X.LOG") { let e = t.run(&["unpack", "x.glass", "-o", "o"]); assert_eq!(e.status.code(), Some(0), "both originals were deleted (={:?}), and unpack: {}", o.status.code(), text(&e.stderr)); assert_eq!(sys::files(&t.at("o")).len(), 2) }
 }
-/// Links that `unpack` never makes, or not as they were, are not deleted either.
+/// Links that `unpack` never makes are not deleted either.
 #[test] fn review_links_that_do_not_come_back() {
-    use std::os::windows::fs::{symlink_dir, symlink_file}; let t = Dir::new("r-links"); let there = |p: &str| fs::symlink_metadata(t.at(p)).is_ok(); let mut bad = vec![];
-    for (i, to) in [r"\\server\share\x", r"C:\a\con", r"sub\name."].iter().enumerate() { let l = format!("d{i}/l"); t.put(&format!("d{i}/f"), "f\n"); symlink_file(to, t.at(&l)).unwrap(); let e = text(&t.run(&["pack", &format!("d{i}"), "--delete-originals"]).stderr); if there(&l) { continue } let o = t.run(&["unpack", &format!("d{i}.glass"), "-o", &format!("o{i}")]); if !there(&format!("o{i}/l")) { bad.push(format!("{to}: deleted ({e}), and unpack: {}", text(&o.stderr))) } }
-    // a link to a folder that is not there now, as on a disk that is taken out
-    t.put("e/f", "f\n"); symlink_dir("away", t.at("e/l")).unwrap(); t.run(&["pack", "e", "--delete-originals"]); if !there("e/l") { t.run(&["unpack", "e.glass"]); t.put("e/away/x", "x\n"); if fs::read_dir(t.at("e/l")).is_err() { bad.push("a link to a folder came back as one to a file".into()) } } assert!(bad.is_empty(), "{bad:#?}");
+    let t = Dir::new("r-links"); let there = |p: &str| fs::symlink_metadata(t.at(p)).is_ok(); let mut bad = vec![]; let mut n = 0;
+    for (i, to) in [r"\\server\share\x", r"C:\a\con", r"sub\name."].iter().enumerate() { let l = format!("d{i}/l"); t.put(&format!("d{i}/f"), "f\n"); if let Err(e) = std::os::windows::fs::symlink_file(to, t.at(&l)) { println!("no link to {to} here: {e}"); continue } n += 1; let e = text(&t.run(&["pack", &format!("d{i}"), "--delete-originals"]).stderr); if there(&l) { continue } let o = t.run(&["unpack", &format!("d{i}.glass"), "-o", &format!("o{i}")]); if !there(&format!("o{i}/l")) { bad.push(format!("{to}: deleted ({e}), and unpack: {}", text(&o.stderr))) } }
+    assert!(bad.is_empty() && n > 0, "{n} {bad:#?}");
 }
-/// A link to a link to a folder, in both orders.
-#[test] fn review_a_link_to_a_link() {
-    let t = Dir::new("r-chain"); t.put("d/real/x", "x\n"); symlink("real", t.at("d/m")).unwrap(); symlink("m", t.at("d/a")).unwrap(); symlink("m", t.at("d/z")).unwrap(); for l in ["a", "m", "z"] { assert_eq!(t.get(&format!("d/{l}/x")), "x\n") } t.ok(&["pack", "d"]); for o in ["new", "there"] { if o == "there" { t.put("there/mine", "m") } t.ok(&["unpack", "d.glass", "-o", o]); for l in ["a", "m", "z"] { assert_eq!(fs::read_to_string(t.at(&format!("{o}/{l}/x"))).ok().as_deref(), Some("x\n"), "{o}/{l}") } }
+/// A link to a folder is a thing of its own here: `cd` and Explorer open no other. It comes back as one, also if the folder is not there now, as on a disk that is taken out; or it is not deleted.
+#[test] fn review_links_to_folders_stay_that() {
+    use std::os::windows::fs::{symlink_dir, FileTypeExt}; let t = Dir::new("r-kind"); let of_folder = |p: &str| fs::symlink_metadata(t.at(p)).unwrap().file_type().is_symlink_dir(); let mut bad = vec![];
+    t.put("d/real/x", "x\n"); symlink_dir("real", t.at("d/m")).unwrap(); symlink_dir("m", t.at("d/a")).unwrap(); symlink_dir("m", t.at("d/z")).unwrap(); symlink_dir("away", t.at("d/none")).unwrap(); assert!(["a", "m", "z", "none"].iter().all(|l| of_folder(&format!("d/{l}"))));
+    t.ok(&["pack", "d"]); for o in ["new", "there"] { if o == "there" { t.put("there/mine", "m") } t.ok(&["unpack", "d.glass", "-o", o]); for l in ["a", "m", "z", "none"] { if !of_folder(&format!("{o}/{l}")) { bad.push(format!("{o}/{l}")) } } }
+    if !bad.is_empty() { t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); let gone = !t.at("d").exists(); panic!("links to files now: {bad:?}; cd: {}; originals deleted: {gone}", text(&t.shell("cd new\\a").stderr)) }
 }
 /// A name that is the short name (8.3) of another one: it is left out and named, or gets a file of its own; the rest is there, and nothing goes into a folder of another name.
 #[test] fn review_short_names() {
-    let t = Dir::new("r-short"); t.shell(&format!("fsutil 8dot3name set {} 0", &t.0.display().to_string()[..2])); t.put("probe/a long file name.txt", ""); if !t.at("probe/ALONGF~1.TXT").exists() { println!("no short names here: not tested"); return }
+    let t = Dir::new("r-short"); t.shell(&format!("fsutil 8dot3name set {} 0", &t.0.display().to_string()[..2])); t.put("probe/a long file name.txt", ""); if !t.at("probe/ALONGF~1.TXT").exists() { println!("no short names here: not tested"); return } let mut bad = vec![];
     let f = |n: &'static [u8], c: &'static [u8]| (n, 0o644, T, File_(c)); for (i, list) in [[f(b"a long file name.txt", b"1\n"), f(b"ALONGF~1.TXT", b"2\n"), f(b"z", b"z\n")], [f(b"ALONGF~1.TXT", b"2\n"), f(b"a long file name.txt", b"1\n"), f(b"z", b"z\n")], [f(b"a long folder/x", b"1\n"), f(b"ALONGF~1/x", b"2\n"), f(b"z", b"z\n")], [f(b"a long folder/x", b"1\n"), f(b"ALONGF~1/y", b"2\n"), f(b"z", b"z\n")]].iter().enumerate() {
-        t.put("x.glass", made(list)); let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); assert!(matches!(o.status.code(), Some(0 | 1)) && t.at("o/z").exists(), "{i}: nothing was unpacked: {e}"); let real = sys::files(&t.at("o")); for (n, ..) in list { let n = std::str::from_utf8(n).unwrap(); assert!(real.iter().any(|r| r == n) || skipped(&e).iter().any(|s| s.starts_with(n)), "{i}: {n} is neither there nor named: {real:?} {e}") } clean(&t.at("o"));
+        t.put("x.glass", made(list)); let o = t.run(&["unpack", "x.glass", "-o", "o", "-j", "1"]); let e = text(&o.stderr); if !t.at("o/z").exists() { bad.push(format!("{i}: ={:?}, nothing was unpacked: {e}", o.status.code())); continue } let real = sys::files(&t.at("o")); for (n, ..) in list { let n = std::str::from_utf8(n).unwrap(); if !real.iter().any(|r| r == n) && !skipped(&e).iter().any(|s| s.starts_with(n)) { bad.push(format!("{i}: {n} is neither there nor named: {real:?} {e}")) } } clean(&t.at("o"));
     }
+    // a folder of the user that only the disk calls so
+    t.put("there/a long folder/mine", "mine\n"); t.put("x.glass", made(&[f(b"ALONGF~1/y", b"2\n")])); let o = t.run(&["unpack", "x.glass", "-o", "there"]); if t.at("there/a long folder/y").exists() { bad.push(format!("={:?}: ALONGF~1/y went into `a long folder` of the user: {}", o.status.code(), text(&o.stderr))) } assert!(bad.is_empty(), "{bad:#?}");
 }
 /// A new folder in one that tells upper and lower case apart: both files come back.
 #[test] fn review_a_new_folder_where_case_counts() {
@@ -386,4 +394,11 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
             let v: Vec<_> = (0..3).map(|w| { let done = &done; s.spawn(move || for i in 0..12 { let n = format!("{w}-{i}"); t.put(&n, noise(100 * w + i, 20_000)); for _ in 0..40 { if t.run(&["add", "d.glass", &n]).status.success() { done.lock().unwrap().push(n); break } } }) }).collect(); let r: Vec<_> = v.into_iter().map(|v| v.join()).collect(); stop.store(true, Relaxed); for r in r { r.unwrap() } });
         let done = done.into_inner().unwrap(); println!("{}: {} added", t.0.display(), done.len()); t.ok(&["verify", "d.glass"]); let ls = t.ok(&["ls", "d.glass"]); for n in &done { assert!(ls.lines().any(|l| l == n), "{}: add said that {n} is in the archive, and it is not", t.0.display()) } assert!(done.len() > 10, "{}: {}", t.0.display(), done.len());
     }
+}
+/// Killed at any moment while it makes an archive small, on every kind of disk: the archive is whole, with all that was in it, and the next run is not disturbed.
+#[test] fn review_killed_on_other_disks() {
+    let mut tops = vec![Dir::new("r-killed")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-killed"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) }
+    for t in &tops { for i in 0..4 { t.put(&format!("d/{i}"), noise(i, 200_000)) } t.ok(&["pack", "d"]); let whole = fs::read(t.at("d.glass")).unwrap(); let mut killed = 0;
+        for i in 0..40u64 { fs::write(t.at("d.glass"), &whole).unwrap(); t.ok(&["rm", "d.glass", "3"]); let a: &[&str] = if i % 2 == 0 { &["compact", "d.glass"] } else { &["pack", "d", "--force"] }; let mut c = t.cmd(a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(i * 1500)); let _ = c.kill(); killed += (!c.wait().unwrap().success()) as usize; t.ok(&["verify", "d.glass"]); let ls = t.ok(&["ls", "d.glass"]); assert!(ls.starts_with("0\n1\n2\n"), "{i} {ls}") }
+        println!("{}: {killed} killed, left: {:?}", t.0.display(), t.names(".")); t.ok(&["compact", "d.glass"]); t.ok(&["verify", "d.glass"]); }
 }

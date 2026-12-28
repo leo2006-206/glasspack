@@ -61,3 +61,9 @@ fn project(name: &str) -> (Dir, Vec<u8>) { let t = Dir::new(name); t.put("d/good
         if c == 0 { assert_eq!(sys::files(&t.at("there")).len(), 3, "{name}") } assert_eq!(fs::read(t.at("there/mine")).unwrap(), b"mine\n"); clean(&t.at("there"));
     } }
 }
+/// The good parts of a damaged file, `a.log.partial`, beside a link that this disk calls the same: the parts get another name, and everything else is there.
+#[test] fn parts_and_a_link_in_other_letters() {
+    let t = Dir::new("parts"); let mut x = 1u64; let long: String = (0..700_000).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; format!("{x:016x}\n") }).collect(); t.put("d/a.log", &long); t.put("d/keep", "keep\n"); symlink("keep", t.at("d/way")).unwrap(); let o = t.run(&["pack", "d"]); assert_eq!(o.0, 0, "{}", o.2);
+    for n in ["a.log.partial", "A.LOG.PARTIAL"] { let mut b = renamed(&fs::read(t.at("d.glass")).unwrap(), &[("way", n.as_bytes())]); let v = forge::Parts::of(&b).blocks(); assert!(v.len() > 1); let keep = |k: usize| { let mut c = b.clone(); c[v[k].off + v[k].len / 2] ^= 1; t.put("y.glass", c); t.run(&["cat", "y.glass", "keep"]).1 == "keep\n" }; let k = &v[(0..v.len()).find(|&k| keep(k)).unwrap()]; b[k.off + k.len / 2] ^= 1; t.put("x.glass", b); for o in ["new", "there"] { t.put("there/mine", "m"); let (c, out, e) = t.run(&["unpack", "x.glass", "--partial", "-o", o]);
+        assert!(c == 1 && e.contains("a.log"), "{n} {o}: ={c} {out} {e}"); assert_eq!(fs::read(t.at(o).join("keep")).unwrap(), b"keep\n"); assert!(fs::symlink_metadata(t.at(o).join(n)).unwrap().is_symlink()); let parts = ["a.log.partial-2", "a.log.partial"].iter().filter(|p| fs::metadata(t.at(o).join(p)).is_ok_and(|m| m.len() > 1000)).count(); assert_eq!(parts, 1, "{e}"); clean(&t.at(o)); } }
+}
