@@ -105,8 +105,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let r = with(&[("ORIGINAL", "d/a.bin")], &["pack", "d", "--force", "--verify"]); assert!(r.0 == 2 && r.2.contains("error[damaged]: a.bin is not in the new archive as it is on the disk"), "{r:?}"); assert!(fs::read(t.at("d.glass")).unwrap() == old);
     // somebody changed it: not an error, but it is said, and the exit code is 1 as for all that changes while it is packed
     let r = with(&[("ORIGINAL", "d/a.bin"), ("TOUCH", "1")], &["pack", "d", "-o", "m.glass", "--verify"]); assert!(r.0 == 1 && r.2.contains("a.bin has changed since it was packed, so it was not compared") && r.1.contains("1 file is the same"), "{r:?}"); t.ok(&["verify", "m.glass"]);
-    // a log that only grew is the same as far as it was packed
-    let r = with(&[("ORIGINAL", "d/b.log"), ("GROW", "1")], &["pack", "d", "-o", "g.glass", "--verify"]); assert!(r.0 == 0 && r.1.contains("2 files are the same"), "{r:?}"); assert_eq!(t.ok(&["cat", "g.glass", "b.log"]), "new\n");
+    // a log that only grew does not count as the same, but is no error
+    let r = with(&[("ORIGINAL", "d/b.log"), ("GROW", "1")], &["pack", "d", "-o", "g.glass", "--verify"]); assert!(r.0 == 0 && r.1.contains("1 file is the same as the original; 1 is longer now than when it was packed"), "{r:?}"); assert_eq!(t.ok(&["cat", "g.glass", "b.log"]), "new\n");
 }
 
 // ---- From the third hostile review, faults 46 to 60: beside each test stands what was wrong
@@ -171,12 +171,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         let (c, o, e) = within(c); assert!(c == 1 && o.contains("back from the disk: 1 file is the same as the original\n") && e.contains(why) && e.matches("a.log").count() == 1, "{line}: {c} {o}{e}");
     }
 }
-/// 50. Only so much is claimed: how many have grown stands in the line of the result, and of many the first five are named.
+/// 50. Only so much is claimed: how many are longer now stands in the line of the result, beside those that are the same (63), and of many the first five are named.
 #[cfg(target_os = "linux")] #[test] fn many_that_grew() {
     let t = Dir::new("grown"); for n in 0..8 { t.put(&format!("d/{n}.log"), "one\n") } t.put("d/x", "x\n"); let grow = "for i in 0 1 2 3 4 5 6 7; do echo more >> d/$i.log; done";
-    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], grow); assert!(c == 0 && o.contains("9 files are the same as the originals, 8 of them only as far as packed, for they have grown since\n"), "{c} {o}{e}"); assert!(e.contains("4.log has grown since it was packed; the archive has it as it was") && !e.contains("5.log") && e.contains("and 3 more files like that"), "{e}");
-    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify", "--force", "--json"], grow); assert!(c == 0 && o.contains("\"verified\":9,\"grown\":8") && e.contains("{\"note\":\"0.log has grown"), "{o}{e}");
-    let (c, o, e) = meanwhile(&t, &["pack", "d/x", "--verify"], "echo more >> d/x"); assert!(c == 0 && o.contains("1 file is the same as the original, as far as it was packed; it has grown since\n") && e.contains("x has grown"), "{o}{e}");
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], grow); assert!(c == 0 && o.contains("1 file is the same as the original; 8 are longer now than when they were packed\n"), "{c} {o}{e}"); assert!(e.contains("4.log is longer now than when it was packed, so the archive does not have all of it") && !e.contains("5.log") && e.contains("and 3 more that are longer now"), "{e}");
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify", "--force", "--json"], grow); assert!(c == 0 && o.contains("\"verified\":1,\"grown\":8") && e.contains("{\"note\":\"0.log is longer now"), "{o}{e}");
+    let (c, o, e) = meanwhile(&t, &["pack", "d/x", "--verify"], "echo more >> d/x"); assert!(c == 0 && o.contains("0 files are the same as the originals; 1 is longer now than when it was packed\n") && e.contains("x is longer now"), "{o}{e}");
     // with --delete-originals nothing goes: that compares the whole files
     let (c, _, e) = meanwhile(&t, &["pack", "d", "-o", "e.glass", "--verify", "--delete-originals"], "echo more >> d/3.log"); assert!(c == 2 && e.contains("3.log is not the same as in the archive; no original was deleted") && t.at("d/0.log").exists(), "{c} {e}");
 }
@@ -283,13 +283,17 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("pipe-stays"); t.put("d/a.log", "one\n"); t.put("d/empty", ""); let (c, o, e) = meanwhile(&t, &["pack", "d", "--delete-originals"], "rm d/empty; mkfifo d/empty");
     assert!(fs::symlink_metadata(t.at("d/empty")).is_ok(), "exit code {c}, the pipe is gone: {o}{e}"); assert_ne!(c, 0, "{o}{e}");
 }
+/// A library that runs the line in $DO, once, in the moment after `a.log` was compared.
+#[cfg(target_os = "linux")] fn afterwards(t: &Dir, a: &[&str], line: &str) -> (i32, String, String) {
+    t.put("r.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nstatic int back;\nint posix_fadvise(int fd, off_t a, off_t n, int how) { back = 1; return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { back = 1; return 0; }\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); ssize_t r = real(fd, b, n, at); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (back && d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); } return r; }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "r.so", "r.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); let mut c = t.cmd(a); c.env("LD_PRELOAD", t.at("r.so")).env("DO", line); within(c)
+}
 /// 63. A file that changes in the time between its comparison and the end of the run. The program looks at size and time once more by then, for what has grown; what it sees there, another time with the same length or fewer bytes, it does not say:
 /// "the same as the original", exit code 0. And what was written anew and is longer is called "grown, the archive has it as it was", which is true only of what was compared.
 #[cfg(target_os = "linux")] #[test] fn review_what_changed_after_its_comparison_is_said() {
-    let t = Dir::new("after"); t.put("r.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nstatic int back;\nint posix_fadvise(int fd, off_t a, off_t n, int how) { back = 1; return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { back = 1; return 0; }\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); ssize_t r = real(fd, b, n, at); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (back && d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); } return r; }\n");
-    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "r.so", "r.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); let mut bad = vec![];
+    let t = Dir::new("after"); let mut bad = vec![];
     for line in ["echo two > d/a.log", ": > d/a.log"] {
-        t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); let _ = fs::remove_file(t.at("d.glass")); let mut c = t.cmd(&["pack", "d", "--verify"]); c.env("LD_PRELOAD", t.at("r.so")).env("DO", line); let (c, o, e) = within(c);
+        t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); let _ = fs::remove_file(t.at("d.glass")); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify"], line);
         assert_ne!(fs::read(t.at("d/a.log")).unwrap(), b"one\n", "the test did nothing"); if c != 1 || !e.contains("a.log") { bad.push(format!("{line}: exit code {c}, and all that is said: {o}{e}")) }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -316,5 +320,29 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         t.put("o.c", "#include <fcntl.h>\n#include <stdlib.h>\n#include <unistd.h>\nint posix_fadvise(int fd, off_t a, off_t n, int how) { if (how == POSIX_FADV_DONTNEED) { static char b[65536]; int o = open(\"s.glass\", O_RDONLY); ssize_t k = read(o, b, sizeof b); ftruncate(fd, 0); pwrite(fd, b, k, 0); close(o); } return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }\n");
         assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "o.so", "o.c"]).current_dir(&t.0).status().unwrap().success()); let (c, o, e) = said(t.cmd(&["pack", "d", "--verify"]).env("LD_PRELOAD", t.at("o.so")).output().unwrap());
         assert!(c == 2 && e.contains("error[damaged]") && !t.at("d.glass").exists(), "{more:?}: exit code {c}, archive there: {}; {o}{e}", t.at("d.glass").exists());
+    }
+}
+/// 61, 62, 67 for both options: something of another kind has the place, or a link that leads to the same. `--delete-originals` deletes nothing then.
+#[cfg(target_os = "linux")] #[test] fn what_stands_there_now_is_of_the_same_kind() {
+    for (n, (name, line)) in [("empty", "rm d/empty; ln -s ../other/empty d/empty"), ("none", "rmdir d/none; ln -s ../other/none d/none"), ("none", "rmdir d/none; mkfifo d/none"), ("in", "mv d/in other/in; ln -s ../other/in d/in"), ("way", "rm d/way; echo a.log > d/way"), ("none", "rmdir d/none"), ("empty", "rm d/empty")].iter().enumerate() {
+        for option in ["--verify", "--delete-originals"] {
+            let t = Dir::new(&format!("kind-{n}{option}")); t.put("d/a.log", "one\n"); t.put("d/empty", ""); t.put("d/in/b.log", "two\n"); t.put("other/empty", ""); for f in ["d/none", "other/none"] { fs::create_dir_all(t.at(f)).unwrap() } sys::symlink("a.log", t.at("d/way")).unwrap(); let (c, o, e) = meanwhile(&t, &["pack", "d", option], line);
+            if option == "--verify" { assert!(c == 1 && o.contains(" the same as the original") && e.contains(&format!("{name} has changed since it was packed")), "{line}: {c} {o}{e}") } else { assert!(c == 2 && e.contains(&format!("{name} is not the same as in the archive; no original was deleted")) && t.at("d/a.log").exists(), "{line}: {c} {o}{e}") }
+        }
+    }
+}
+/// 63. A file that is longer by the end may have been written anew, so it does not count as the same, and what is said of it is true however it came about. And one that nobody can look at again at the end was not compared.
+#[cfg(target_os = "linux")] #[test] fn longer_or_out_of_sight_after_its_comparison() {
+    let t = Dir::new("after-longer"); for line in ["echo something else, and more of it > d/a.log", "echo more >> d/a.log"] {
+        t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify", "--force"], line); assert!(c == 0 && o.contains("1 file is the same as the original; 1 is longer now than when it was packed\n") && e.contains("a.log is longer now than when it was packed, so the archive does not have all of it"), "{line}: {c} {o}{e}");
+    }
+    if !sys::rights() { return } t.put("d/a.log", "one\n"); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify", "--force"], "chmod 0 d"); sys::chmod(t.at("d"), 0o755).unwrap(); assert!(c == 1 && o.contains("0 files are the same") && e.contains("a.log could not be read again, so it was not compared: Permission denied"), "{c} {o}{e}");
+}
+/// 68, for `--delete-originals`: another whole archive has the name, with a file less, one more, or one of another length. Nothing is deleted, and the message names the file.
+#[cfg(target_os = "linux")] #[test] fn another_archive_in_its_place() {
+    for (n, (other, why)) in [("rm s/b.log", "b.log was packed, and is not in the archive"), ("echo x > s/c.log", "c.log is in the archive, and was not packed"), ("echo longer > s/b.log", "b.log is not in the archive as it was packed"), ("rm s/b.log; mkdir s/b.log", "b.log is not in the archive as it was packed")].iter().enumerate() {
+        let t = Dir::new(&format!("other-{n}")); for d in ["d", "s"] { t.put(&format!("{d}/a.log"), "one\n"); t.put(&format!("{d}/b.log"), "two\n") } assert!(sys::sh(other).current_dir(&t.0).status().unwrap().success()); t.ok(&["pack", "s"]);
+        let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "cat s.glass > /proc/$PPID/fd/$FD"); assert!(c == 2 && e.contains(&format!("the new archive is not good, and was not kept: {why}")) && !t.at("d.glass").exists(), "{other}: {c} {o}{e}");
+        let (c, o, e) = meanwhile(&t, &["pack", "d", "--delete-originals"], "cat s.glass > d.glass"); assert!(c == 2 && e.contains("error[damaged]: ") && e.contains(&format!("{why}; no original was deleted")) && t.at("d/a.log").exists() && t.at("d/b.log").exists(), "{other}: {c} {o}{e}");
     }
 }

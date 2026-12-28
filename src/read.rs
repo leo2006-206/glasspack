@@ -41,7 +41,7 @@ impl Archive {
     fn open_by(p: &Path, limit: usize, by: fn(File) -> std::io::Result<File>) -> Result<Archive> {
         let no = || { let e = Error::new("not-glass", format!("{} is not a file", p.display())).fix("give the .glass file"); match meant(p) { Some((m, r)) => e.fix(m).run(r), None => e } };
         let file = |m: &fs::Metadata| if m.is_file() { Ok(()) } else if m.is_dir() { Err(no()) } else { Err(Error::new("not-glass", format!("{}: it is {}, not a file", p.display(), os::what(m))).fix("give the .glass file")) };
-        file(&fs::metadata(p).map_err(missing(p))?)?; let f = os::open_at_once(p).map_err(missing(p))?; let m = f.metadata()?; file(&m)?; let f = by(f)?; // looked at before, for to open a device can do something, and after, for that is what is read
+        file(&fs::metadata(p).map_err(missing(p))?)?; let f = os::open_at_once(p).map_err(missing(p))?; file(&f.metadata()?)?; let f = by(f)?; let m = f.metadata()?; // looked at before, for to open a device can do something, and after, for that is what is read
         let which = |e: Error| if matches!(e.code, "not-glass" | "format" | "damaged") { Error { msg: format!("{}: {}", p.display(), e.msg), ..e } } else { e }; // of several archives, or of a name and an archive
         let mut a = Self::of(f, m.len(), limit).map_err(which)?;
         // An add may have ended since we looked at the length: what seemed left over is then part of it. While we hold the lock no other can begin.

@@ -504,9 +504,9 @@ fn run(cli: Cli) -> Result<u8> {
     // for what only looks at the index: that must fit too
     let listing = |p: &Path, memory: usize| -> Result<Archive> { let a = open(p, memory)?; plan::listing(memory, a.index.memory())?; Ok(a) };
     let not_text = |n: usize| if n > 0 { notes(&[if n == 1 { "1 file is not text and was left out".into() } else { format!("{n} files are not text and were left out") }]) };
-    let remove = |archive: &Path, scan: &Scan, folder: Option<&Path>, r: &pack::Report, l: &Limits, mode: Option<progress::Mode>| -> Result<u8> {
+    let remove = |archive: &Path, scan: &Scan, folder: Option<&Path>, alone: bool, r: &pack::Report, l: &Limits, mode: Option<progress::Mode>| -> Result<u8> {
         if !r.warnings.is_empty() { notes(&[format!("no original was deleted, because not everything could be packed{}", if r.verified.is_some() { " and compared" } else { "" })]); return Ok(1) }
-        let r = { let _shown = progress::show(mode); replace::originals(archive, scan, folder, l)? }; let n = r.kept.len(); notes(&r.kept[..n.min(20)]); if n > 20 { notes(&[format!("and {} more were kept", n - 20)]) }
+        let r = { let _shown = progress::show(mode); replace::originals(archive, scan, folder, alone, l)? }; let n = r.kept.len(); notes(&r.kept[..n.min(20)]); if n > 20 { notes(&[format!("and {} more were kept", n - 20)]) }
         if r.owned > 0 { notes(&[format!("{} kept for the owner or group, which the archive does not hold; if that does not matter, delete them yourself", if r.owned == 1 { "1 was".into() } else { format!("{} were", r.owned) })]) }
         if r.links > 0 { notes(&[format!("{} of the deleted files were hard links; they come back as separate copies", r.links)]) }
         if json { record(&|j| { j.num("deleted", r.files as u64).num("deleted_bytes", r.bytes).num("kept", n as u64); })? } else { say!("compared with the archive, then deleted {}, {}", glasspack::util::count(r.files as u64, "file"), show(r.bytes)) }
@@ -554,9 +554,9 @@ fn run(cli: Cli) -> Result<u8> {
             notes(&r.notes); notes(&r.warnings); next(&unread(r.lost));
             if json { record(&|j| { j.str("archive", bytes(&dest)).num("files", r.files as u64).num("bytes", r.bytes).num("packed", r.packed).num("skipped_or_changed", r.warnings.len() as u64); if let Some((n, grown)) = r.verified { j.num("verified", n as u64); if grown > 0 { j.num("grown", grown as u64); } } left_json(j, &scan); lost_json(j, r.lost); })? }
             else { say!("{}: {}, {} -> {} ({:.2}x) in {}{}", dest.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), r.bytes as f64 / r.packed as f64, speed(r.bytes), left(&scan) + &lost(r.lost)) }
-            if let (Some((n, grown)), false) = (r.verified, json) { say!("read back from the disk: {} the same as the original{}{}", if n == 1 { "1 file is".into() } else { format!("{n} files are") }, if n == 1 { "" } else { "s" }, match (grown, n) { (0, _) => String::new(), (1, 1) => ", as far as it was packed; it has grown since".into(), _ => format!(", {grown} of them only as far as packed, for {} grown since", if grown == 1 { "it has" } else { "they have" }) }) }
+            if let (Some((n, grown)), false) = (r.verified, json) { say!("read back from the disk: {} the same as the original{}{}", if n == 1 { "1 file is".into() } else { format!("{n} files are") }, if n == 1 { "" } else { "s" }, match grown { 0 => String::new(), 1 => "; 1 is longer now than when it was packed".into(), _ => format!("; {grown} are longer now than when they were packed") }) }
             if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
-            if delete_originals { return remove(&dest, &scan, whole.then_some(folder), &r, &l, mode) }
+            if delete_originals { return remove(&dest, &scan, whole.then_some(folder), true, &r, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
         }
         Cmd::Add { archive, paths, at, name, exclude, level, force, delete_originals, drop_unfinished, progress, limits } => {
@@ -571,7 +571,7 @@ fn run(cli: Cli) -> Result<u8> {
                 say!("{}: added {}{more}; {} -> {} in {}{}", archive.display(), glasspack::util::count(r.files as u64, "file"), show(r.bytes), show(r.packed), speed(r.bytes), left(&x.scan) + &lost(r.lost))
             }
             if std::env::var_os("GLASS_STATS").is_some() { eprintln!("packed {} index {} repeated {} shaped {} peak {}", r.packed, r.index, r.repeated, r.shaped, os::peak()) }
-            if delete_originals { return remove(&archive, &x.scan, None, r, &l, mode) }
+            if delete_originals { return remove(&archive, &x.scan, None, false, r, &l, mode) }
             Ok(!r.warnings.is_empty() as u8)
         }
         Cmd::Rm { archive, paths, dry_run, drop_unfinished, limits } => {
