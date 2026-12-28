@@ -169,10 +169,10 @@ fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::colle
             let there = fs::read_link(t.at(o).join("l")).ok().map(|p| p.to_str().unwrap().replace('\\', "/")); let good = fs::read(t.at(o).join("good")).is_ok_and(|b| b == b"good\n"); if !(good && (c == 0 && there.as_deref() == Some(&to[..]) || c == 1 && there.is_none() && e.contains("not unpacked: l: "))) { bad.push(format!("{n} bytes, {o}: ={c}, good is there: {good}, the link: {} {e}", there.is_some())) } clean(&t.at(o)) } }
     assert!(bad.is_empty(), "{bad:#?}");
 }
-/// `Folder/one.txt` and `folder/two.txt` go into one folder where a disk takes the two for one, and unpack is content with that (exit code 0). So nothing differs for `verify ARCHIVE FOLDER` right after it, and `add` finds nothing new.
+/// `Folder/one.txt` and `folder/two.txt` go into one folder where a disk takes the two for one, and unpack is content with that (exit code 0); and some disks give `é` back in another form than they got it. So nothing differs for `verify ARCHIVE FOLDER` right after it, and `add` finds nothing new.
 #[test] fn folders_that_became_one_are_still_the_same() {
-    let mut bad = vec![]; let t = Dir::new("met"); for (one, two) in [("Folder/one.txt", "folder/two.txt"), ("a/Sub/deep/one.txt", "a/sub/deep/two.txt"), ("caf\u{e9}/one.txt", "cafe\u{301}/two.txt")] {
+    let mut bad = vec![]; for t in tops("met") { for (one, two) in [("Folder/one.txt", "folder/two.txt"), ("caf\u{e9}.txt", "plain.txt"), ("cafe\u{301}.txt", "\u{fc}ber/two.txt"), ("a/Sub/deep/one.txt", "a/sub/deep/two.txt"), ("caf\u{e9}/one.txt", "cafe\u{301}/two.txt")] {
         t.put("x.glass", made(&[(one.as_bytes(), 0o644, (1_700_000_000, 0), File(b"one\n")), (two.as_bytes(), 0o644, (1_700_000_000, 0), File(b"two\n"))])); let (c, _, e) = t.run(&["unpack", "x.glass", "-o", "o"]); assert!(c == 0 && fs::read(t.at("o").join(one)).unwrap() == b"one\n" && fs::read(t.at("o").join(two)).unwrap() == b"two\n", "{e}");
-        let (c, o, _) = t.run(&["verify", "x.glass", "o"]); if c != 0 { bad.push(format!("{one}, {two}: verify ={c} {o}")) } let (c, o, e) = t.run(&["add", "x.glass", "o/."]); if c != 0 || !o.contains("added 0 files") { bad.push(format!("{one}, {two}: add ={c} {o} {e}")) } clean(&t.at("o")) }
+        let (c, o, _) = t.run(&["verify", "x.glass", "o"]); if c != 0 { bad.push(format!("{}: {one}, {two}: verify ={c} {o}", t.0.display())) } let (c, o, e) = t.run(&["add", "x.glass", "o/."]); if c != 0 || !o.contains("added 0 files") { bad.push(format!("{}: {one}, {two}: add ={c} {o} {e}", t.0.display())) } wipe(&t.at("o")) } }
     assert!(bad.is_empty(), "{bad:#?}");
 }
