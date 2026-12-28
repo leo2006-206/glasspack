@@ -424,3 +424,9 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn review_an_archive_behind_a_link() {
     let t = Dir::new("r-behind"); t.put("d/a", "a\n"); t.put("e", "e\n"); t.put("deep/in/x", ""); t.ok(&["pack", "d", "-o", "deep/in/d.glass"]); symlink("deep/in/d.glass", t.at("l.glass")).unwrap(); t.ok(&["add", "l.glass", "e"]); t.ok(&["rm", "l.glass", "a"]); t.ok(&["compact", "l.glass"]); assert!(fs::symlink_metadata(t.at("l.glass")).unwrap().is_symlink()); assert_eq!(t.ok(&["ls", "deep/in/d.glass"]), "e\n"); assert_eq!(t.names("deep/in"), ["d.glass", "x"]);
 }
+/// Usual names with accents on a stick (FAT32): it takes some of them for the same as the one without. Both are there, or one is left out and named; the rest is unpacked.
+#[test] fn review_accents_on_other_disks() {
+    let mut bad = vec![]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-accents"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d);
+        for (a, b) in [("a.txt", "\u{e1}.txt"), ("\u{c0}.txt", "\u{c1}.txt"), ("Abaco.txt", "\u{c1}baco.txt"), ("ano.csv", "a\u{f1}o.csv"), ("cote.log", "c\u{f4}t\u{e9}.log"), ("\u{c0}bc.txt", "\u{c1}bc.txt"), ("a longer name.txt", "\u{e1} longer name.txt")] { let f = |n: &'static str, c: &'static [u8]| (n.as_bytes(), 0o644, T, File_(c)); t.put("x.glass", made(&[f(a, b"1\n"), f(b, b"2\n"), f("z", b"3\n")]));
+            let o = t.run(&["unpack", "x.glass", "-o", "o"]); let e = text(&o.stderr); let n = if t.at("o").exists() { t.names("o").len() } else { 0 }; if !(o.status.code() == Some(0) && n == 3 || o.status.code() == Some(1) && n == 2 && skipped(&e).len() == 1) { bad.push(format!("{top} {a} {b}: ={:?}, {n} files, {e}", o.status.code())) } clean(&t.at("o")) } } assert!(bad.is_empty(), "{bad:#?}");
+}
