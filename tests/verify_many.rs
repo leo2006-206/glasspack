@@ -180,3 +180,8 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let mut b = fs::read(t.at("b/z.glass")).unwrap(); b.extend([7; 100]); t.put("b/z.glass", b); let (c, o, _) = t.run(&["verify", "b/z.glass", "b/in/b.glass"]); assert!(c == 2 && list(&o)[0] == ("b/z.glass".into(), false), "{o}");
     let f = File::options().read(true).write(true).open(t.at("b/z.glass")).unwrap(); sys::lock(&f); let (c, o, e) = t.run(&["verify", "b/z.glass", "b/in/b.glass"]); assert!(c == 0 && list(&o).iter().all(|x| x.1) && e.contains("b/z.glass: another glasspack is changing this archive"), "{c} {o}{e}");
 }
+
+/// 60. One archive alone gets a way out, `use --memory 40M or more`; of several, only that they are "not ok", as if the archives were bad.
+#[test] fn review_a_way_out_for_many() {
+    let t = Dir::four("way-out"); let (_, _, e) = t.run(&["verify", "b/a.glass", "--memory", "10M"]); assert!(e.contains("fix: use --memory"), "{e}"); let (c, o, e) = t.run(&["verify", "b", "--memory", "10M"]); assert_eq!(c, 2); assert!(o.contains("use --memory") || e.contains("use --memory"), "{o}{e}");
+}
