@@ -150,6 +150,8 @@ if sys.platform == "win32":  # What each function promises stands beside the one
             if os.path.isabs(p) and os.path.isfile(p): return p
         return None
 
+    def _room(args: Sequence[bytes]) -> tuple[int, int]: return 32_000 - len(_program()) - sum(map(len, args)) - 3 * len(args), 3  # of 32,767; a space and two quotes for each
+
     def _code(code: int) -> int: return code - 256 if 256 <= code <= 258 else -1 if code in (0, 1, 2) else code  # who ends a program from outside gives it any code, mostly 1: by itself it adds 256, as `_popen` asks
 
     def _scratch() -> IO[bytes]: return tempfile.TemporaryFile()
@@ -185,6 +187,11 @@ else:
     def _popen(args: list[Any], **k: Any) -> subprocess.Popen[bytes]:
         """Starts the program with these words; a name or path is given in bytes."""
         return subprocess.Popen(args, **k)
+
+    def _room(args: Sequence[bytes]) -> tuple[int, int]:
+        """How many bytes there are for more words after these, and how many each takes beside its own. The system counts the environment too; the program itself is one of the words."""
+        most = os.sysconf("SC_ARG_MAX"); used = sum(len(k) + len(v) + 10 for k, v in os.environb.items()) + sum(len(a) + 9 for a in args) + len(os.fsencode(_program())) * 2
+        return min(most if most > 0 else 1 << 20, 1 << 20) - used - 8192, 9
 
     _which = shutil.which  # finds a program on the PATH, never in the current folder
 
@@ -338,7 +345,9 @@ class _Run:
                 if one not in owner: raise Error("no-file", f"the archive has no file {_str(one)}", "one name is wanted here, not a pattern; .files() gives the names")
             with _Later():
                 try: self.p = _popen([exe, *([] if self.raw else [b"--json"]), *self.args], stdin=subprocess.PIPE if self.feeds else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.err, bufsize=0)
-                except OSError as e: raise Error("no-program", f"{exe} does not run: {e.strerror}", "install glasspack again, or set the environment variable GLASS to its program") from None
+                except OSError as e:
+                    if e.errno == errno.E2BIG or getattr(e, "winerror", 0) == 206: raise Error("usage", "so many names do not fit in one command of this system", "give the folder that they are in, or a pattern, or fewer at a time") from None
+                    raise Error("no-program", f"{exe} does not run: {e.strerror}", "install glasspack again, or set the environment variable GLASS to its program") from None
                 _live.add(self)
             if b"--progress=lines" in self.args: self.watch()
             if lock: _wait(self.p.stdout)  # once the answer begins, or has ended, the list of files was read
@@ -564,12 +573,35 @@ def _batches(args: Sequence[bytes], owner: Archive | None = None, one: bytes | N
     if held: raise Error("failed", "the answer of the program glass ends in the middle of a line")
 
 
-def _all(args: Sequence[bytes], owner: Archive | None = None, content: Content | None = None) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+def _all(args: Sequence[bytes], owner: Archive | None = None, content: Content | None = None, out: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """All records, added to those of `out`."""
+    out = [] if out is None else out
     try:
         for b in _batches(args, owner, content=content): out += b
     except Error as e: e.files = [_named(r, k) for r in out if r.get("ok") is False for k in ("file", "archive") if k in r]; raise
     return out
+
+
+def _many(args: Sequence[bytes], paths: Sequence[bytes]) -> list[dict[str, Any]]:
+    """`verify` of a list that may be too long for one command: then in several runs, and the answer, or the error, is that of one. None gets one or two alone, for these can mean something else."""
+    room, each = _room([*args, b"--json"]); parts: list[list[bytes]] = [[]]; left = room
+    for p in paths:
+        left -= len(p) + each
+        if left < 0 and len(parts[-1]) > 5: parts.append([]); left = room - len(p) - each
+        parts[-1].append(p)
+    if len(parts) == 1: return _all([*args, *paths])
+    while len(parts[-1]) < 3: parts[-1].insert(0, parts[-2].pop())
+    out: list[dict[str, Any]] = []; errors: list[Error] = []
+    for v in parts:
+        try: _all([*args, *v], out=out)
+        except Error as e:
+            if not re.match(r"\d+ of \d+ archives? (is|are) not ok: ", e.message): raise
+            errors.append(e)
+    if not errors: return out
+    # as `many` in src/main.rs says it
+    bad = [r for r in out if not r["ok"]]; n = len(bad); it, are = ("it", "is") if n == 1 else ("they", "are"); blind = sum(r["error"] in ("memory", "io", "busy", "command", "command-not-allowed") for r in bad); files = [_named(r, "archive") for r in bad]
+    said = f"{n} of {len(out)} archives {are} not ok: {', '.join(files[:3])}" + (f", ... and {n - 3} more" if n > 3 else "") + ("" if not blind else f"; {blind} of them could not be looked at" if blind < n else f"; {it} could not be looked at, so nobody knows whether {it} {are} good")
+    ways = [e.fix for e in errors if e.fix]; raise Error("damaged" if any(r["error"] == "damaged" for r in bad) else bad[0]["error"], said, next((w for w in ways if w.startswith("what is wrong")), ways[0] if ways else None), files)
 
 
 def _named(r: dict[str, Any], key: str = "file") -> str:
@@ -1167,7 +1199,7 @@ def verify(archive: Path | Iterable[Path], *, threads: int | None = None, memory
     if not paths: raise ValueError("no archive was given")
     dirs = sum(map(os.path.isdir, paths))
     if 0 < dirs < len(paths): raise ValueError("a list has archives or folders with archives, not both; to compare with a folder: open(archive).compare(folder)")
-    out = _all([b"verify", *_limits(threads, memory), b"--", *paths])
+    out = _many([b"verify", *_limits(threads, memory), b"--"], paths)
     return _summary(out) if one and not dirs else {"ok": True, "archives": len(out), "files": sum(r["files"] for r in out), "bytes": sum(r["bytes"] for r in out)}
 
 

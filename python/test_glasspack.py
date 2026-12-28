@@ -330,6 +330,25 @@ class Changing(Case):
     def test_review_verify_very_many(self):
         """58. A list as long as that of the user who asked for this (37,766 archives) does not fit in a command line; then the error says that glasspack does not run, and to install it again."""
         put(f"{self.d}/one.log", "x\n"); a = f"{self.d}/{'n' * 60}.glass"; glasspack.pack(f"{self.d}/one.log", a); self.assertEqual(glasspack.verify([a] * 40_000), {"ok": True, "archives": 40_000, "files": 40_000, "bytes": 80_000})
+    def test_lists_in_parts(self):
+        """58. What several runs say of a long list is what one run says of it: good ones, bad ones, some that nobody could look at, and folders; and all notes come."""
+        d = f"{self.d}/p"; put(f"{self.d}/one.log", "x\n"); names = [f"{d}/{i:02}.glass" for i in range(20)]; room = glasspack._room; runs = []; was = glasspack._popen; self.addCleanup(setattr, glasspack, "_room", room); self.addCleanup(setattr, glasspack, "_popen", was); glasspack._popen = lambda args, **k: runs.append(len(args)) or was(args, **k); os.makedirs(d)
+        for n in names: glasspack.pack(f"{self.d}/one.log", n)
+        def both(v, **k):
+            got = []
+            for f in (room, lambda args: (len(names[0]) * 7, 3)):
+                glasspack._room = f; runs.clear()
+                try: r, n = self.notes(glasspack.verify, v, **k); got.append((r, n))
+                except glasspack.Error as e: got.append((e.code, e.message, e.fix, e.files))
+                self.assertEqual(len(runs) > 1, f is not room, (len(v), runs))
+            self.assertEqual(got[0], got[1]); return got[0]
+        self.assertEqual(both(names)[0]["archives"], 20); self.assertEqual(both([*names, names[0]])[0]["archives"], 21); self.assertIn("20 of 20 archives are not ok", both(names, memory="10M")[1]); os.remove(names[2]); self.assertIn("1 of 20 archives is not ok", both(names)[1]); os.remove(names[17]); both(names); both([*names[:2], *names[3:]])
+        b = bytearray(get(names[9])); b[12] ^= 0x40; put(names[9], b); self.assertEqual(both(names)[0], "damaged"); put(names[14], "none"); put(names[15], get(names[0]) + b"rest"); r = both(names); self.assertEqual(r[3], [names[i] for i in (2, 9, 14, 15, 17)]); self.assertIn("... and 2 more; 2 of them could not be looked at", r[1])
+        for i in range(12): os.makedirs(f"{self.d}/f/{i:02}{'n' * 60}/in"); shutil.copy(names[0], f"{self.d}/f/{i:02}{'n' * 60}/in/a.glass")
+        self.assertEqual(both(sorted(glob.glob(f"{self.d}/f/*")))[0]["archives"], 12)
+    def test_too_many_names(self):
+        """58. Other lists cannot be taken apart: then this is said, and not that glasspack does not run."""
+        e = self.fails("usage", glasspack.pack, [f"{'n' * 200}{i}" for i in range(40_000)], f"{self.d}/o.glass"); self.assertIn("so many names do not fit in one command", e.message); self.assertIn("folder", e.fix)
     def test_boolean(self): self.assertEqual([c["types"] for c in self.make({"a.jsonl": '{"a":true}\n{"a":false}\n'}).schema("a.jsonl")], [["boolean"]])
     def test_compact_repairs(self):
         """A damaged list of files: reading works, changing does not, `compact` repairs it in place, and not if a block is damaged too."""
