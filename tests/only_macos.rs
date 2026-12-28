@@ -33,7 +33,8 @@ fn skipped(e: &str) -> Vec<&str> { e.lines().filter_map(|l| l.strip_prefix("not 
 struct Disk(PathBuf, std::cell::RefCell<String>);
 impl Disk {
     fn new(t: &Dir, kind: &str, size: &str) -> Disk {
-        let at = t.at("disk"); fs::create_dir(&at).unwrap(); t.tool("hdiutil", &["create", "-quiet", "-size", size, "-fs", kind, "-volname", "glass-test", "disk.dmg"]); let d = Disk::attach(t); Disk(at, d.into())
+        let at = t.at("disk"); fs::create_dir(&at).unwrap(); for i in 0.. { let o = Command::new("hdiutil").args(["create", "-ov", "-size", size, "-fs", kind, "-volname", "glass-test"]).arg(t.at("disk.dmg")).output().unwrap(); if o.status.success() { break } println!("no disk, try {i}: {}{}", text(&o.stdout), text(&o.stderr)); assert!(i < 10, "hdiutil makes no disk"); std::thread::sleep(Duration::from_secs(2)) } // a busy Mac refuses now and then
+        let d = Disk::attach(t); Disk(at, d.into())
     }
     fn attach(t: &Dir) -> String {
         let at = t.at("disk"); for i in 0.. { let o = Command::new("hdiutil").args(["attach", "-nobrowse", "-mountpoint"]).arg(&at).arg(t.at("disk.dmg")).output().unwrap(); if o.status.success() { let o = text(&o.stdout); let d = o.split_whitespace().next().unwrap_or(""); assert!(d.starts_with("/dev/disk"), "{o}"); return d.into() } assert!(i < 10, "{}", text(&o.stderr)); std::thread::sleep(Duration::from_secs(1)) }
