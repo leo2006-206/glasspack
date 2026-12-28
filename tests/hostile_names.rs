@@ -162,3 +162,10 @@ fn held(d: &Path) -> std::collections::BTreeSet<String> { let mut v = std::colle
         for (t, g, a) in [(&t, g.to_string(), true), (&u, to(g), false)] { let f = |v: Vec<String>| { let mut v: Vec<String> = if a { v.iter().map(|s| to(s)).collect() } else { v }; v.sort(); v }; let (c, o, _) = t.run(&["ls", "d.glass", "--", &g]); let ls = f(o.lines().map(String::from).collect()); let e = t.run(&["pack", "d", "-o", "e.glass", "--force", &format!("--exclude={g}")]).0; let left = f(list(t, "e.glass")); fs::copy(t.at("d.glass"), t.at("r.glass")).unwrap(); let r = t.run(&["rm", "r.glass", "--", &g]).0; all.push((c, ls, e, left, r, f(list(t, "r.glass")))) } assert_eq!(all[0], all[1], "{g}");
     }
 }
+/// Linux allows links that lead to 4095 bytes, macOS to 1023: such a link of an archive from elsewhere is there or named, and never costs the files beside it.
+#[test] fn a_link_that_leads_too_far_for_this_system() {
+    let mut bad = vec![]; let t = Dir::new("far-link"); for n in [259, 260, 1023, 1024, 2000, 4095] { let mut to = "abcdefg/".repeat(n / 8 + 1); to.truncate(n - 1); to.push('x');
+        t.put("x.glass", made(&[(b"good", 0o644, (1_700_000_000, 0), File(b"good\n")), (b"l", 0o777, (1_700_000_000, 0), Link(to.as_bytes()))])); for o in ["new", "there"] { if o == "there" { t.put("there/mine", "mine\n") } let (c, _, e) = t.run(&["unpack", "x.glass", "-o", o]);
+            let there = fs::read_link(t.at(o).join("l")).ok().map(|p| p.to_str().unwrap().replace('\\', "/")); let good = fs::read(t.at(o).join("good")).is_ok_and(|b| b == b"good\n"); if !(good && (c == 0 && there.as_deref() == Some(&to[..]) || c == 1 && there.is_none() && e.contains("not unpacked: l: "))) { bad.push(format!("{n} bytes, {o}: ={c}, good is there: {good}, the link: {} {e}", there.is_some())) } clean(&t.at(o)) } }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
