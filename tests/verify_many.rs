@@ -204,6 +204,13 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::four("moment"); t.put("w.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <string.h>\n#include <sys/stat.h>\n#include <unistd.h>\nint open64(const char *p, int how, int mode) { static int (*real)(const char *, int, int); if (!real) real = dlsym(RTLD_NEXT, \"open64\"); size_t n = strlen(p); if (n >= 7 && !strcmp(p + n - 7, \"z.glass\")) { unlink(p); mkfifo(p, 0600); } return real(p, how, mode); }\n");
     assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "w.so", "w.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); let mut c = t.cmd(&["verify", "b"]); c.env("LD_PRELOAD", t.at("w.so")); let (c, o, e) = within(c); assert!(c == 2 && list(&o).len() == 4 && o.contains("b/z.glass: not ok, it is a pipe, not a file"), "{c} {o}{e}");
 }
+/// 53. Links are named, and of many the first five; and one behind which nobody can look is told apart. One that leads to nothing hides nothing.
+#[cfg(unix)] #[test] fn links_are_named() {
+    let t = Dir::four("named-links"); sys::symlink("nowhere", t.at("b/nothing")).unwrap(); let (c, _, e) = t.run(&["verify", "b"]); assert_eq!((c, &e[..]), (0, "")); for n in 0..7 { sys::symlink("in", t.at(&format!("b/w{n}"))).unwrap() }
+    let (c, _, e) = t.run(&["verify", "b"]); assert!(c == 0 && e.contains("7 links to folders were not followed: b/w") && e.contains(", and 2 more") && e.matches("b/w").count() == 5, "{e}"); if !sys::rights() { return }
+    fs::create_dir_all(t.at("shut/more")).unwrap(); sys::symlink("../../shut/more", t.at("b/in/way")).unwrap(); sys::chmod(t.at("shut"), 0).unwrap(); let (c, _, e) = t.run(&["verify", "b/in"]); sys::chmod(t.at("shut"), 0o755).unwrap(); assert!(c == 0 && e.contains("1 link leads to where nobody could look, so archives may be missing here: b/in/way (Permission denied"), "{e}");
+    let (_, _, e) = t.run(&["verify", "b/in"]); assert!(e.contains("1 link to a folder was not followed: b/in/way\n"), "{e}");
+}
 // These pass today: each was a line that could be taken out of the program, and no test failed.
 
 /// What is not on the disk yet cannot be forgotten, and would come from the memory: the writing to the disk has to end before that.

@@ -77,8 +77,8 @@ const VERIFY_HELP: &str = "With a folder every file is compared byte for byte, a
   cannot read: NAME         in the folder, so it was not compared
 Exit code 0 if both hold the same, 1 if not, 2 if the archive is damaged. Another time or other permissions are only counted.
 
-Of several archives each one gets a line, and one that is not good does not stop the others: then the exit code is 2, and the last lines name it.
-A folder alone stands for all files in it, and in its folders, whose name ends in .glass; links to folders are not followed.
+Of several archives each one gets a line, and one that is not good does not stop the others: then the exit code is 2, and the last line names the first three, and says how many more there are.
+A folder alone stands for all files in it, and in its folders, whose name ends in .glass; links to folders are not followed, but named.
 
   glass verify logs.glass logs
   glass verify monday.glass tuesday.glass
@@ -767,7 +767,9 @@ fn run(cli: Cli) -> Result<u8> {
             // one alone, or one and what it is compared with; two that are the wrong way round are told so below
             let pair = given.len() == 2 && dirs < 2 && (dirs == 1 || !named(&given[1]));
             if dirs > 0 && !pair {
-                let (list, links) = archives_in(&given); if links > 0 { notes(&[if links == 1 { "1 link to a folder was not followed".into() } else { format!("{links} links to folders were not followed") }]) }
+                let (list, links, closed) = archives_in(&given); let few = |v: &[String]| format!("{}{}", v[..v.len().min(5)].join(", "), if v.len() > 5 { format!(", and {} more", v.len() - 5) } else { String::new() });
+                if !links.is_empty() { notes(&[format!("{} not followed: {}", if links.len() == 1 { "1 link to a folder was".into() } else { format!("{} links to folders were", links.len()) }, few(&links))]) }
+                if !closed.is_empty() { notes(&[format!("{}, so archives may be missing here: {}", if closed.len() == 1 { "1 link leads to where nobody could look".into() } else { format!("{} links lead to where nobody could look", closed.len()) }, few(&closed))]) }
                 if given.len() > 1 || !matches!(&list[..], [(_, Some(e))] if e.code == "no-file") { return many(list, &l, json, &notes) } // a folder without archives: what is meant may stand beside it
             } else if given.len() > 1 && !pair { return many(given.into_iter().map(|p| (p, None)).collect(), &l, json, &notes) }
             let folder = if pair { given.pop() } else { None }; let archive = given.pop().expect("one is required"); let a = Archive::open(&archive, l.memory).map_err(|e| match &folder { Some(f) if archive.is_dir() && f.is_file() => e.fix(format!("the archive comes first: glass verify {} {}", shell(f), shell(&archive))), _ => e })?; if a.busy { notes(&[a.note().unwrap()]) }
@@ -973,22 +975,22 @@ fn stars(given: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut v = vec![]; for p in given { v.extend(os::stands_for(&p).ok_or_else(|| Error::new("no-file", format!("there is no file here that fits {}", p.display())).fix("* stands for any letters, ? for one"))?) } Ok(v)
 }
 fn bytes(p: &Path) -> &[u8] { p.as_os_str().as_encoded_bytes() }
-/// All archives in folders and the folders below them, by name; a folder that cannot be read, or that was given and has none, is an error in the list. And how many links to folders there were.
-fn archives_in(folders: &[PathBuf]) -> (Vec<(PathBuf, Option<Error>)>, usize) {
-    let (mut v, mut links) = (vec![], 0);
+/// All archives in folders and the folders below them, by name; a folder that cannot be read, or that was given and has none, is an error in the list. And the links to folders; and those of which nobody knows where they lead, with the reason.
+fn archives_in(folders: &[PathBuf]) -> (Vec<(PathBuf, Option<Error>)>, Vec<String>, Vec<String>) {
+    let (mut v, mut links, mut closed) = (vec![], vec![], vec![]); let gone = std::io::ErrorKind::NotFound;
     for top in folders {
         let before = v.len(); let mut todo = vec![top.clone()]; // the next one last
         while let Some(p) = todo.pop() {
             if p != *top && !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) { v.push((p, None)); continue }
             let mut inner = vec![]; let r = std::fs::read_dir(&p).and_then(|d| { for e in d {
                 let e = e?; let t = e.file_type()?; let q = e.path(); let named = bytes(&q).to_ascii_lowercase().ends_with(b".glass");
-                if t.is_dir() || named && !t.is_symlink() { inner.push(q) } else if t.is_symlink() { if q.is_dir() { links += 1 } else if named { inner.push(q) } }
+                if t.is_dir() || named && !t.is_symlink() { inner.push(q) } else if t.is_symlink() { match std::fs::metadata(&q) { Ok(m) if m.is_dir() => links.push(q.display().to_string()), Err(e) if !named && e.kind() != gone => closed.push(format!("{} ({e})", q.display())), _ if named => inner.push(q), _ => {} } }
             } Ok(()) });
             if let Err(e) = r { let e = io_at(&p)(e); v.push((p, Some(e))) } inner.sort_unstable(); todo.extend(inner.into_iter().rev())
         }
         if v.len() == before { v.push((top.clone(), Some(Error::new("no-file", "there is no file in this folder whose name ends in .glass")))) }
     }
-    (v, links)
+    (v, links, closed)
 }
 /// `verify` of several archives: a line for each. What is wrong with one does not stop the others.
 fn many(list: Vec<(PathBuf, Option<Error>)>, l: &Limits, json: bool, notes: &dyn Fn(&[String])) -> Result<u8> {
