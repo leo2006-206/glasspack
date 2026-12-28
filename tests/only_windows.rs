@@ -287,6 +287,24 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     }
 }
 
+/// Links to folders by way of another link, or with a complete path into the folder itself, come back as links to folders whatever is made first; with `--delete-originals` too, when the folder has another name for a while.
+#[test] fn n12_links_by_way_of_others() {
+    use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt}; let t = Dir::new("ways"); t.put("d/real/sub/x", "x\n"); t.put("d/f", "f\n"); let d = |p: &str| t.at(p); let full = d("d\\real"); let kinds = |o: &str| ["a", "b", "c", "e", "z"].map(|l| fs::symlink_metadata(d(&format!("{o}/{l}"))).unwrap().file_type().is_symlink_dir());
+    symlink_dir("m\\sub", d("d/a")).unwrap(); symlink_dir(&full, d("d/b")).unwrap(); symlink_dir("M", d("d/c")).unwrap(); symlink_file("gone", d("d/e")).unwrap(); symlink_dir("real", d("d/m")).unwrap(); symlink_dir("..\\d\\a", d("d/z")).unwrap(); let want = [true, true, true, false, true]; assert_eq!(kinds("d"), want);
+    t.ok(&["pack", "d"]); t.ok(&["unpack", "d.glass", "-o", "o"]); assert_eq!(kinds("o"), want); assert_eq!((t.get("o/a/x"), t.get("o/c/sub/x")), ("x\n".into(), "x\n".into())); t.ok(&["verify", "d.glass", "o"]); t.put("there/mine", "m\n"); t.ok(&["unpack", "d.glass", "-o", "there"]); assert_eq!(kinds("there"), want);
+    let o = t.run(&["pack", "d", "-o", "e.glass", "--delete-originals"]); assert_eq!((o.status.code(), t.at("d").exists()), (Some(0), false), "{}", text(&o.stderr)); t.ok(&["unpack", "e.glass", "-o", "d"]); assert_eq!(kinds("d"), want); assert_eq!((t.get("d/a/x"), t.get("d/z/x"), t.get("d/b/sub/x")), ("x\n".into(), "x\n".into(), "x\n".into())); assert_eq!(fs::read_link(d("d/b")).unwrap(), full);
+}
+/// Names that are one only for the disk, in folders too, also in ones that are there: every file is there with its own content, or named; the disk is asked in a folder of which nothing stays.
+#[test] fn n19_the_disk_decides_which_names_are_one() {
+    let mut tops = vec![Dir::new("decides")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-decides"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) }
+    for t in &tops {
+        let names = ["\u{c0}/x", "\u{c1}/x", "\u{c1}/y", "\u{e0}/z", "a.txt", "\u{e1}.txt", "\u{c1}.TXT", "\u{3c3}\u{3c2}", "\u{3a3}\u{3a3}", "\u{65e5}.txt", "\u{672c}.txt", "long name one.txt", "long name two.txt", "LONGNA~1.TXT", "LONGNA~2.TXT", "LONGNA~3.TXT", "LONGNA~x.TXT", "~", "a~1"]; let list: Vec<_> = names.iter().map(|n| (n.as_bytes(), 0o644, T, File_(n.as_bytes()))).collect(); t.put("x.glass", made(&list));
+        for to in ["new", "there", "met"] { if to == "there" { t.put("there/mine", "m\n") } if to == "met" { t.put("met/\u{c2}/mine", "m\n"); t.put("met/another long name/mine", "m\n") } let before = if to == "new" { vec![] } else { sys::files(&t.at(to)) };
+            let o = t.run(&["unpack", "x.glass", "-o", to]); let e = text(&o.stderr); let there: Vec<String> = sys::files(&t.at(to)).into_iter().filter(|f| !before.contains(f)).collect(); let no = skipped(&e); assert_eq!(o.status.code(), Some(!no.is_empty() as i32), "{} {to}: {e}", t.0.display()); assert_eq!(there.len() + no.len(), names.len(), "{} {to}: {there:?} {e}", t.0.display());
+            for n in names { let named = no.iter().any(|l| l.starts_with(&format!("{n}: "))); assert!(named || t.get(&format!("{to}/{n}")) == n, "{} {to}: {n}: {e}", t.0.display()) } println!("{} {to}: {no:#?}", t.0.display()); }
+        assert_eq!(t.names("."), ["met", "new", "there", "x.glass"]); assert!(!["met", "new", "there"].iter().any(|d| t.names(d).iter().any(|n| n.starts_with(".glass"))));
+    }
+}
 #[test] fn n18_reading_moves_the_place() {
     let t = Dir::new("place"); t.put("d/0.log", noise(100, 6 << 20)); t.ok(&["pack", "d"]);
     for i in 1..5 { t.put(&format!("d/{i}.log"), noise(i, 6 << 20)); t.ok(&["add", "d.glass", "d/.", "--force", "-j", ["1", "4"][i as usize % 2]]); t.ok(&["verify", "d.glass", "d"]); }
