@@ -127,3 +127,14 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let (c, o, e) = t.run(&["pack", "d", "--verify", "--delete-originals"]); assert!(c == 1 && e.contains("skipped pipe") && e.contains("no original was deleted") && t.at("d/a.log").exists(), "{c} {e}");
     assert!(o.contains("2 files are the same") || o.contains("compared with the archive"), "nothing says that the archive was compared, for it was not: {o}{e}");
 }
+/// A library that runs the line in $DO, once, in the moment before the archive is read back.
+#[cfg(target_os = "linux")] fn meanwhile(t: &Dir, a: &[&str], line: &str) -> (i32, String, String) {
+    t.put("do.c", "#include <fcntl.h>\n#include <stdlib.h>\n#include <stdio.h>\nint posix_fadvise(int fd, off_t a, off_t n, int how) { char *p = getenv(\"DO\"), b[20]; if (how == POSIX_FADV_DONTNEED && p) { unsetenv(\"LD_PRELOAD\"); sprintf(b, \"%d\", fd); setenv(\"FD\", b, 1); system(p); unsetenv(\"DO\"); } return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "do.so", "do.c"]).current_dir(&t.0).status().unwrap().success()); within({ let mut c = t.cmd(a); c.env("LD_PRELOAD", t.at("do.so")).env("DO", line); c })
+}
+/// 48. The help of `--verify`: "only then it gets its name". With `--delete-originals` beside it the archive gets the name first, and keeps it when it turns out to be damaged. The disk changes a byte here, as in `a_disk_that_lies`.
+#[cfg(target_os = "linux")] #[test] fn review_a_bad_archive_gets_no_name_with_both_options() {
+    let t = Dir::new("name"); let mut x = 5u64; let noise: Vec<u8> = (0..60_000).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise); let lie = "printf '\\0\\0\\0\\0' | dd of=/proc/$PPID/fd/$FD bs=1 seek=200000 conv=notrunc 2>/dev/null";
+    let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify"], lie); assert!(c == 2 && e.contains("was not kept") && !t.at("d.glass").exists(), "{c} {e}");
+    let (c, _, e) = meanwhile(&t, &["pack", "d", "--verify", "--delete-originals"], lie); assert!(c == 2 && e.contains("error[damaged]") && t.at("d/a.bin").exists(), "{c} {e}"); assert!(!t.at("d.glass").exists(), "a damaged archive has the name d.glass");
+}
