@@ -129,6 +129,9 @@ pub fn sync_dir(dir: &Path) { sys::sync_dir(dir) }
 #[inline] pub fn open_itself(p: &Path) -> io::Result<File> { sys::open_itself(p) }
 /// Opens a file that this run has made, to write; a link is not followed.
 #[inline] pub fn open_to_write(p: &Path) -> io::Result<File> { sys::open_to_write(p) }
+/// What is written through `f` does not change the time of the file any more: FAT32, exFAT and some ReFS do that only when the file is closed, and that may be after `set_time` by another handle. Unix: nothing to do.
+#[cfg(not(target_os = "windows"))] #[inline] pub fn keep_time(_: &File) {}
+#[cfg(target_os = "windows")] pub use sys::keep_time;
 /// Opens a folder of ours, for `set_mode`, `set_time` and `id`. It can be renamed while it is open.
 #[inline] pub fn open_dir(p: &Path) -> io::Result<File> { sys::open_dir(p) }
 /// Reading and writing at a place in a file; `use os::At` gives a file `read_at`, `read_exact_at` and `write_all_at` as `std::os::unix::fs::FileExt` has them. Several threads do that with one file at the same time.
@@ -179,6 +182,11 @@ pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> { sys::delete_name(p) 
 #[inline] pub fn mode(m: &Metadata) -> u32 { sys::mode(m) }
 /// Are these the same permissions, as far as this system has them? `dir`: of a folder. Linux: only if they are equal.
 #[inline] pub fn same_mode(a: u32, b: u32, dir: bool) -> bool { sys::same_mode(a, b, dir) }
+/// The permissions for a new version of something that the archive has with `was`: where the system keeps only a part of them, the rest stays as it was. `now`: from `mode`. Unix: those of now.
+#[cfg(not(target_os = "windows"))] #[inline] pub fn mode_again(_: u32, now: u32, _: bool) -> u32 { now }
+#[cfg(target_os = "windows")] pub use sys::mode_again;
+/// Is that all of them?
+pub const MODES_WHOLE: bool = cfg!(not(target_os = "windows"));
 /// Sets them, for an open file or folder. A system without them does what it can, such as read-only if the owner may not write, and the rest is no error.
 #[inline] pub fn set_mode(f: &File, mode: u32) -> io::Result<()> { sys::set_mode(f, mode) }
 /// The same by path.
