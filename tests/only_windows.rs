@@ -614,14 +614,14 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let big: Vec<String> = (0..4).map(|i| noise(i, 12 << 20)).collect(); const NAMES: [&str; 5] = ["a.txt", "z0.txt", "z1.txt", "z2.txt", "z3.txt"]; use std::os::windows::fs::FileExt;
     for t in &tops { for verify in [false, true] {
         let (mut lost, mut seen, mut said) = (0, 0, String::new()); let mut took = Duration::from_millis(if verify { 1500 } else { 300 });
-        for r in 0..16u32 {
+        for r in 0..20u32 { let k = r as usize % 5; // one file in each round: one that is written to before it is compared stops everything
             clean(&t.at("d")); t.put("d/a.txt", "old content\n"); t.put("d/b.txt", "b\n"); for (i, b) in big.iter().enumerate() { t.put(&format!("d/z{i}.txt"), b) } let _ = fs::remove_file(t.at("x.glass")); if !verify { t.ok(&["pack", "d", "-o", "x.glass"]); }
             let open: Vec<File> = NAMES.iter().map(|n| File::options().read(true).write(true).open(t.at("d").join(n)).unwrap()).collect(); let (dup, paths, b): (Vec<File>, Vec<PathBuf>, PathBuf) = (open.iter().map(|f| f.try_clone().unwrap()).collect(), NAMES.iter().map(|n| t.at("d").join(n)).collect(), t.at("d/b.txt"));
-            let wait = took.mul_f64(if verify { 0.55 } else { 0.2 } + if verify { 0.025 } else { 0.045 } * r as f64);
+            let wait = took.mul_f64(if verify { 0.55 } else { 0.2 } + if verify { 0.02 } else { 0.035 } * r as f64);
             // the program writes; a moment later the file is still there, so that was before it was deleted; then another file gets a line, and if `--verify` tells that, its last look came after all this
-            let w = std::thread::spawn(move || { std::thread::sleep(wait); for f in &dup { f.seek_write(b"NEW", 0).unwrap(); } std::thread::sleep(Duration::from_millis(3)); let there: Vec<bool> = paths.iter().map(|p| p.exists()).collect(); if verify { let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); } there });
+            let w = std::thread::spawn(move || { std::thread::sleep(wait); dup[k].seek_write(b"NEW", 0).unwrap(); std::thread::sleep(Duration::from_millis(3)); let there: Vec<bool> = paths.iter().map(|p| p.exists()).collect(); if verify { let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); } there });
             let start = std::time::Instant::now(); let o = t.run(if verify { &["pack", "d", "-o", "x.glass", "--verify", "-j", "1"] } else { &["add", "x.glass", "d/.", "--delete-originals", "-j", "1"] }); took = start.elapsed(); let there = w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if verify && !e.contains("b.txt is longer") { continue }
-            for ((n, f), there) in NAMES.iter().zip(&open).zip(there) {
+            { let (n, f, there) = (NAMES[k], &open[k], there[k]);
                 if !there { continue } let mut now = [0; 3]; f.seek_read(&mut now, 0).unwrap(); if &now != b"NEW" || t.run(&["cat", "x.glass", n]).stdout.starts_with(b"NEW") { continue }
                 seen += 1; if if verify { !e.contains(n) } else { !t.at("d").join(n).exists() } { lost += 1; said = format!("{n}: {:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
             }
