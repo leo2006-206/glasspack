@@ -71,7 +71,11 @@ impl Acc {
     }
     fn avg(&self) -> f64 {
         let n = self.n as f64; let Some(o) = &self.odd else { return (self.sum + self.rest) / n };
-        let mut v = o.more.clone(); put(&mut v, self.rest); put(&mut v, self.sum); if o.far.is_empty() { return all(&v) / n } let mut far = o.far.clone(); for x in v { put(&mut far, x * LESS) } all(&far) / n / LESS
+        let mut v = o.more.clone(); put(&mut v, self.rest); put(&mut v, self.sum);
+        // what is left of the far ones is under 2^1000: all of it has room at its real size, and nothing is lost
+        if !o.far.last().is_some_and(|x| x.abs() >= FAR) { for x in &o.far { put(&mut v, x / LESS) } return all(&v) / n }
+        // more than that: what is not far can be too small for LESS, but only decides a tie then, and for that its sign is enough; that of the largest one, and a size that is under the last digit of all others
+        let mut far = o.far.clone(); for x in v.iter().rev() { if x.abs() < two_to(-500) { put(&mut far, two_to(-700).copysign(*x)); break } put(&mut far, x * LESS) } all(&far) / n / LESS
     }
     /// `all` is sorted.
     fn get(&self, w: What) -> Option<f64> {
@@ -157,6 +161,27 @@ mod tests {
         for (v, want) in [(vec![1e300, 1e150, 1., -1e300, -1e150], 0.2), (vec![m, m, -m, 5e-324, -m, 3.], 0.5), (vec![1e16, 1., 1e-16, -1e16], 0.25), (vec![m, m, m, 1e-300], m * 0.75), (vec![1e280, 1e264, 1e-20, -1e280, 1e248, -1e264, -1e248, 0.], 1.25e-21), (vec![5e-324, 5e-324], 5e-324), (vec![1e300, -1e300], 0.), (vec![1., f64::EPSILON / 2., 1e-40, 0.], (1. + f64::EPSILON) / 4.), (vec![1., f64::EPSILON / 2., -1e-40, 0.], 0.25)] {
             let mut v = v; for _ in 0..v.len() { v.rotate_left(1); assert_eq!(avg(&v), want, "{v:?}"); v.reverse(); assert_eq!(avg(&v), want, "{v:?}"); v.swap(0, 1) }
         }
+    }
+    /// 84, from the user's Windows 11: beside far values the small ones were taken times 2^-100, too, and what is under about 1e-270 loses digits there, or is nothing; 0.1.0 is right. Wanted is what Python's `fractions` say: the exact sum, rounded once, divided by the number of values.
+    #[test] fn very_small_beside_far() {
+        let avg = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } a.get(What::Avg).unwrap() }; let (p, m) = (|k| 2f64.powi(k), f64::MAX); let mut bad = vec![];
+        for (v, want) in [
+            // the four of the finding
+            (vec![p(900), -p(899), -p(899), 1e-300], 2.5e-301), (vec![p(900), -p(899), -p(899), 1e-290], 2.5e-291), (vec![p(900), -p(899), -p(899), 1e-280], 2.5e-281), (vec![p(900), -p(899), -p(899), 5e-324, 5e-324, 5e-324], 0.), (vec![-p(900), p(899), p(899), -1e-300], -2.5e-301),
+            // one that is not far is all that is left of the far ones
+            (vec![p(900), -p(899) - p(847), -p(899), 1e-300, p(847)], 2e-301),
+            // they do not cancel
+            (vec![p(1000), 1e-300, -1e-290], 3.5716953572875575e+300), (vec![m, 1e-300, m, m], 1.3482698511467367e+308),
+            // they cancel to something smaller
+            (vec![p(1000), p(948) - p(1000), 1e-300], 7.930756845214843e+284), (vec![p(1023), p(970) - p(1023), 7., 1e-300, 0.], 1.99584030953472e+291), (vec![p(901), p(848) - p(901), -p(847), -p(847), 3e-310], 6e-311),
+            // a small one decides a tie of far ones
+            (vec![p(1000), p(947), 1e-300], 3.571695357287559e+300), (vec![p(1000), p(947), -1e-300], 3.5716953572875575e+300), (vec![p(1000), p(948), p(947), -5e-324], 2.678771517965669e+300), (vec![p(1000), p(948), p(947), 5e-324], 2.6787715179656695e+300), (vec![-p(1000), -p(947), -5e-324], -3.571695357287559e+300), (vec![-p(1000), -p(948), -p(947), 5e-324], -2.678771517965669e+300),
+            // two small ones, of which the larger one decides
+            (vec![p(1000), p(947), 1e-300, -1e-310], 2.678771517965669e+300), (vec![p(1000), p(947), -1e-300, 1e-310], 2.6787715179656683e+300), (vec![p(1000), p(947), p(-974), -5e-324], 2.678771517965669e+300),
+            // the same where all fits back
+            (vec![p(950), p(897), 1e-300], 3.172302738085938e+285), (vec![p(950), p(897), -1e-300], 3.172302738085937e+285),
+        ] { let mut v = v; for _ in 0..v.len() { v.rotate_left(1); for _ in 0..2 { if avg(&v) != want { bad.push(format!("{:e} for {want:e}: {:?}", avg(&v), v.iter().map(|x| format!("{x:e}")).collect::<Vec<_>>())) } v.reverse() } v.swap(0, 1) } }
+        assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
     }
     /// The one thing that is still not a number, as CHANGELOG says: a deviation that no float can hold.
     #[test] fn beyond_a_float() { let mut a = Acc::default(); for x in [1.7e308, -1.7e308] { a.add(x) } assert_eq!((a.get(What::Avg), a.get(What::Std)), (Some(0.), Some(f64::INFINITY))) }
