@@ -107,13 +107,13 @@ const AGAIN: &str = "good again";
 /// Killed at any moment: the damaged one as it was, or the whole one.
 #[test] fn killed() {
     let t = Dir::new("killed"); for k in 0..4 { t.put(&format!("d/{k}.log"), (0..60_000).map(|i| format!("{k} line {i} took {} ms\n", (i * 7919 + k) % 5003)).collect::<String>()) } for i in 0..2000 { t.put(&format!("d/s/{i}"), format!("{i}\n")) } t.ok(&["pack", "d"]); t.put("n.txt", "n\n"); t.ok(&["add", "d.glass", "n.txt"]);
-    let b = t.get("d.glass"); let bad = flip(&b, b.len() - 60); t.put("x.glass", &bad); let s = Instant::now(); t.ok(&["compact", "x.glass"]); let whole = s.elapsed().as_micros() as u64; let new = t.get("x.glass"); let (mut old, mut done, mut r) = (0, 0, 88172645463325252u64);
-    for _ in 0..80 {
+    let b = t.get("d.glass"); let bad = flip(&b, b.len() - 60); t.put("x.glass", &bad); let s = Instant::now(); t.ok(&["compact", "x.glass"]); let mut whole = s.elapsed().as_micros() as u64; let new = t.get("x.glass"); let (mut old, mut done, mut round, mut r) = (0, 0, 0, 88172645463325252u64);
+    while round < 80 || round < 240 && (old <= 10 || done == 0) { round += 1; if round > 80 && done == 0 { whole += whole / 10 } // on until both came
         t.put("x.glass", &bad); r ^= r << 13; r ^= r >> 7; r ^= r << 17; let mut c = t.cmd(&["compact", "x.glass"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(r % (whole * 12 / 10))); c.kill().unwrap(); c.wait().unwrap();
         loop { let f = fs::File::open(t.at("x.glass")).unwrap(); sys::lock(&f); if sys::ino_of(&f) == sys::ino(t.at("x.glass")) { break } } // the last step is a process of its own, which holds the lock until it is done
         if cfg!(target_os = "linux") { assert!(t.beside().is_empty()) } else { for n in t.beside() { fs::remove_file(t.at(&n)).unwrap() } } let x = t.get("x.glass"); if x == bad { old += 1 } else { assert!(x == new, "neither the old one nor the new one"); done += 1 }
     }
-    assert!(old > 10 || !speed::strict(), "{old} {done}"); t.put("x.glass", &bad); t.ok(&["compact", "x.glass"]); t.ok(&["verify", "x.glass"]); assert!(t.get("x.glass") == new);
+    assert!(old > 0 && done > 0 && (old > 10 || !speed::strict()), "{old} {done}"); t.put("x.glass", &bad); t.ok(&["compact", "x.glass"]); t.ok(&["verify", "x.glass"]); assert!(t.get("x.glass") == new);
 }
 
 // --- Found in a second review ---

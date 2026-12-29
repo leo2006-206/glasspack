@@ -125,17 +125,18 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
 }
 /// Killed at any moment: what was in the folder is as it was, and the next run works, or names the files that are already in their place.
 #[test] fn killed_at_any_moment() {
-    let t = Dir::new("kill"); t.large(); let start = Instant::now(); t.ok(&["unpack", "s.glass", "-o", "time"]); let whole = start.elapsed().as_micros() as u64; let mut x = 20261225u64;
+    let t = Dir::new("kill"); t.large(); let start = Instant::now(); t.ok(&["unpack", "s.glass", "-o", "time"]); let mut whole = start.elapsed().as_micros() as u64; let mut x = 20261225u64;
     let seed = |o: &str| { t.put(&format!("{o}/d1/mine"), "m\n"); t.put(&format!("{o}/.glass-partial/precious"), "p\n"); }; seed("o"); let mut before = state(&t.at("o"));
-    for i in 0..60 {
+    let (mut i, mut killed, mut done) = (0, 0, 0); while i < 60 || i < 180 && (killed < 5 || done == 0) { if i >= 60 && done == 0 { whole += whole / 10 } // on until some were killed and one was done before
         x ^= x << 13; x ^= x >> 7; x ^= x << 17; let into = i % 2 == 0; let o = if into { "o" } else { "n" };
-        let mut c = t.cmd(&["unpack", "s.glass", "-o", o]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(x % (whole * 11 / 10))); c.kill().unwrap(); c.wait().unwrap();
+        let mut c = t.cmd(&["unpack", "s.glass", "-o", o]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_micros(x % (whole * 11 / 10))); c.kill().unwrap(); if c.wait().unwrap().success() { done += 1 } else { killed += 1 }
         if into { let now = state(&t.at("o")); for (p, s) in &before { if s.4.is_empty() { continue } assert!(now.get(p) == Some(s), "round {i}: {p:?}") } }
         let r = t.run(&["unpack", "s.glass", "-o", o]); let e = text(&r.stderr); // a folder that is complete, or has some finished files, is not touched
         if !r.status.success() { assert!(e.contains("error[exists]"), "round {i}: {e}"); if !into { assert!(t.ok(&["verify", "s.glass", "n"]).contains("400")) } }
         assert!(t.at(o).join("d1/f1.log").exists() || !r.status.success()); if into { assert_eq!(fs::read(t.at("o/.glass-partial/precious")).unwrap(), b"p\n"); assert_eq!(fs::read(t.at("o/d1/mine")).unwrap(), b"m\n") }
-        clean(&t.at(o)); if into { seed("o"); before = state(&t.at("o")) }
+        clean(&t.at(o)); if into { seed("o"); before = state(&t.at("o")) } i += 1
     }
+    assert!(killed > 0 && done > 0, "never at the right moment: {killed} killed, {done} done before");
 }
 /// A folder that its owner cannot write to, and long names: the working folder must not be in the way of them.
 #[test] fn odd_folders() {

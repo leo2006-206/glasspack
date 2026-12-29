@@ -100,7 +100,7 @@ fn at_index(b: &[u8]) -> usize { u64::from_le_bytes(b[b.len() - 56..b.len() - 48
     let stop = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| { let mut f = fs::OpenOptions::new().append(true).open(t.at("src/a.log")).unwrap(); while !stop.load(std::sync::atomic::Ordering::Relaxed) { f.write_all(b"more\n").unwrap(); } });
-        let o = glass!(t, "add", "src.glass", "src/.", "--force"); stop.store(true, std::sync::atomic::Ordering::Relaxed); assert!(o.status.code().unwrap() < 2, "{}", text(&o.stderr));
+        let size = || fs::metadata(t.at("src/a.log")).unwrap().len(); let was = size(); let o = glass!(t, "add", "src.glass", "src/.", "--force"); let grew = size() > was; stop.store(true, std::sync::atomic::Ordering::Relaxed); assert!(grew, "nothing was written meanwhile"); assert!(o.status.code().unwrap() < 2, "{}", text(&o.stderr));
     });
     let got = ok(glass!(t, "cat", "src.glass", "a.log")); assert!(got.len() >= log(200_000).len() && fs::read_to_string(t.at("src/a.log")).unwrap().starts_with(&got));
 }
