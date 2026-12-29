@@ -553,10 +553,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 }
 /// 81: many files that a program writes over at the same length without a pause. Each is waited for three times before `glass` gives it up, and one after the other, whatever the number of threads: 150 files took 13 s, and 0.1 s without that wait. All of them can be waited for at once, or the wait can end for all when it has lasted too long.
 #[test] fn review_many_files_that_are_written_over_all_the_time() {
-    let t = Dir::new("busy"); for i in 0..150 { t.put(&format!("d/{i}.log"), format!("{i:05} line\n")) } t.ok(&["pack", "d"]); let (stop, written) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicU32::new(0)); let started = std::time::Instant::now();
+    let t = Dir::new("busy"); for i in 0..150 { t.put(&format!("d/{i}.log"), format!("{i:05} line\n")) } t.ok(&["pack", "d"]); let mut few = vec![];
+    // it is no trial if the writing did not get round once while `glass` ran: on a busy Mac of GitHub it was only 73 files. Then all again, and after ten times it is red. The time counts in each of them
+    for _ in 0..10 { let (stop, written) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicU32::new(0)); let started = std::time::Instant::now();
     let (r, took, meanwhile) = std::thread::scope(|s| {
         s.spawn(|| while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed().as_secs() < 60 { for i in 0..150 { if let Ok(mut f) = File::options().write(true).open(t.at(&format!("d/{i}.log"))) { if std::io::Write::write_all(&mut f, format!("{i:05}").as_bytes()).is_ok() { written.fetch_add(1, std::sync::atomic::Ordering::Relaxed); } } } std::thread::sleep(std::time::Duration::from_millis(1)) });
         std::thread::sleep(std::time::Duration::from_millis(50)); let many = || written.load(std::sync::atomic::Ordering::Relaxed); let was = many(); let s = std::time::Instant::now(); let r = t.run(&["verify", "d.glass", "d"]); let took = s.elapsed(); let n = many() - was; stop.store(true, std::sync::atomic::Ordering::Relaxed); (r, took, n)
-    }); assert!(meanwhile > 150, "only {meanwhile} files were written over while it ran");
-    assert!(took.as_secs_f64() < 4.0, "{took:?} for 150 small files: {:?} {}", r.0, r.1.lines().last().unwrap_or(""));
+    }); assert!(took.as_secs_f64() < 4.0, "{took:?} for 150 small files: {:?} {}", r.0, r.1.lines().last().unwrap_or("")); if meanwhile > 150 { return } few.push(meanwhile) }
+    panic!("only so many files were written over while it ran: {few:?}");
 }
