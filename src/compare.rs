@@ -47,10 +47,10 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     let held = scan.memory() + (there.capacity() + inner.capacity()) * 32 + ix.entries.len() * (5 + size_of::<OnceLock<Stamp>>());
     let less = l.without(crate::plan::Held::Bytes(held));
     let stamp: Vec<OnceLock<Stamp>> = ix.entries.iter().map(|_| OnceLock::new()).collect(); let (with, st, stamp, scanned) = (&with, &state, &stamp, &scan);
-    let early = Mutex::new(HashSet::new()); let had = &early; // as in `held`
+    let early = Mutex::new(HashSet::new()); let had = &early; let waits = &held::Waits::default(); // as in `held`
     let open = move |n: usize| -> Option<File> {
         let set = |s| { st[n].store(s, Relaxed); None }; if with[n] == NONE { return None }
-        match os::open_itself(&scanned.real(&scanned.items[with[n] as usize])).and_then(|f| Ok((held::before(&f, ix.entries[n].size)?, f))) {
+        match os::open_itself(&scanned.real(&scanned.items[with[n] as usize])).and_then(|f| Ok((held::before(&f, ix.entries[n].size, waits)?, f))) {
             Ok((Some(s), f)) if s.size == ix.entries[n].size && *stamp[n].get_or_init(|| s) == s => { if os::written_by(&f) == Some(true) { had.lock().unwrap().insert(n); } Some(f) } Ok(_) => set(CHANGED),
             Err(e) => set(if e.kind() == ErrorKind::PermissionDenied { UNREAD } else { CHANGED }),
         }

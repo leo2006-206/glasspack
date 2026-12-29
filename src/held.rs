@@ -1,7 +1,7 @@
 //! Has an archive the originals that it was made from? One rule for `pack --verify`, which gives the archive its name after that, and for `--delete-originals`, which deletes them after that.
 //! Everything that was packed is asked for, from the list of what was packed, and never from the archive. What nobody looked at is not the same.
 use crate::{format::*, os::{self, At, Stamp}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}, path::Path, time::{Duration, SystemTime}};
+use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}, path::Path, time::{Duration, Instant, SystemTime}};
 
 /// What is known of an original. `Same`: the archive has what stands there: every byte was compared, and nobody wrote to the file from before its first byte was read until all files were compared; a folder is a folder, a link leads where it led.
 /// `Longer`: it has more bytes now than when it was packed, however that came about, and none that was compared was another one. `Changed`: something else is there now, or nothing. `Unread`: it cannot be read again; `true`: that came after it was compared, and was equal.
@@ -14,16 +14,31 @@ pub struct Held { pub entry: Vec<usize>, pub stamp: Vec<OnceLock<Stamp>>, pub no
 // What comparing found; all of it counts. MOVED: another thread had begun with another stamp; it is compared all the same. AWAY: at some moment there was no file, or a shorter one, so not all of it was compared.
 const MOVED: u8 = 1; const UNREAD: u8 = 2; const OTHER: u8 = 4; const AWAY: u8 = 8;
 
+/// Longer than any step but the coarse ones, with a tick of the clock.
+const FINE: Duration = Duration::from_millis(30);
 /// How long until a write moves this time, `None`: it does now. Another write in the same step leaves no sign. FAT32 and exFAT count in steps of 2 s, HFS+, ext3 and others in steps of 1 s, which shows as a whole second; exFAT under Linux in steps of 10 ms; and the clock that files get their times from ticks every 4 to 16 ms on many systems.
 fn unsettled(mtime: (i64, i64)) -> Option<Duration> {
-    const COARSE: i64 = 2_000_000_000; const FINE: i64 = 30_000_000; let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?; let old = i64::try_from(now.as_nanos()).ok()?.checked_sub(mtime.0.checked_mul(1_000_000_000)?.checked_add(mtime.1)?)?;
+    const COARSE: i64 = 2_000_000_000; const FINE: i64 = self::FINE.as_nanos() as i64; let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?; let old = i64::try_from(now.as_nanos()).ok()?.checked_sub(mtime.0.checked_mul(1_000_000_000)?.checked_add(mtime.1)?)?;
     let end = if os::COARSE_TIMES_AHEAD { 0 } else { COARSE }; let left = if mtime.1 == 0 && (end - COARSE..end).contains(&old) { end - old + FINE } else if (0..FINE).contains(&old) { FINE - old } else { return None };
     Some(Duration::from_nanos(left as u64))
 }
+/// How long one run has waited so far, by the clock, and until when: for the end of a fine step, and of a coarse one. Who waits for a moment for which another thread waits already costs nothing.
+#[derive(Default)]
+pub struct Waits(Mutex<[(Option<Instant>, Duration); 2]>);
+impl Waits {
+    /// 81: a program that writes to many files without a pause would have each of them waited for again and again. One coarse step is enough for all that were written before: they end together.
+    const MOST: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(2100)];
+    /// `false`: that would be too long in all, and nobody has waited.
+    fn wait(&self, t: Duration) -> bool {
+        let (now, kind) = (Instant::now(), (t > FINE) as usize); let end = now + t;
+        { let mut all = self.0.lock().unwrap(); let (until, sum) = &mut all[kind]; let from = until.map_or(now, |u| u.max(now)); let more = end.saturating_duration_since(from); if *sum + more > Self::MOST[kind] { return false } *sum += more; *until = Some(from.max(end)); }
+        std::thread::sleep(t); true
+    }
+}
 /// The stamp of a file that is about to be compared, such that every write after it moves it, as far as the system can tell. `None`: it is no file. `size`: what it had when it was packed; with another one it is not the same anyway.
-/// This waits only for a file that was written to a moment ago: up to 30 ms, and up to 2 s on a disk with coarse times. All that were are over it at once.
-pub fn before(f: &File, size: u64) -> io::Result<Option<Stamp>> {
-    for _ in 0..3 { let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => std::thread::sleep(t) } }
+/// This waits only for a file that was written to a moment ago: up to 30 ms, and up to 2 s on a disk with coarse times. All that were are over it at once. An error: programs write to it, or to others, so often that this would take too long.
+pub fn before(f: &File, size: u64, waits: &Waits) -> io::Result<Option<Stamp>> {
+    for _ in 0..3 { let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => if !waits.wait(t) { return Err(io::Error::other("it was written to a moment ago, and glasspack waits no longer")) } } }
     Err(io::Error::other("it is written to all the time"))
 }
 
@@ -66,7 +81,7 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
 
     let stamp: Vec<OnceLock<Stamp>> = items.iter().map(|_| OnceLock::new()).collect(); let state: Vec<AtomicU8> = items.iter().map(|_| AtomicU8::new(0)).collect(); let why = Mutex::new(HashMap::new());
     let odd = |k: usize, s: u8, e: Option<io::Error>| { if let Some(f) = stop { return Err(f(k, match (s, e) { (_, Some(e)) => Now::Unread(e, false), (OTHER, _) => Now::Other, _ => Now::Changed })) } state[k].fetch_or(s, Relaxed); if let Some(e) = e { why.lock().unwrap().entry(k).or_insert(e); } Ok(()) };
-    let look = |i: &Item| -> io::Result<(File, Option<Stamp>)> { let f = match scan.given(i) { Some(g) => g.try_clone()?, None => os::open_itself(&scan.real(i))? }; let s = before(&f, i.size)?; Ok((f, s)) };
+    let waits = Waits::default(); let look = |i: &Item| -> io::Result<(File, Option<Stamp>)> { let f = match scan.given(i) { Some(g) => g.try_clone()?, None => os::open_itself(&scan.real(i))? }; let s = before(&f, i.size, &waits)?; Ok((f, s)) };
     // Who had it open to write when it was opened here. Asked after the stamp and before the first byte is read: who opens or maps it later than that moves its time with his first write.
     let early = Mutex::new(HashSet::new());
     // several threads can have parts of the same file: only if all of them find it with the same stamp it is the same; a log that grows meanwhile has another one for each of them, and is longer
@@ -103,4 +118,14 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     for n in once_more(a, used.iter().map(|&k| entry[k]).collect(), &|n| os::open_itself(&scan.real(items[of[n]])).ok(), l)? { now[of[n]] = Now::Changed }
     if let (Some(f), Some(k)) = (stop, now.iter().position(|x| !matches!(x, Now::Same | Now::Used))) { return Err(f(k, now.swap_remove(k))) }
     Ok(Held { entry, stamp, now })
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    /// One coarse step fits in, for all threads together, and after it the fine ones still do; but there is an end to both.
+    #[test] fn waiting_has_an_end() {
+        let (w, s) = (Waits::default(), Instant::now()); let coarse = Duration::from_millis(1990);
+        std::thread::scope(|t| { for _ in 0..20 { t.spawn(|| assert!(w.wait(coarse))); } }); assert!(s.elapsed() >= coarse && s.elapsed() < coarse * 2, "{:?}", s.elapsed());
+        assert!(!w.wait(coarse)); let n = (0..100).filter(|_| w.wait(FINE)).count(); assert!((5..=17).contains(&n), "{n}"); assert!(s.elapsed() < coarse * 3, "{:?}", s.elapsed());
+    }
 }
