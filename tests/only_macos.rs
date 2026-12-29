@@ -349,11 +349,12 @@ fn accents_on(kind: &str, t: &Dir) {
 /// 74 on macOS, measured on real disks: in what steps does a disk count times, does a file get the time at which the step begins or that at which it ends, and is a second write in the same step noticed?
 fn steps_of_time(kind: &str, t: &Dir) {
     use std::{io::Write, os::unix::fs::MetadataExt, time::{Instant, SystemTime, UNIX_EPOCH}}; let d = Disk::new(t, kind, "60m"); let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64; let time = |m: fs::Metadata| m.mtime() * 1_000_000_000 + m.mtime_nsec();
-    let (mut least, mut most, mut times, mut open_moves) = (i64::MAX, i64::MIN, vec![], 0); let p = t.at("disk/t.txt"); fs::write(&p, "old\n").unwrap();
-    for _ in 0..90 { let before = now(); fs::write(&p, "new\n").unwrap(); let m = time(fs::metadata(&p).unwrap()); least = least.min(m - now()); most = most.max(m - before); times.push(m); std::thread::sleep(Duration::from_millis(71)) }
+    let (mut least, mut most, mut slowest, mut times, mut open_moves) = (i64::MAX, i64::MIN, 0, vec![], 0); // against the clock after the write: on a busy machine a write once took 2 s, and against the clock before it a time that is rounded down looked like one that is rounded up
+    let p = t.at("disk/t.txt"); fs::write(&p, "old\n").unwrap();
+    for _ in 0..90 { let before = now(); fs::write(&p, "new\n").unwrap(); let m = time(fs::metadata(&p).unwrap()); let after = now(); least = least.min(m - after); most = most.max(m - after); slowest = slowest.max(after - before); times.push(m); std::thread::sleep(Duration::from_millis(71)) }
     times.dedup(); let step = times.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0);
     { let mut f = fs::File::options().write(true).open(&p).unwrap(); for _ in 0..3 { let m = time(fs::metadata(&p).unwrap()); std::thread::sleep(Duration::from_millis(2100)); f.write_all(b"n").unwrap(); open_moves += (time(fs::metadata(&p).unwrap()) != m) as u32 } }
-    println!("{kind}: steps of {:.3} s; the time of a file is {:.3} to {:.3} s ahead of the clock; {open_moves} of 3 writes move it while the file is open", step as f64 / 1e9, least as f64 / 1e9, most as f64 / 1e9);
+    println!("{kind}: steps of {:.3} s; the time of a file is {:.3} to {:.3} s ahead of the clock, the slowest write took {:.3} s; {open_moves} of 3 writes move it while the file is open", step as f64 / 1e9, least as f64 / 1e9, most as f64 / 1e9, slowest as f64 / 1e9);
     // the same, by the program
     for i in 0..4 { t.put(&format!("disk/d/z{i}.txt"), noise(i, 6 << 20)) } let (a, b) = (t.at("disk/d/a.txt"), t.at("disk/d/b.txt")); fs::write(&a, "old\n").unwrap(); fs::write(&b, "b\n").unwrap(); std::thread::sleep(Duration::from_millis(4100));
     let pack = || t.run(&["pack", "disk/d", "-o", "x.glass", "--verify", "--force", "-j", "1"]); let start = Instant::now(); let o = pack(); assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr)); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
