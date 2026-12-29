@@ -48,7 +48,7 @@ An archive opens on Linux, macOS and Windows. What a system cannot hold is said 
 
 **`kept app.log: another program has it open to write`.** `--delete-originals` keeps such a file on Linux and Windows, for that program may write more, and that would be lost. It also keeps one that a program had open when it was compared. End the program, and run `glass add logs.glass logs/. --delete-originals`. With `--verify` the file is only named.
 
-**On macOS, end programs that write to the files before you delete them.** Nothing tells there that a program still has a file open. The same is so on Linux for files that belong to somebody else, on some disks of other computers, and for a program that has closed the file but still writes to it through a memory map, as some databases do, on Windows and in a container (Docker, Podman). `--verify` and `glass verify ARCHIVE FOLDER` may call such a file the same. What such a program writes after the file was compared is lost with the file.
+**On macOS, end programs that write to the files before you delete them.** Nothing tells there that a program still has a file open. The same is so on Linux for files that belong to somebody else, on some disks of other computers, and for a program that has closed the file but still writes to it through a memory map, as some databases do, on Windows and in a container (Docker, Podman). What such a program writes after the file was compared is lost with the file. `--verify` and `glass verify ARCHIVE FOLDER` may call such a file the same.
 
 **`--delete-originals` keeps more on macOS and Windows.** It deletes only what `unpack` brings back whole. Files with a quarantine mark, tags, more streams or access lists of their own stay, and it says why.
 
