@@ -46,6 +46,10 @@ An archive opens on Linux, macOS and Windows. What a system cannot hold is said 
 
 **Permissions on Windows.** There is only "read-only". What an archive from Linux or macOS knows beyond that stays in it when you change it on Windows.
 
+**End a program that writes through a memory map before you delete its files.** Some databases do that, for instance LMDB: such a write leaves no sign in the size or the time of the file, so `--delete-originals` and `--verify` cannot see one that comes after the file was compared.
+
+**`kept app.log: another program has it open to write`.** On Windows `--delete-originals` keeps such a file, for that program may write more. End the program, and run `glass add logs.glass logs/. --delete-originals`. With `--verify` the file is only named.
+
 **`--delete-originals` keeps more on macOS and Windows.** It deletes only what `unpack` brings back whole. Files with a quarantine mark, tags, more streams or access lists of their own stay, and it says why.
 
 **Quotes on Windows.** PowerShell knows `'*.log'`; the old command prompt knows only `"*.log"`.
