@@ -337,14 +337,22 @@ fn accents_on(kind: &str, t: &Dir) {
 }
 /// `pack --verify` and `--delete-originals` promise to read the new archive back from the disk. The system counts for each program what was read from the disks for it: what comes from the memory of the system does not count.
 #[test] fn the_new_archive_is_read_from_the_disk() {
-    const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
+    const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect();
     // it is looked at when it has ended, and before it is gone
     let read = |a: &[&str]| unsafe {
         let mut c = t.cmd(a).spawn().unwrap(); let (mut s, mut r): (libc::siginfo_t, libc::rusage_info_v2) = (std::mem::zeroed(), std::mem::zeroed()); assert_eq!(libc::waitid(libc::P_PID, c.id(), &mut s, libc::WEXITED | libc::WNOWAIT), 0);
         assert_eq!(libc::proc_pid_rusage(c.id() as i32, libc::RUSAGE_INFO_V2, (&raw mut r).cast()), 0, "{}", std::io::Error::last_os_error()); assert!(c.wait().unwrap().success(), "{a:?}"); r.ri_diskio_bytesread / MB
     };
-    let (plain, verified, deleted) = (read(&["pack", "d", "-o", "p.glass"]), read(&["pack", "d", "-o", "v.glass", "--verify"]), read(&["pack", "d", "--delete-originals"])); let said = format!("MB read from the disk: pack {plain}, with --verify {verified}, with --delete-originals {deleted}"); println!("{said}");
-    assert!(verified > plain + 200 && deleted > plain + 200 && !t.at("d").exists(), "{said}");
+    // the source holds the noise twice, and the archive has it once: reading the archive costs 256 MB, and reading the source instead would cost 512. The source is read just before each run, so that it comes from the memory: once it did not, and a plain `pack` had 189 MB.
+    // It is no measurement if the plain one read much all the same, or one of the others clearly more than the archive: then all again, and after five times it is red. One that read less than the archive is not measured again: that is the fault
+    use std::io::{Read, Write}; let mut all = vec![];
+    for _ in 0..5 {
+        fs::create_dir_all(t.at("d")).unwrap(); { let mut f = fs::File::create(t.at("d/a.bin")).unwrap(); for _ in 0..2 { f.write_all(&noise).unwrap() } }
+        let run = |a: &[&str], made: &str| { for n in ["p.glass", "v.glass", "d.glass"] { let _ = fs::remove_file(t.at(n)); } { let mut f = fs::File::open(t.at("d/a.bin")).unwrap(); let mut b = vec![0; 1 << 20]; while f.read(&mut b).unwrap() > 0 {} } let n = read(a); let len = fs::metadata(t.at(made)).unwrap().len() / MB; assert!((256..320).contains(&len), "the archive has {len} MB"); n };
+        let (plain, verified, deleted) = (run(&["pack", "d", "-o", "p.glass"], "p.glass"), run(&["pack", "d", "-o", "v.glass", "--verify"], "v.glass"), run(&["pack", "d", "--delete-originals"], "d.glass")); all.push(format!("MB read from the disk: pack {plain}, with --verify {verified}, with --delete-originals {deleted}")); let said = all.join("\n"); println!("{}", all.last().unwrap()); assert!(!t.at("d").exists(), "{said}");
+        if plain < 50 && verified.max(deleted) < plain + 384 { assert!(verified > plain + 200 && deleted > plain + 200, "{said}"); return }
+    }
+    panic!("no measurement in five: the source was read from the disk too:\n{}", all.join("\n"));
 }
 /// 74 on macOS, measured on real disks: in what steps does a disk count times, does a file get the time at which the step begins or that at which it ends, and is a second write in the same step noticed?
 fn steps_of_time(kind: &str, t: &Dir) {
