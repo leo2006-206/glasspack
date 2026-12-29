@@ -655,3 +655,21 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     }
     assert!(bad.is_empty(), "written to after it was compared, and called the same:\n{}", bad.join("\n"));
 }
+/// 77 on Windows: a program has a file open and mapped, and wrote to it; it writes through the map once more after the comparison, and lets go of both before the last look. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn review_a_map_that_is_gone_at_the_last_look() {
+    use std::os::windows::io::AsRawHandle; use windows_sys::Win32::{Foundation::CloseHandle, System::Memory::*};
+    let mut tops = vec![Dir::new("r-map")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-map"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    for t in &tops {
+        for i in 0..4 { t.put(&format!("d/z{i}.txt"), noise(i, 12 << 20)) } let (mut lost, mut seen, mut said) = (0, 0, String::new()); let mut took = Duration::from_millis(1500);
+        for r in 0..20u32 {
+            t.put("d/a.txt", "old content\n"); t.put("d/b.txt", "b\n"); let _ = fs::remove_file(t.at("x.glass")); let f = File::options().read(true).write(true).open(t.at("d/a.txt")).unwrap();
+            let at = unsafe { let m = CreateFileMappingW(f.as_raw_handle() as _, std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()); assert!(!m.is_null(), "{}", std::io::Error::last_os_error()); let v = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0); CloseHandle(m); assert!(!v.Value.is_null()); v.Value as usize };
+            let write = |at: usize, s: &[u8; 3]| unsafe { for (k, c) in s.iter().enumerate() { ((at + k) as *mut u8).write_volatile(*c) } }; write(at, b"old"); let b = t.at("d/b.txt"); let wait = took.mul_f64(0.5 + 0.025 * r as f64);
+            let w = std::thread::spawn(move || { std::thread::sleep(wait); write(at, b"NEW"); unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: at as _ }); } drop(f); let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); });
+            let start = std::time::Instant::now(); let o = t.run(&["pack", "d", "-o", "x.glass", "--verify", "-j", "1"]); took = start.elapsed(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout);
+            if !e.contains("b.txt is longer") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue } seen += 1; if !e.contains("a.txt") { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{}: {lost} of {seen} not noticed: {said}", t.0.display()); if lost > 0 { bad.push(format!("{}: {lost} of {seen}: {said}", t.0.display())) }
+    }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "written to through a map after it was compared, and called the same:\n{}", bad.join("\n"));
+}
