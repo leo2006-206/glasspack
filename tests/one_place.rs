@@ -46,9 +46,14 @@ mod sys;
 /// Without `GLASS_HANGS` this starts itself in both ways; with it, it is the test program that leaves something or waits for it.
 #[test] fn who_waits_for_a_pipe_that_is_held() {
     let line = if cfg!(windows) { "start /b ping -n 61 127.0.0.1" } else { "sleep 60 & echo end" }; let sh = || { let mut c = sys::Command::new(if cfg!(windows) { "cmd" } else { "sh" }); c.args([if cfg!(windows) { "/c" } else { "-c" }, line]); c };
-    match std::env::var("GLASS_HANGS").as_deref() { Ok("waits") => { sh().output().unwrap(); return } Ok(_) => { use std::process::Stdio; assert!(sh().stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()); return } _ => {} }
+    match std::env::var("GLASS_HANGS").as_deref() { Ok("waits") => { sh().stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap().wait_with_output().unwrap(); return } Ok(_) => { use std::process::Stdio; assert!(sh().stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()); return } _ => {} }
     for how in ["waits", "leaves"] {
         let start = std::time::Instant::now(); let o = sys::Command::new(std::env::current_exe().unwrap()).args(["--exact", "who_waits_for_a_pipe_that_is_held", "--nocapture"]).env("GLASS_HANGS", how).env("GLASS_TEST_LIMIT", "3").output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(start.elapsed().as_secs() < 30, "{how}: {:?} {o:?}", start.elapsed()); assert_eq!((o.status.code(), e.contains("holds a pipe") && e.contains(line)), if how == "waits" { (Some(101), true) } else { (Some(0), false) }, "{how}: {o:?}");
     }
+}
+/// 73. The limit is over as soon as the program itself has ended, though a child of it still runs and holds the pipe that the test reads: `glass` that was ended while a command as its backend runs is such a one. The test then waits as long as the child does, and nobody says which command it was.
+#[test] fn review_a_child_that_outlives_its_program_is_ended_too() {
+    let start = std::time::Instant::now(); let mut c = if cfg!(windows) { let mut c = sys::Command::new("cmd"); c.args(["/c", "start /b ping -n 26 127.0.0.1"]); c } else { let mut c = sys::Command::new("sh"); c.args(["-c", "sleep 25 & exit"]); c };
+    let o = c.limit(std::time::Duration::from_secs(2)).output().unwrap(); assert!(start.elapsed().as_secs() < 15, "with a limit of 2 s it took {:?}: {:?}", start.elapsed(), o.status);
 }

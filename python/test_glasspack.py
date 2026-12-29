@@ -55,13 +55,20 @@ def fds():
     return sorted(os.listdir("/dev/fd")) if MACOS else []
 
 
+def end_all():
+    """Says where every thread is, and ends the tests with all that they started: a program that is left would hold their output, and who reads that would wait on."""
+    faulthandler.dump_traceback(); every, mine = list(processes()), [os.getpid()]
+    for p in mine: mine += [a for a, b in every if b == p and a not in mine]
+    for p in mine[1:]:
+        with contextlib.suppress(OSError): os.kill(p, signal.SIGTERM if WINDOWS else signal.SIGKILL)
+    os._exit(1)
 class Limited(unittest.TestCase):
     """A test that hangs ends all of it after five minutes, and says in which line it waited: else the whole job stops, and nobody learns why."""
     LIMIT = 300
     def run(self, result=None):
-        faulthandler.dump_traceback_later(self.LIMIT, exit=True)
+        t = threading.Timer(self.LIMIT, end_all); t.daemon = True; t.start(); faulthandler.dump_traceback_later(self.LIMIT + 30, exit=True)  # the second is for a thread that lets no other one run, and for what comes between two tests
         try: return super().run(result)
-        finally: faulthandler.dump_traceback_later(self.LIMIT, exit=True)  # for what comes between two tests
+        finally: t.cancel(); t.join(); faulthandler.dump_traceback_later(self.LIMIT + 30, exit=True)
 
 
 class Case(Limited):
@@ -374,6 +381,10 @@ class Changing(Case):
         """70. With the line in which it waited."""
         code = f"import sys, time; sys.argv[1:] = ['Hangs']; exec(open({os.path.abspath(__file__)!r}, encoding='utf-8').read().rsplit('if __name__', 1)[0], globals())\nclass Hangs(Limited):\n    LIMIT = 1\n    def test_it(self): waits_here()\ndef waits_here(): time.sleep(60)\nunittest.main()"
         start = time.time(); p = subprocess.run([sys.executable, "-c", code.replace("exec(open(", "__file__ = " + repr(os.path.abspath(__file__)) + "; exec(open(", 1)], capture_output=True, text=True, env={**os.environ, "GLASS_TMP": self.d}); self.assertNotEqual(p.returncode, 0); self.assertIn("waits_here", p.stderr); self.assertLess(time.time() - start, 30)
+    def test_review_a_test_that_hangs_leaves_no_program(self):
+        """73. A test that hangs mostly waits for a program that it started. That one goes on, and holds the output of the tests: whoever reads it, as GitHub does, waits for good all the same."""
+        waits = "import time; time.sleep(20)"; code = f"import sys, time; sys.argv[1:] = ['Hangs']; __file__ = {os.path.abspath(__file__)!r}; exec(open(__file__, encoding='utf-8').read().rsplit('if __name__', 1)[0], globals())\nclass Hangs(Limited):\n    LIMIT = 1\n    def test_it(self): subprocess.run([sys.executable, '-c', {waits!r}])\nunittest.main()"
+        start = time.time(); p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "GLASS_TMP": self.d}); self.assertIn("test_it", p.stderr); self.assertLess(time.time() - start, 12, "the limit was 1 s")
     def test_exchange_says_what_it_did_not_test(self):
         """scripts/exchange.py without the right to make links: the last line says so, and on GitHub, where nobody reads it, that is an error."""
         script = os.path.join(HERE, "..", "scripts", "exchange.py"); env = {k: v for k, v in os.environ.items() if k not in ("GLASS_NO_LINKS", "GITHUB_ACTIONS")}; os.makedirs(f"{self.d}/none")

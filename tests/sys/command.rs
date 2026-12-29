@@ -1,7 +1,7 @@
 //! `Command` as in std, but no program that a test starts runs for good: what is still there after `LIMIT` is ended with all that it started, and the log of the test says which command it was. A test that waits for it goes on then, and fails.
-//! A program that has ended may have left another one that still holds a pipe which the test reads. So a test program that has started something, and for as long as the limit neither starts anything nor has anything running, ends itself. On Windows it takes with it all that is left: there it holds the output of the test program too, and who reads that (a `| grep` in the CI) would wait after its end.
+//! A program that has ended may have left another one that still holds a pipe which the test reads. `output` waits for that no longer than the limit, and whoever reads by himself is helped by this: a test program that has started something, and for twice the limit neither starts anything nor has anything running, ends itself. On Windows it takes with it all that is left: there it holds the output of the test program too, and who reads that (a `| grep` in the CI) would wait after its end.
 //! Without that a program that hangs stops the whole job, and nobody learns which one it was (70). `one_place.rs` sees to it that no test uses the one of std.
-use std::{ffi::OsStr, fmt, io, path::Path, process::{self, Child, ExitStatus, Output, Stdio}, sync::{Mutex, Once}, time::{Duration, Instant}};
+use std::{ffi::OsStr, fmt, io, path::Path, process::{self, Child, ExitStatus, Output, Stdio}, sync::{mpsc, Arc, Mutex, Once}, time::{Duration, Instant}};
 
 /// Far more than any of them needs, also on a slow machine.
 const LIMIT: Duration = Duration::from_secs(300);
@@ -28,10 +28,17 @@ impl Command {
     #[cfg(windows)] pub fn creation_flags(&mut self, n: u32) -> &mut Command { std::os::windows::process::CommandExt::creation_flags(&mut self.c, n); self }
     pub fn spawn(&mut self) -> io::Result<Child> { #[cfg(windows)] with_all_that_is_left(); let c = self.c.spawn()?; watch(&c, format!("{:?}", self.c), self.limit); Ok(c) }
     pub fn status(&mut self) -> io::Result<ExitStatus> { self.spawn()?.wait() }
-    /// What was not set is as std has it here: no input, and the rest is caught.
+    /// What was not set is as std has it here: no input, and the rest is caught. But when the limit is over nobody waits for a pipe any more that another one still holds: then this is what came until then.
     pub fn output(&mut self) -> io::Result<Output> {
-        if !self.set[0] { self.c.stdin(Stdio::null()); } if !self.set[1] { self.c.stdout(Stdio::piped()); } if !self.set[2] { self.c.stderr(Stdio::piped()); } self.spawn()?.wait_with_output()
+        if !self.set[0] { self.c.stdin(Stdio::null()); } if !self.set[1] { self.c.stdout(Stdio::piped()); } if !self.set[2] { self.c.stderr(Stdio::piped()); }
+        let end = Instant::now() + self.limit; let mut c = self.spawn()?; drop(c.stdin.take()); let (done, all) = mpsc::channel::<()>(); let (o, e) = (read(c.stdout.take(), &done), read(c.stderr.take(), &done)); drop(done); let status = c.wait()?;
+        // nothing is sent: when both have read to the end nobody is left who could
+        if let Err(mpsc::RecvTimeoutError::Timeout) = all.recv_timeout(end.max(Instant::now()) + Duration::from_secs(2) - Instant::now()) { say(format!("\nit has ended, but after {:?} something that it started still holds its output, so nobody waits for that any more: {:?}\n", self.limit, self.c)); }
+        let get = |v: Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *v.lock().unwrap()); Ok(Output { status, stdout: get(o), stderr: get(e) })
     }
+}
+fn read(r: Option<impl io::Read + Send + 'static>, done: &mpsc::Sender<()>) -> Arc<Mutex<Vec<u8>>> {
+    let v = Arc::new(Mutex::new(vec![])); if let Some(mut r) = r { let (v, done) = (v.clone(), done.clone()); std::thread::spawn(move || { let _done = done; let mut b = [0; 1 << 16]; loop { match r.read(&mut b) { Ok(0) => break, Ok(n) => v.lock().unwrap().extend_from_slice(&b[..n]), Err(e) if e.kind() == io::ErrorKind::Interrupted => {} Err(e) => panic!("{e}") } } }); } v
 }
 
 struct Watched { p: Running, line: String, since: Instant, limit: Duration }
@@ -44,8 +51,8 @@ fn watch(c: &Child, line: String, limit: Duration) {
         std::thread::sleep(Duration::from_millis(500)); let mut a = ALL.lock().unwrap();
         a.0.retain(|w| { if !w.p.is_there() { return false } if w.since.elapsed() < w.limit { return true }
             say(format!("\nstill running after {:?}, so it is ended: {}\n", w.limit, w.line)); w.p.end(); false });
-        if !a.0.is_empty() { a.2 = Some(Instant::now()); } else if a.2.is_some_and(|t| t.elapsed() >= usual()) {
-            say(format!("\nfor {:?} nothing was started and nothing runs, but the tests are not at their end: most likely something that was started holds a pipe. They are ended. The last ones started:\n{}\n", usual(), a.1.join("\n"))); process::exit(101) }
+        if !a.0.is_empty() { a.2 = Some(Instant::now()); } else if a.2.is_some_and(|t| t.elapsed() >= 2 * usual()) {
+            say(format!("\nfor {:?} nothing was started and nothing runs, but the tests are not at their end: most likely something that was started holds a pipe. They are ended. The last ones started:\n{}\n", 2 * usual(), a.1.join("\n"))); process::exit(101) }
     }); });
 }
 /// Puts this program into a job that ends all that is in it when its last handle is closed: ours, when we end. What we start is in it too.
