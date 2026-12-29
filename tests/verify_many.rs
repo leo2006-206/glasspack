@@ -403,3 +403,10 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         assert!(has == "NEW\n" || c != 0 && t.at("d/a.log").exists(), "{a:?} says that all is well, and the archive has {has:?} for \"NEW\\n\": {c} {o}{e}");
     }
 }
+/// 76. The third command that says "the same", `verify ARCHIVE FOLDER`, does not have the common rule: a file that changes after it was compared, while others still are, is "the same", exit code 0. With the same size or more bytes, or gone. That was 63 for `pack --verify`.
+#[cfg(target_os = "linux")] #[test] fn review_verify_a_folder_that_changes_meanwhile() {
+    let t = Dir::new("folder-while"); t.put("v.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); ssize_t r = real(fd, b, n, at); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); } return r; }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "v.so", "v.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); t.ok(&["pack", "d"]); let mut bad = vec![];
+    for line in ["echo NEW > d/a.log", "echo more >> d/a.log", ": > d/a.log", "rm d/a.log"] { t.put("d/a.log", "one\n"); let (c, o, e) = within({ let mut c = t.cmd(&["verify", "d.glass", "d"]); c.env("LD_PRELOAD", t.at("v.so")).env("DO", line); c }); assert!(fs::read(t.at("d/a.log")).unwrap_or_default() != b"one\n", "the library did nothing"); if c == 0 || !(o + &e).contains("a.log") { bad.push(line) } }
+    assert!(bad.is_empty(), "\"d holds the same 2 files\", exit code 0, after: {bad:?}");
+}
