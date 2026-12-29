@@ -5,7 +5,7 @@ use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync
 
 /// What is known of an original. `Same`: the archive has what stands there: every byte was compared, and nobody wrote to the file from before its first byte was read until all files were compared; a folder is a folder, a link leads where it led.
 /// `Longer`: it has more bytes now than when it was packed, however that came about, and none that was compared was another one. `Changed`: something else is there now, or nothing. `Unread`: it cannot be read again; `true`: that came after it was compared, and was equal.
-/// `Used`: as `Same`, but another program has it open to write, so nobody knows what is in it next, and not every disk would tell.
+/// `Used`: as `Same`, but another program has it open to write, so nobody knows what is in it next, and not every disk would tell. For who deletes (`stop`) also: one had it open when it was compared.
 /// `Other`: its size and time are as they were, its content is not: a fault of the disk or the memory, or somebody set the time. `Doubt`: `pack` has said already that the archive may not have it as it is.
 pub enum Now { Same, Used, Longer, Changed, Unread(io::Error, bool), Other, Doubt }
 /// One for each item: the number of its entry; how a file was when its first byte was compared, and still is if it is the `Same`; and what is known of it.
@@ -43,7 +43,7 @@ pub fn each<T: Send>(n: usize, l: &Limits, one: impl Fn(usize) -> T + Sync) -> R
     let mut parts: Vec<_> = team(n.div_ceil(PART).clamp(1, l.threads.clamp(1, 8)), some).into_iter().flatten().flatten().collect(); parts.sort_unstable_by_key(|p| p.0);
     let v: Vec<T> = parts.into_iter().flat_map(|p| p.1).collect(); if v.len() != n { return Err(Error::new("bug", "a comparing thread failed")) } Ok(v)
 }
-/// Who writes through a map, or to a disk where the time moves only when he closes the file, leaves no sign in the stamp. So the files that another program has open to write are compared a second time, when all else is done; these are the ones that are something else now. What he writes after that nobody can know.
+/// Who writes through a map, or to a disk where the time moves only when he closes the file, leaves no sign in the stamp. So the files that another program has open to write, or had when they were compared the first time, are compared a second time, when all else is done; these are the ones that are something else now. What he writes after that nobody can know.
 pub fn once_more(a: &Archive, used: HashSet<usize>, open: &(dyn Fn(usize) -> Option<File> + Sync), l: &Limits) -> Result<Vec<usize>> {
     if used.is_empty() { return Ok(vec![]) } let ix = &a.index; let names: HashSet<&[u8]> = used.iter().map(|&n| ix.path(&ix.entries[n])).collect(); let other = Mutex::new(HashSet::new());
     crate::progress::begin("compared", used.iter().map(|&n| ix.entries[n].size).sum());
@@ -67,9 +67,11 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     let stamp: Vec<OnceLock<Stamp>> = items.iter().map(|_| OnceLock::new()).collect(); let state: Vec<AtomicU8> = items.iter().map(|_| AtomicU8::new(0)).collect(); let why = Mutex::new(HashMap::new());
     let odd = |k: usize, s: u8, e: Option<io::Error>| { if let Some(f) = stop { return Err(f(k, match (s, e) { (_, Some(e)) => Now::Unread(e, false), (OTHER, _) => Now::Other, _ => Now::Changed })) } state[k].fetch_or(s, Relaxed); if let Some(e) = e { why.lock().unwrap().entry(k).or_insert(e); } Ok(()) };
     let look = |i: &Item| -> io::Result<(File, Option<Stamp>)> { let f = match scan.given(i) { Some(g) => g.try_clone()?, None => os::open_itself(&scan.real(i))? }; let s = before(&f, i.size)?; Ok((f, s)) };
+    // Who had it open to write when it was opened here. Asked after the stamp and before the first byte is read: who opens or maps it later than that moves its time with his first write.
+    let early = Mutex::new(HashSet::new());
     // several threads can have parts of the same file: only if all of them find it with the same stamp it is the same; a log that grows meanwhile has another one for each of them, and is longer
     let open = |k: usize| -> Result<Option<File>> { let i = items[k]; let away = || odd(k, AWAY, None).map(|_| None); match look(i) {
-        Ok((f, Some(s))) => { let first = *stamp[k].get_or_init(|| s) == s; if s.size < i.size || stop.is_some() && !(first && s.size == i.size) { return away() } if !first { odd(k, MOVED, None)? } Ok(Some(f)) }
+        Ok((f, Some(s))) => { let first = *stamp[k].get_or_init(|| s) == s; if s.size < i.size || stop.is_some() && !(first && s.size == i.size) { return away() } if !first { odd(k, MOVED, None)? } if scan.given(i).is_none() && os::written_by(&f) == Some(true) { early.lock().unwrap().insert(k); } Ok(Some(f)) }
         Ok(_) => away(), Err(e) if e.kind() == ErrorKind::NotFound || scan.given(i).is_none() && os::there(&scan.real(i)).is_ok_and(|m| !m.is_file()) => away(), Err(e) => odd(k, UNREAD, Some(e)).map(|_| None),
     } };
     crate::progress::begin("compared", items.iter().map(|i| i.size).sum()); let (of, open, odd) = (&of, &open, &odd);
@@ -83,19 +85,22 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     if alone { a.verify(l, &sink)? } else { a.each(l, &|e| known.contains_key(ix.path(e)), &sink, &|_| Ok(()))? };
 
     // Now that nothing is read any more: is each still what was compared?
+    let early = early.into_inner().unwrap();
     let gone = |k: usize, e: io::Error| if e.kind() == ErrorKind::NotFound { Now::Changed } else { Now::Unread(e, state[k].load(Relaxed) == 0) };
     let one = |k: usize| -> Now {
         let i = items[k]; if entry[k] == NONE || of[entry[k]] == NONE { return Now::Doubt }
-        let (s, used) = match after(&scan.real(i), scan.given(i), i.kind, ix.target(&ix.entries[entry[k]]), stop.is_none() /* who deletes asks once more by himself */) { Ok(Some((Some(s), used))) => (s, used), Ok(Some((None, _))) => return Now::Same, Ok(None) => return Now::Changed, Err(e) => return gone(k, e) };
+        let (s, used) = match after(&scan.real(i), scan.given(i), i.kind, ix.target(&ix.entries[entry[k]]), true) { Ok(Some((Some(s), used))) => (s, used), Ok(Some((None, _))) => return Now::Same, Ok(None) => return Now::Changed, Err(e) => return gone(k, e) };
         let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
         match (state[k].load(Relaxed), stamp[k].get()) {
             (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0 | MOVED, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
-            (b, Some(t)) if b & !UNREAD == OTHER && *t == s && as_packed && !used => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into()), false), _ => Now::Changed,
+            (b, Some(t)) if b & !UNREAD == OTHER && *t == s && as_packed && !used && !early.contains(&k) => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into()), false), _ => Now::Changed,
         }
     };
     let mut now = each(items.len(), l, one)?;
-    let used: Vec<usize> = now.iter().enumerate().filter(|(_, x)| matches!(x, Now::Used)).map(|(k, _)| k).collect();
+    // Who had it open then and has let go of it by now may have written through a map until he did, and the time tells nothing. Who deletes keeps it, and need not know more.
+    if stop.is_some() { for &k in &early { if matches!(now[k], Now::Same) { now[k] = Now::Used } } }
+    let used: Vec<usize> = if stop.is_some() { vec![] } else { now.iter().enumerate().filter(|(k, x)| matches!(x, Now::Used) || matches!(x, Now::Same) && early.contains(k)).map(|(k, _)| k).collect() };
     for n in once_more(a, used.iter().map(|&k| entry[k]).collect(), &|n| os::open_itself(&scan.real(items[of[n]])).ok(), l)? { now[of[n]] = Now::Changed }
-    if let (Some(f), Some(k)) = (stop, now.iter().position(|x| !matches!(x, Now::Same))) { return Err(f(k, now.swap_remove(k))) }
+    if let (Some(f), Some(k)) = (stop, now.iter().position(|x| !matches!(x, Now::Same | Now::Used))) { return Err(f(k, now.swap_remove(k))) }
     Ok(Held { entry, stamp, now })
 }

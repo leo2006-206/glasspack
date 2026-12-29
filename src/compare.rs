@@ -1,7 +1,7 @@
 //! `verify ARCHIVE FOLDER`: does the folder still hold what the archive holds? Every file of the archive is read and checked as `verify` does, and
 //! at the same time compared byte for byte with the one in the folder; once that is done each is looked at again, as `held` does. And `pack --verify`: does the new archive hold what was packed?
 use crate::{format::*, held::{self, held, Now}, os::{self, At, Stamp}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Own, Root, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::{self, File}, io::ErrorKind, path::Path, sync::{OnceLock, atomic::{AtomicU8, Ordering::Relaxed}}};
+use std::{collections::{HashMap, HashSet}, fs::{self, File}, io::ErrorKind, path::Path, sync::{Mutex, OnceLock, atomic::{AtomicU8, Ordering::Relaxed}}};
 
 /// `New`: only in the folder. `Missing`: only in the archive. `Unread`: cannot be read in the folder, so nobody knows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -47,10 +47,11 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     let held = scan.memory() + (there.capacity() + inner.capacity()) * 32 + ix.entries.len() * (5 + size_of::<OnceLock<Stamp>>());
     let less = l.without(crate::plan::Held::Bytes(held));
     let stamp: Vec<OnceLock<Stamp>> = ix.entries.iter().map(|_| OnceLock::new()).collect(); let (with, st, stamp, scanned) = (&with, &state, &stamp, &scan);
+    let early = Mutex::new(HashSet::new()); let had = &early; // as in `held`
     let open = move |n: usize| -> Option<File> {
         let set = |s| { st[n].store(s, Relaxed); None }; if with[n] == NONE { return None }
         match os::open_itself(&scanned.real(&scanned.items[with[n] as usize])).and_then(|f| Ok((held::before(&f, ix.entries[n].size)?, f))) {
-            Ok((Some(s), f)) if s.size == ix.entries[n].size && *stamp[n].get_or_init(|| s) == s => Some(f), Ok(_) => set(CHANGED),
+            Ok((Some(s), f)) if s.size == ix.entries[n].size && *stamp[n].get_or_init(|| s) == s => { if os::written_by(&f) == Some(true) { had.lock().unwrap().insert(n); } Some(f) } Ok(_) => set(CHANGED),
             Err(e) => set(if e.kind() == ErrorKind::PermissionDenied { UNREAD } else { CHANGED }),
         }
     };
@@ -73,8 +74,8 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
         }
     };
     let (mut same, mut touched, mut used) = (0, 0, vec![]);
-    let mut now = held::each(ix.entries.len(), l, one)?; let open_now = now.iter().enumerate().filter(|(_, x)| x.1).map(|(n, _)| n).collect();
-    for n in held::once_more(a, open_now, &|n| os::open_itself(&scan.real(&scan.items[with[n] as usize])).ok(), &less)? { now[n] = (Some(State::Changed), false) }
+    let mut now = held::each(ix.entries.len(), l, one)?; let early = early.into_inner().unwrap(); let again = now.iter().enumerate().filter(|(n, x)| x.1 || x.0.is_none() && early.contains(n)).map(|(n, _)| n).collect();
+    for n in held::once_more(a, again, &|n| os::open_itself(&scan.real(&scan.items[with[n] as usize])).ok(), &less)? { now[n] = (Some(State::Changed), false) }
     for (n, (now, open)) in now.into_iter().enumerate() {
         let e = &ix.entries[n]; let p = ix.path(e); if with[n] == NONE { continue } if open { used.push(String::from_utf8_lossy(p).into_owned()) }
         match now { Some(s) => list.push((s, p.to_vec())), None => if matches!(e.kind, Kind::File(_)) { let m = &scan.items[with[n] as usize].meta; same += 1; touched += !(os::same_time((e.meta.mtime, e.meta.nanos), (m.mtime, m.nanos)) && os::same_mode(e.meta.mode, m.mode, false)) as usize } }

@@ -19,7 +19,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, alone: bool
     let differ = |p: &Path| Error::new("changed", format!("{} is not the same as in the archive; no original was deleted", p.display())).fix("the archive is complete as it was packed; add the new version with: glass add --force");
     let unseen = |p: &Path| Error::new("changed", format!("{} has the size and time of the version in the archive, but other content; no original was deleted", p.display())).fix(format!("to add it as a new version: {} and run glass add --force", os::to_touch(&shell(p))));
     let stop = |k: usize, now: Now| { let p = scan.real(items[k]); match now { Now::Unread(e, _) => Error::new("io", format!("{}: {e}; no original was deleted", p.display())), Now::Other if k >= scan.items.len() /* `add` took it for unchanged */ => unseen(&p), _ => differ(&p) } };
-    let Held { entry: found, stamp, .. } = held(&a, scan, &items, alone, &[], Some(&stop), l).map_err(|e| if e.code == "damaged" { Error { msg: format!("{}; no original was deleted", e.msg), ..e } } else { e })?;
+    let Held { entry: found, stamp, now } = held(&a, scan, &items, alone, &[], Some(&stop), l).map_err(|e| if e.code == "damaged" { Error { msg: format!("{}; no original was deleted", e.msg), ..e } } else { e })?;
 
     let (ix, file) = a.parts(); let me = os::id(&file)?; let was = os::stamp(&file, &file.metadata()?)?; let mut file = Some(file); // it stays open, so that no other file gets its number
     let name = match (archive.parent().map(|p| os::real(if p.as_os_str().is_empty() { Path::new(".") } else { p })), archive.file_name()) { (Some(Ok(p)), Some(n)) => p.join(n), _ => archive.to_path_buf() };
@@ -59,7 +59,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, alone: bool
     let name = match &moved { Some((real, m)) => name.strip_prefix(real).map_or(name.clone(), |rest| m.join(rest)), None => name };
     if file.is_none() { file = os::open_at_once(&name).ok().filter(|f| f.metadata().is_ok_and(|m| os::stamp(f, &m).is_ok_and(|s| s == was))) } let same = file.is_some();
     let ours = || same && os::id_at(&name).is_ok_and(|x| x == me);
-    for ((i, &n), stamp) in items.iter().zip(&found).zip(&stamp) {
+    for (((i, &n), stamp), now) in items.iter().zip(&found).zip(&stamp).zip(&now) {
         let p = place(i); let back = back[&scan.root(i).0]; let mut foreign = false;
         let mut special = |p: &Path, m: &fs::Metadata| os::special(p, m).or_else(|| { let e = os::foreign(m, back, &mut names_of); foreign = e.is_some(); e });
         if i.kind != Kind::Dir && !ours() { r.kept.push(format!("kept {} and what comes after it: {} is no longer the archive that was compared", String::from_utf8_lossy(scan.path(i)), archive.display())); break }
@@ -67,6 +67,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, alone: bool
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
             Kind::Link => if !os::leads_to(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_link(&p).map_err(|e| e.to_string()) } } },
             Kind::File(_) if os::written_to(&p) == Some(true) => Err("another program has it open to write".into()), // before the stamp is taken
+            Kind::File(_) if matches!(now, Now::Used) => Err("another program had it open to write when it was compared".into()),
             Kind::File(_) => match fs::symlink_metadata(&p) {
                 Ok(m) if stamp.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),

@@ -27,6 +27,7 @@ impl Trial {
     }
 }
 #[inline] pub fn written_to(_: &Path) -> Option<bool> { None }
+#[inline] pub fn written_by(_: &File) -> Option<bool> { None }
 /// `..namedfork` leads to the parts of a file, and no file can have that name.
 pub fn path_of(name: &[u8]) -> Result<std::borrow::Cow<'_, Path>, String> {
     if memchr::memmem::find(name, FORK).is_some() && name.split(|&c| c == b'/').any(|p| p == FORK) { return Err("on macOS ..namedfork leads to the parts of a file".into()) } super::unix::path_of(name)

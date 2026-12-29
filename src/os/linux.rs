@@ -3,9 +3,10 @@ pub use super::unix::*;
 use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}, sync::atomic::{AtomicI32, Ordering::Relaxed}, time::Duration};
 
 /// A program that starts another one leaves it a copy of all its open files until that one begins, some moments later. So who seems to write is asked for again, up to 63 ms, and about a second in all.
-pub fn written_to(p: &Path) -> Option<bool> {
-    static PATIENCE: AtomicI32 = AtomicI32::new(16); let f = open_itself(p).ok()?; let mut r = written(&f); if r != Some(true) || PATIENCE.load(Relaxed) <= 0 { return r }
-    for k in 0..6 { std::thread::sleep(Duration::from_millis(1 << k)); r = written(&f); if r != Some(true) { return r } } PATIENCE.fetch_sub(1, Relaxed); r
+pub fn written_to(p: &Path) -> Option<bool> { written_by(&open_itself(p).ok()?) }
+pub fn written_by(f: &File) -> Option<bool> {
+    static PATIENCE: AtomicI32 = AtomicI32::new(16); let mut r = written(f); if r != Some(true) || PATIENCE.load(Relaxed) <= 0 { return r }
+    for k in 0..6 { std::thread::sleep(Duration::from_millis(1 << k)); r = written(f); if r != Some(true) { return r } } PATIENCE.fetch_sub(1, Relaxed); r
 }
 /// The system gives a lease for reading only if nobody has the file open to write, or mapped to write, which counts as long as the map is there. It gives one only to the owner of the file and to root, and not on every disk.
 /// Who opens the file to write while we have it waits until we give it back, which is at once; the system tells us of him with a signal, and the usual one, SIGIO, would end us: so it is SIGURG, which does nothing.

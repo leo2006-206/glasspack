@@ -182,6 +182,8 @@ pub const COARSE_TIMES_AHEAD: bool = cfg!(target_os = "windows");
 /// Does another program have this file open to write to it? `None`: this system does not tell. The stamp does not tell either: on FAT32, exFAT and some ReFS the time of a file moves only when who wrote to it closes it.
 /// So who asks this first and takes the stamp after it knows of every writing until he asked. Windows: where a file is open to nobody else at all, that counts as writing. Linux: a map to write counts too; only the owner of the file and root are told.
 #[inline] pub fn written_to(p: &Path) -> Option<bool> { sys::written_to(p) }
+/// The same of a file that is open here to be read.
+#[inline] pub fn written_by(f: &File) -> Option<bool> { sys::written_by(f) }
 /// Deletes one name of a file that has others, and says how the file is after that, if that can be seen.
 pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> { sys::delete_name(p) }
 /// Of an open file; `m`: its metadata, taken just now.
