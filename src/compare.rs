@@ -96,7 +96,7 @@ pub fn written(f: &File, scan: &Scan, doubts: &[Doubt], l: &Limits) -> Result<Wr
     let mut r = Written { same: 0, grown: vec![], used: vec![], changed: vec![], unread: vec![] };
     for (i, now) in items.iter().zip(held(&a, scan, &items, true, doubts, None, l).map_err(not)?.now) { let p = || scan.path(i).to_vec(); match now {
         Now::Same => r.same += matches!(i.kind, Kind::File(_)) as usize, Now::Longer => r.grown.push(p()), Now::Used => r.used.push(p()), Now::Changed => r.changed.push(p()), Now::Unread(e, compared) => r.unread.push((p(), if compared { format!("was the same, but could not be looked at again after that: {e}") } else { format!("could not be read again, so it was not compared: {e}") })), Now::Doubt => {}
-        Now::Other => return Err(Error::new("damaged", format!("{} is not in the new archive as it is on the disk, though its size and time are as before; the archive was not kept", String::from_utf8_lossy(&p()))).fix(again)),
+        Now::Other => return Err(Error::new("damaged", format!("{} is not in the new archive as it is on the disk, though its size and time are as before; the archive was not kept", String::from_utf8_lossy(&p()))).fix("a program may have written to it through a memory map, as some databases do: end it and try again. If there is none, the disk or the memory of this computer may be faulty: test them if it comes back")),
     } }
     Ok(r)
 }
