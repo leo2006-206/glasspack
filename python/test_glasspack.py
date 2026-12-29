@@ -8,7 +8,7 @@ import glasspack, backend
 WINDOWS, MACOS, LINUX = (sys.platform == x for x in ("win32", "darwin", "linux"))
 if not WINDOWS: import fcntl, pty, resource, termios
 if not os.environ.get("GLASS"): sys.exit("name the program: GLASS=.../glass python3 " + sys.argv[0])
-EXE = os.environ["GLASS"] = os.path.abspath(os.environ["GLASS"]); TMP = os.path.realpath(tempfile.mkdtemp(prefix="glass-python-", dir=os.environ.get("GLASS_TMP"))); POPEN = subprocess.Popen  # some tests put another in its place; atexit.register(shutil.rmtree, TMP, True)
+EXE = os.environ["GLASS"] = os.path.abspath(os.environ["GLASS"]); TMP = os.path.realpath(tempfile.mkdtemp(prefix="glass-python-", dir=os.environ.get("GLASS_TMP"))); atexit.register(shutil.rmtree, TMP, True); POPEN = subprocess.Popen  # some tests put another in its place
 
 
 def put(p, b):
@@ -385,6 +385,10 @@ class Changing(Case):
         """73. A test that hangs mostly waits for a program that it started. That one goes on, and holds the output of the tests: whoever reads it, as GitHub does, waits for good all the same."""
         waits = "import time; time.sleep(20)"; code = f"import sys, time; sys.argv[1:] = ['Hangs']; __file__ = {os.path.abspath(__file__)!r}; exec(open(__file__, encoding='utf-8').read().rsplit('if __name__', 1)[0], globals())\nclass Hangs(Limited):\n    LIMIT = 1\n    def test_it(self): subprocess.run([sys.executable, '-c', {waits!r}])\nunittest.main()"
         start = time.time(); p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "GLASS_TMP": self.d}); self.assertIn("test_it", p.stderr); self.assertLess(time.time() - start, 12, "the limit was 1 s")
+    def test_the_tests_leave_nothing(self):
+        """The line that deletes the folder of these tests had got behind a comment: each run left 730 MB."""
+        code = f"import sys; sys.argv[1:] = ['One']; __file__ = {os.path.abspath(__file__)!r}; exec(open(__file__, encoding='utf-8').read().rsplit('if __name__', 1)[0], globals())\nclass One(Case):\n    def test_it(self): self.make({{'a.log': 'x'}}); print(TMP)\nunittest.main()"
+        d = f"{self.d}/tmp"; os.mkdir(d); p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "GLASS_TMP": d}); self.assertEqual(p.returncode, 0, p.stderr); self.assertIn("glass-python-", p.stdout); self.assertEqual(os.listdir(d), [])
     def test_exchange_says_what_it_did_not_test(self):
         """scripts/exchange.py without the right to make links: the last line says so, and on GitHub, where nobody reads it, that is an error."""
         script = os.path.join(HERE, "..", "scripts", "exchange.py"); env = {k: v for k, v in os.environ.items() if k not in ("GLASS_NO_LINKS", "GITHUB_ACTIONS")}; os.makedirs(f"{self.d}/none")
