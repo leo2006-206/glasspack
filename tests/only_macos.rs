@@ -25,6 +25,23 @@ impl Dir {
     fn slowly(&self) -> [&'static str; 4] { self.put("slow.sh", "sleep 0.2; exec gzip -1"); self.put("home/glasspack/config.toml", "[commands]\n\"sh slow.sh\" = \"gzip -d\"\n"); for i in 0..70 { self.put(&format!("d/{i}.txt"), noise(i, 300_000)) } ["--backend", "cmd:sh slow.sh", "-j", "1"] }
 }
 impl Drop for Dir { fn drop(&mut self) { clean(&self.0) } }
+/// The same as in `only_windows.rs`. One round of a test that has to meet a moment inside a run of `glass`, which it cannot see from outside: it came too early, too late, or met it.
+enum Round { Early(&'static str), Late(&'static str), Noticed, Lost(String) } use Round::{Early, Late, Lost, Noticed};
+/// Such a test has checked nothing if none of its rounds met the moment, and must not end green then: on another computer, with another disk or a quicker program, a fault could come back and nobody would see it. So all go through here: at least `least` rounds, then on until `enough` of them met it, `most` at the most; and none at all is a fault like one that was not noticed.
+/// `one` says how long it waited. In the first `least` rounds that is its own choice; after them it is told, and that closes in on the moment from both sides, and opens again when a run takes longer or shorter than those before, for other tests run beside this one.
+fn rounds(name: &str, (least, enough, most): (u32, u32, u32), bad: &mut Vec<String>, mut one: impl FnMut(u32, Option<Duration>) -> (Duration, Round)) {
+    let (mut r, mut seen, mut lost, mut said, mut missed) = (0, 0, 0, String::new(), std::collections::BTreeMap::new()); let (mut from, mut to) = (Duration::from_millis(1), None::<Duration>); // too early, and too late if that is known
+    while r < least || seen < enough && r < most {
+        let part = r as f64 * 0.618034 % 1.0; let (wait, met) = one(r, (r >= least).then(|| to.map_or(from.mul_f64(1.1 + 0.3 * part), |to| from + to.saturating_sub(from).mul_f64(part))));
+        match met {
+            Early(why) => { *missed.entry(why).or_insert(0) += 1; from = wait; if to.is_some_and(|to| to <= wait.mul_f64(1.02)) { to = None } }
+            Late(why) => { *missed.entry(why).or_insert(0) += 1; to = Some(wait); if from >= wait.mul_f64(0.98) { from = wait.mul_f64(0.6) } }
+            met => { seen += 1; from = from.min(wait); to = to.map(|to| to.max(wait)); if let Lost(s) = met { lost += 1; said = format!("round {r}: {}", s.replace(['\r', '\n'], " ")) } }
+        }
+        r += 1
+    }
+    println!("{name}: {lost} of {seen} not noticed, in {r} rounds; the others: {missed:?}; {said}"); if lost > 0 { bad.push(format!("{name}: {lost} of {seen} not noticed: {said}")) } if seen == 0 { bad.push(format!("{name}: never at the right moment, in {r} rounds: {missed:?}")) }
+}
 fn program() -> std::ffi::OsString { std::env::var_os("GLASS_BIN").unwrap_or(env!("CARGO_BIN_EXE_glass").into()) }
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 fn noise(seed: u64, n: usize) -> String { let mut x = seed + 88172645463325252; (0..n / 17).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; format!("{x:016x}\n") }).collect() }
@@ -365,13 +382,13 @@ fn steps_of_time(kind: &str, t: &Dir) {
     println!("{kind}: steps of {:.3} s; the time of a file is {:.3} to {:.3} s ahead of the clock, the slowest write took {:.3} s; {open_moves} of 3 writes move it while the file is open", step as f64 / 1e9, least as f64 / 1e9, most as f64 / 1e9, slowest as f64 / 1e9);
     // the same, by the program
     for i in 0..4 { t.put(&format!("disk/d/z{i}.txt"), noise(i, 6 << 20)) } let (a, b) = (t.at("disk/d/a.txt"), t.at("disk/d/b.txt")); fs::write(&a, "old\n").unwrap(); fs::write(&b, "b\n").unwrap(); std::thread::sleep(Duration::from_millis(4100));
-    let pack = || t.run(&["pack", "disk/d", "-o", "x.glass", "--verify", "--force", "-j", "1"]); let start = Instant::now(); let o = pack(); assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr)); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
-    for r in 0..24u32 {
+    let pack = || t.run(&["pack", "disk/d", "-o", "x.glass", "--verify", "--force", "-j", "1"]); let start = Instant::now(); let o = pack(); assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr)); let took = start.elapsed(); let mut bad = vec![];
+    rounds(&format!("{kind}, a run takes {took:?}"), (24, 5, 70), &mut bad, |r, told| {
         while now() / 1_000_000 % 2000 > 60 { std::thread::sleep(Duration::from_millis(5)) } fs::write(&a, "old\n").unwrap(); fs::write(&b, "b\n").unwrap(); let (a, b) = (a.clone(), b.clone());
-        let wait = if r < 12 { took.mul_f64(0.4 + 0.05 * r as f64) } else { Duration::from_millis(2010 + 25 * (r as u64 - 12)) }; let w = std::thread::spawn(move || { std::thread::sleep(wait); fs::File::options().write(true).open(&a).unwrap().write_all(b"NEW\n").unwrap(); fs::File::options().append(true).open(&b).unwrap().write_all(b"more\n").unwrap() });
-        let o = pack(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if o.status.code() == Some(2) || !e.contains("b.txt is longer") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue } seen += 1; if !e.contains("a.txt") { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace('\n', " ")) }
-    }
-    println!("{kind}: a run takes {took:?}; {lost} of {seen} not noticed: {said}"); drop(d); assert_eq!(lost, 0, "{kind}: written to after it was compared, and called the same: {said}"); assert!(seen > 0, "{kind}: no write came at the right moment");
+        let wait = told.unwrap_or(if r < 12 { took.mul_f64(0.4 + 0.05 * r as f64) } else { Duration::from_millis(2010 + 25 * (r as u64 - 12)) }); let w = std::thread::spawn(move || { std::thread::sleep(wait); fs::File::options().write(true).open(&a).unwrap().write_all(b"NEW\n").unwrap(); fs::File::options().append(true).open(&b).unwrap().write_all(b"more\n").unwrap() });
+        let o = pack(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if o.status.code() == Some(2) { return (wait, Early("before it was compared")) } if !e.contains("b.txt is longer") { return (wait, Late("too late")) } if t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { return (wait, Early("before it was packed")) } (wait, if !e.contains("a.txt") { Lost(format!("{:?} {e}", o.status.code())) } else { Noticed })
+    });
+    drop(d); assert!(bad.is_empty(), "written to after it was compared, and called the same:\n{}", bad.join("\n"));
     if step == 2_000_000_000 { assert_eq!(most > 100_000_000, glasspack::os::COARSE_TIMES_AHEAD, "{kind}: rounded the other way than the program believes") }
 }
 #[test] fn review_steps_of_time_on_fat() { steps_of_time("MS-DOS FAT32", &Dir::new("steps-fat")) }
@@ -392,18 +409,17 @@ fn written_meanwhile(kind: &str, map: bool, t: &Dir) {
     // by the program
     for i in 0..4 { t.put(&format!("z{i}.txt"), noise(i, 6 << 20)) } let (a, b) = (t.at("disk/d/a.txt"), t.at("disk/d/b.txt")); let mut bad = vec![];
     for (name, from) in [("pack --verify", 0.45), ("verify ARCHIVE FOLDER", 0.15), ("--delete-originals", 0.15)] {
-        let mut took = Duration::from_millis(700); let (mut lost, mut seen, mut said) = (0, 0, String::new());
-        for r in 0..14u32 {
+        let mut took = Duration::from_millis(700);
+        rounds(&format!("{kind}, {how}, {name}"), (14, 5, 60), &mut bad, |r, told| {
             for i in 0..4 { let z = t.at(&format!("disk/d/z{i}.txt")); if !z.exists() { fs::create_dir_all(z.parent().unwrap()).unwrap(); fs::copy(t.at(&format!("z{i}.txt")), z).unwrap(); } } fs::write(&a, "old content\n").unwrap(); fs::write(&b, "b\n").unwrap(); let _ = fs::remove_file(t.at("x.glass"));
             let w = Writer::new(&a, map); w.put(b"old"); std::thread::sleep(Duration::from_millis(if disk.is_some() { 2100 } else { 100 })); if name != "pack --verify" { t.ok(&["pack", "disk/d", "-o", "x.glass"]); }
-            let wait = took.mul_f64(from + (0.95 - from) / 14.0 * r as f64); let (a2, b2) = (a.clone(), b.clone());
+            let wait = told.unwrap_or(took.mul_f64(from + (0.95 - from) / 14.0 * r as f64)); let (a2, b2) = (a.clone(), b.clone());
             // a moment after the write the file is still there, so it was not deleted before; then the other file gets a line: if that is noticed, the last look came after all this
             let h = std::thread::spawn(move || { std::thread::sleep(wait); w.put(b"NEW"); std::thread::sleep(Duration::from_millis(3)); let there = a2.exists(); if name != "--delete-originals" { let _ = fs::File::options().append(true).open(&b2).and_then(|mut f| f.write_all(b"more\n")); } (w, there) });
             let start = Instant::now(); let o = match name { "pack --verify" => t.run(&["pack", "disk/d", "-o", "x.glass", "--verify", "-j", "1"]), "--delete-originals" => t.run(&["add", "x.glass", "disk/d/.", "--delete-originals", "-j", "1"]), _ => t.run(&["verify", "x.glass", "disk/d", "-j", "1"]) }; took = start.elapsed();
-            let (w, there) = h.join().unwrap(); drop(w); let e = text(&o.stderr) + &text(&o.stdout); if !there || name != "--delete-originals" && !e.contains("b.txt") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue }
-            seen += 1; if if name == "--delete-originals" { !a.exists() } else { !e.contains("a.txt") } { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace('\n', " ")) }
-        }
-        println!("{kind}, {how}, {name}: {lost} of {seen} not noticed (a run takes {took:?}): {said}"); if lost > 0 { bad.push(format!("{name}: {lost} of {seen}: {said}")) } if seen == 0 { bad.push(format!("{name}: no write came at the right moment")) }
+            let (w, there) = h.join().unwrap(); drop(w); let e = text(&o.stderr) + &text(&o.stdout); if !there { return (wait, Late("already deleted")) } if name != "--delete-originals" && !e.contains("b.txt") { return (wait, if o.status.code() == Some(2) { Early("while it was packed") } else { Late("too late") }) } if t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { return (wait, Early("before it was packed")) }
+            (wait, if if name == "--delete-originals" { !a.exists() } else { !e.contains("a.txt") } { Lost(format!("{:?} {e}", o.status.code())) } else { Noticed })
+        });
     }
     drop(disk); assert!(bad.is_empty(), "{kind}, {how}: written to after it was compared, and called the same or deleted:\n{}", bad.join("\n"));
 }
