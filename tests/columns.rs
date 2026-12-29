@@ -166,7 +166,9 @@ fn piece(r: &mut Rng, l: &str) -> Option<String> {
 /// Whatever lies in a line, over one value, two or three, the search by columns finds the line; also for many texts at once.
 #[test] fn over_edges() {
     use glasspack::grep::{How, Pattern}; let mut r = seed(11); let mut w = Worker::new(&Backend::parse("zstd:9").unwrap()).unwrap(); let (mut by_columns, mut found) = (0, 0);
-    for round in 0..150 {
+    // how many searches can use the columns is chance: with FUZZ=361005 and 361037 it was 874 and 884 after 150 rounds. So with FUZZ it goes on for up to twice as many; without it the same 150 rounds have to be enough, else a search that uses them less often would not be noticed
+    let more = if std::env::var_os("FUZZ").is_some() { 300 } else { 150 };
+    for round in 0..more { if round >= 150 && by_columns > 1000 && found > 1500 { break }
         let d = if round % 3 > 0 { block(&mut r).0 } else { // two shapes that are split, others that are kept whole
             let v: Vec<_> = (0..4).map(|_| values(&mut r)).collect(); let mid: Vec<&str> = (0..3).map(|_| r.pick(&[" to ", " ", " at ", ",", " - ", " x="])).collect(); let mut o = String::new();
             for i in 0..[40, 400, 4000][r.below(3)] { o += &if r.below(3) == 0 { format!("{}{}{}{}{}{}{} ok {}\n", "ab ".repeat(r.below(40)), v[0](&mut r, i), mid[0], v[1](&mut r, i), mid[1], v[2](&mut r, i), mid[2], "ef ".repeat(r.below(40))) } else { format!("{} took {} ms\n", v[3](&mut r, i), r.below(999)) } } o.into_bytes() };
