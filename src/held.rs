@@ -42,14 +42,17 @@ pub fn before(f: &File, size: u64, waits: &Waits) -> io::Result<Option<Stamp>> {
     Err(io::Error::other("it is written to all the time"))
 }
 
-/// How a file, folder or link stands there once nothing is compared any more. `None`: it is something else by now, or leads elsewhere than to `target`. A file with its stamp, which tells with that of `before` whether somebody wrote to it meanwhile; `true`: another program has it open to write, if `ask`.
-pub fn after(p: &Path, given: Option<&File>, kind: Kind, target: &[u8], ask: bool) -> io::Result<Option<(Option<Stamp>, bool)>> {
-    let used = ask && matches!(kind, Kind::File(_)) && given.is_none() && os::written_to(p) == Some(true); // before the stamp
+/// How a file, folder or link stands there once nothing is compared any more. `None`: it is something else by now, or leads elsewhere than to `target`. A file with its stamp, which tells with that of `before` whether somebody wrote to it meanwhile; `true`: another program has it open to write.
+pub fn after(p: &Path, given: Option<&File>, kind: Kind, target: &[u8]) -> io::Result<Option<(Option<Stamp>, bool)>> {
+    // opened once for both, the question before the stamp; what cannot be opened is looked at from outside
+    if let (Kind::File(_), None, Ok(f)) = (kind, given, if matches!(kind, Kind::File(_)) && given.is_none() { os::open_itself(p) } else { Err(ErrorKind::Other.into()) }) {
+        let used = os::written_by(&f) == Some(true); let m = f.metadata()?; return Ok(if m.is_file() { Some((Some(os::stamp(&f, &m)?), used)) } else { None })
+    }
     let m = match given { Some(g) => g.metadata()?, None => os::there(p)? };
     Ok(match kind {
         Kind::Dir => m.is_dir().then_some((None, false)),
         Kind::Link => if !m.is_symlink() { None } else if os::leads_to(p, target) { Some((None, false)) } else { os::read_link(p)?; None },
-        Kind::File(_) => if !m.is_file() { None } else { Some((Some(match given { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(p, &m)? }), used)) },
+        Kind::File(_) => if !m.is_file() { None } else { Some((Some(match given { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(p, &m)? }), false)) },
     })
 }
 /// Something for each number below `n`, by several threads.
@@ -104,7 +107,7 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     let gone = |k: usize, e: io::Error| if e.kind() == ErrorKind::NotFound { Now::Changed } else { Now::Unread(e, state[k].load(Relaxed) == 0) };
     let one = |k: usize| -> Now {
         let i = items[k]; if entry[k] == NONE || of[entry[k]] == NONE { return Now::Doubt }
-        let (s, used) = match after(&scan.real(i), scan.given(i), i.kind, ix.target(&ix.entries[entry[k]]), true) { Ok(Some((Some(s), used))) => (s, used), Ok(Some((None, _))) => return Now::Same, Ok(None) => return Now::Changed, Err(e) => return gone(k, e) };
+        let (s, used) = match after(&scan.real(i), scan.given(i), i.kind, ix.target(&ix.entries[entry[k]])) { Ok(Some((Some(s), used))) => (s, used), Ok(Some((None, _))) => return Now::Same, Ok(None) => return Now::Changed, Err(e) => return gone(k, e) };
         let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
         match (state[k].load(Relaxed), stamp[k].get()) {
             (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0 | MOVED, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,

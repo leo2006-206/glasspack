@@ -68,7 +68,7 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     })?;
     // `None`: still the same; `true`: and another program has it open to write
     let one = |n: usize| -> (Option<State>, bool) { if with[n] == NONE { return (None, false) } let e = &ix.entries[n];
-        match (held::after(&scan.real(&scan.items[with[n] as usize]), None, e.kind, ix.target(e), true), state[n].load(Relaxed)) {
+        match (held::after(&scan.real(&scan.items[with[n] as usize]), None, e.kind, ix.target(e)), state[n].load(Relaxed)) {
             (Err(x), _) if x.kind() == ErrorKind::NotFound => (if e.kind != Kind::Dir || !inner.contains(ix.path(e)) { Some(State::Missing) } else { None }, false), (Err(_), _) | (_, UNREAD) => (Some(State::Unread), false),
             (Ok(Some((None, _))), _) => (None, false), (Ok(Some((Some(s), used))), 0) if stamp[n].get() == Some(&s) => (None, used), _ => (Some(State::Changed), false),
         }
