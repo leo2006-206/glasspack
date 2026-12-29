@@ -14,14 +14,14 @@ pub struct Held { pub entry: Vec<usize>, pub stamp: Vec<OnceLock<Stamp>>, pub no
 // What comparing found; all of it counts. MOVED: another thread had begun with another stamp; it is compared all the same. AWAY: at some moment there was no file, or a shorter one, so not all of it was compared.
 const MOVED: u8 = 1; const UNREAD: u8 = 2; const OTHER: u8 = 4; const AWAY: u8 = 8;
 
-/// How long until a write moves this time. FAT32 and exFAT count in steps of 2 s, and on such a disk another write in the same step leaves no sign. `None`: it is over, or this is no whole, even second, as nearly always on a disk with finer times.
+/// How long until a write moves this time, `None`: it does now. Another write in the same step leaves no sign. FAT32 and exFAT count in steps of 2 s, which shows as a whole, even second; exFAT under Linux in steps of 10 ms; and the clock that files get their times from ticks every 4 to 16 ms on many systems.
 fn unsettled(mtime: (i64, i64)) -> Option<Duration> {
-    const STEP: i64 = 2_000_000_000; if mtime.1 != 0 || mtime.0 % 2 != 0 { return None } let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?; let old = i64::try_from(now.as_nanos()).ok()?.checked_sub(mtime.0.checked_mul(1_000_000_000)?)?;
-    let end = if os::COARSE_TIMES_AHEAD { 0 } else { STEP }; // a little more, for the clock that the files get their times from goes in steps too
-    (end - STEP..end).contains(&old).then(|| Duration::from_nanos((end - old) as u64 + 30_000_000))
+    const COARSE: i64 = 2_000_000_000; const FINE: i64 = 30_000_000; let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?; let old = i64::try_from(now.as_nanos()).ok()?.checked_sub(mtime.0.checked_mul(1_000_000_000)?.checked_add(mtime.1)?)?;
+    let end = if os::COARSE_TIMES_AHEAD { 0 } else { COARSE }; let left = if mtime.1 == 0 && mtime.0 % 2 == 0 && (end - COARSE..end).contains(&old) { end - old + FINE } else if (0..FINE).contains(&old) { FINE - old } else { return None };
+    Some(Duration::from_nanos(left as u64))
 }
 /// The stamp of a file that is about to be compared, such that every write after it moves it, as far as the system can tell. `None`: it is no file. `size`: what it had when it was packed; with another one it is not the same anyway.
-/// This waits, up to 2 s, only on a disk with coarse times, and only for a file that was written to a moment ago; all that were are over it at once.
+/// This waits only for a file that was written to a moment ago: up to 30 ms, and up to 2 s on a disk with coarse times. All that were are over it at once.
 pub fn before(f: &File, size: u64) -> io::Result<Option<Stamp>> {
     for _ in 0..3 { let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => std::thread::sleep(t) } }
     Err(io::Error::other("it is written to all the time"))
