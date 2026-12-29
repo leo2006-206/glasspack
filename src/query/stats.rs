@@ -183,6 +183,11 @@ mod tests {
         ] { let mut v = v; for _ in 0..v.len() { v.rotate_left(1); for _ in 0..2 { if avg(&v) != want { bad.push(format!("{:e} for {want:e}: {:?}", avg(&v), v.iter().map(|x| format!("{x:e}")).collect::<Vec<_>>())) } v.reverse() } v.swap(0, 1) } }
         assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
     }
+    /// The sign that stands for all that is under 2^-500 has to stay smaller than what is just over that: here the larger of two small ones decides the tie, and the smaller one has the other sign.
+    #[test] fn review_a_sign_is_smaller_than_a_value() {
+        let avg = |v: &[f64]| { let mut a = Acc::default(); for &x in v { a.add(x) } a.get(What::Avg).unwrap() }; let p = |k| 2f64.powi(k);
+        for (v, want) in [(vec![p(1000), p(947), -p(-499), 5e-324], 2.6787715179656683e+300), (vec![p(1000), p(947), p(-499), -5e-324], 2.678771517965669e+300), (vec![-p(1000), -p(947), p(-500), -5e-324], -2.6787715179656683e+300)] { let mut v = v; for _ in 0..4 { v.rotate_left(1); assert_eq!(avg(&v), want, "{v:?}"); v.reverse(); assert_eq!(avg(&v), want, "{v:?}"); v.reverse() } }
+    }
     /// The one thing that is still not a number, as CHANGELOG says: a deviation that no float can hold.
     #[test] fn beyond_a_float() { let mut a = Acc::default(); for x in [1.7e308, -1.7e308] { a.add(x) } assert_eq!((a.get(What::Avg), a.get(What::Std)), (Some(0.), Some(f64::INFINITY))) }
     /// What such sums take counts for `--memory`.
