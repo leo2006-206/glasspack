@@ -2,7 +2,6 @@
 pub use super::unix::*;
 use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}, sync::atomic::{AtomicI32, Ordering::Relaxed}, time::Duration};
 
-pub fn settle(f: &File) { if written(f) == Some(true) { let _ = f.sync_data(); } }
 /// A program that starts another one leaves it a copy of all its open files until that one begins, some moments later. So who seems to write is asked for again, up to 63 ms, and about a second in all.
 pub fn written_to(p: &Path) -> Option<bool> {
     static PATIENCE: AtomicI32 = AtomicI32::new(16); let f = open_itself(p).ok()?; let mut r = written(&f); if r != Some(true) || PATIENCE.load(Relaxed) <= 0 { return r }

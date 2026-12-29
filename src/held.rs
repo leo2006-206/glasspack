@@ -23,7 +23,7 @@ fn unsettled(mtime: (i64, i64)) -> Option<Duration> {
 /// The stamp of a file that is about to be compared, such that every write after it moves it, as far as the system can tell. `None`: it is no file. `size`: what it had when it was packed; with another one it is not the same anyway.
 /// This waits, up to 2 s, only on a disk with coarse times, and only for a file that was written to a moment ago; all that were are over it at once.
 pub fn before(f: &File, size: u64) -> io::Result<Option<Stamp>> {
-    os::settle(f); let mut last = None; for _ in 0..3 {
+    let mut last = None; for _ in 0..3 {
         let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if last == Some(s) || s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => std::thread::sleep(t) } last = Some(s);
     }
     Err(io::Error::other("it is written to all the time"))
@@ -44,6 +44,14 @@ pub fn each<T: Send>(n: usize, l: &Limits, one: impl Fn(usize) -> T + Sync) -> R
     const PART: usize = 1000; let next = AtomicUsize::new(0); let some = || { let mut v = vec![]; loop { let a = next.fetch_add(PART, Relaxed); if a >= n { return v } v.push((a, (a..(a + PART).min(n)).map(&one).collect::<Vec<_>>())) } };
     let mut parts: Vec<_> = team(n.div_ceil(PART).clamp(1, l.threads.clamp(1, 8)), some).into_iter().flatten().flatten().collect(); parts.sort_unstable_by_key(|p| p.0);
     let v: Vec<T> = parts.into_iter().flat_map(|p| p.1).collect(); if v.len() != n { return Err(Error::new("bug", "a comparing thread failed")) } Ok(v)
+}
+/// Who writes through a map, or to a disk where the time moves only when he closes the file, leaves no sign in the stamp. So the files that another program has open to write are compared a second time, when all else is done; these are the ones that are something else now. What he writes after that nobody can know.
+pub fn once_more(a: &Archive, used: HashSet<usize>, open: &(dyn Fn(usize) -> Option<File> + Sync), l: &Limits) -> Result<Vec<usize>> {
+    if used.is_empty() { return Ok(vec![]) } let ix = &a.index; let names: HashSet<&[u8]> = used.iter().map(|&n| ix.path(&ix.entries[n])).collect(); let other = Mutex::new(HashSet::new());
+    crate::progress::begin("compared", used.iter().map(|&n| ix.entries[n].size).sum());
+    a.each(l, &|e| names.contains(ix.path(e)), &|| { let (mut at_hand, mut buf): (Option<(usize, Option<File>)>, Vec<u8>) = (None, vec![]); let other = &other; Box::new(move |n, at, d| {
+        if at_hand.as_ref().is_none_or(|h| h.0 != n) { at_hand = Some((n, open(n))) } buf.resize(d.len(), 0); if !at_hand.as_ref().unwrap().1.as_ref().is_some_and(|f| f.read_exact_at(&mut buf, at).is_ok() && buf == d) { other.lock().unwrap().insert(n); } Ok(())
+    }) }, &|_| Ok(()))?; Ok(other.into_inner().unwrap().into_iter().collect())
 }
 
 /// `alone`: the archive was made of these items, so it has nothing else, and all of it is checked as `verify` does. `stop`: the first original that is not the same ends it with this error; without it each of them is looked at.
@@ -88,6 +96,8 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
         }
     };
     let mut now = each(items.len(), l, one)?;
+    let used: Vec<usize> = now.iter().enumerate().filter(|(_, x)| matches!(x, Now::Used)).map(|(k, _)| k).collect();
+    for n in once_more(a, used.iter().map(|&k| entry[k]).collect(), &|n| os::open_itself(&scan.real(items[of[n]])).ok(), l)? { now[of[n]] = Now::Changed }
     if let (Some(f), Some(k)) = (stop, now.iter().position(|x| !matches!(x, Now::Same))) { return Err(f(k, now.swap_remove(k))) }
     Ok(Held { entry, stamp, now })
 }

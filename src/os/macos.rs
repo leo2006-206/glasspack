@@ -26,7 +26,6 @@ impl Trial {
         match File::open(&p) { Ok(mut f) => { let mut b = [0; 8]; f.read_exact(&mut b)?; Ok(Some(u64::from_le_bytes(b))) } Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e) }
     }
 }
-#[inline] pub fn settle(_: &File) {}
 #[inline] pub fn written_to(_: &Path) -> Option<bool> { None }
 /// `..namedfork` leads to the parts of a file, and no file can have that name.
 pub fn path_of(name: &[u8]) -> Result<std::borrow::Cow<'_, Path>, String> {

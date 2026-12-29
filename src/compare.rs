@@ -73,7 +73,9 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
         }
     };
     let (mut same, mut touched, mut used) = (0, 0, vec![]);
-    for (n, (now, open)) in held::each(ix.entries.len(), l, one)?.into_iter().enumerate() {
+    let mut now = held::each(ix.entries.len(), l, one)?; let open_now = now.iter().enumerate().filter(|(_, x)| x.1).map(|(n, _)| n).collect();
+    for n in held::once_more(a, open_now, &|n| os::open_itself(&scan.real(&scan.items[with[n] as usize])).ok(), &less)? { now[n] = (Some(State::Changed), false) }
+    for (n, (now, open)) in now.into_iter().enumerate() {
         let e = &ix.entries[n]; let p = ix.path(e); if with[n] == NONE { continue } if open { used.push(String::from_utf8_lossy(p).into_owned()) }
         match now { Some(s) => list.push((s, p.to_vec())), None => if matches!(e.kind, Kind::File(_)) { let m = &scan.items[with[n] as usize].meta; same += 1; touched += !(os::same_time((e.meta.mtime, e.meta.nanos), (m.mtime, m.nanos)) && os::same_mode(e.meta.mode, m.mode, false)) as usize } }
     }
