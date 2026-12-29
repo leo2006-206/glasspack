@@ -370,6 +370,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 
 // ---- The fifth hostile review: found in the repairs of 61 to 70
 
+/// An archive that is not complete, or damaged at its head or end, by the time it is read back is no reason to delete anything, though every file in it is good: who has only this one left would have to repair it first.
+#[cfg(target_os = "linux")] #[test] fn a_torn_or_half_damaged_archive_deletes_nothing() {
+    let t = Dir::new("torn"); for line in ["printf 'more' >> d.glass", "printf X | dd of=d.glass conv=notrunc 2>/dev/null", "printf X | dd of=d.glass conv=notrunc bs=1 seek=$(($(stat -c %s d.glass) - 1)) 2>/dev/null"] { for a in [&["pack", "d", "--delete-originals"][..], &["add", "d.glass", "d/.", "--delete-originals"]] {
+        let _ = fs::remove_file(t.at("d.glass")); t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); if a[0] == "add" { t.ok(&["pack", "d"]); }
+        let (c, o, e) = meanwhile(&t, a, line); assert!(c == 2 && e.contains("no original was deleted") && t.at("d/a.log").exists() && t.at("d/b.log").exists(), "{a:?} {line}: {c} {o}{e}"); assert_eq!(t.run(&["cat", "d.glass", "a.log"]).1, "one\n", "every file is good"); } }
+}
 /// 71. A log that only grows while it is compared is "longer now", exit code 0. If it is so large that several threads compare it, the second one finds another size than the first: then it "has changed", exit code 1, though nothing else happened to it.
 #[cfg(target_os = "linux")] #[test] fn review_a_large_log_that_grows_while_it_is_compared() {
     let t = Dir::new("largelog"); let mut x = 5u64; let mut log = String::new(); while log.len() < 40_000_000 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; log += &format!("{x:016x} {:016x}\n", x.rotate_left(20)) } t.put("d/a.log", &log); t.put("d/b.log", "two\n");
