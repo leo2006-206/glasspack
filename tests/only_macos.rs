@@ -3,8 +3,9 @@
 #![cfg(target_os = "macos")]
 mod forge;
 use forge::{made, What::*};
-use std::{fs, os::unix::{ffi::OsStrExt, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use std::{fs, os::unix::{ffi::OsStrExt, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
 mod sys;
+use sys::Command;
 use sys::{clean, symlink};
 struct Dir(PathBuf);
 impl Dir {
@@ -192,7 +193,7 @@ fn one_of_two(t: &Dir, first: &str, second: &str) {
 /// 6. `kill` and a window that is closed are as Ctrl-C; what `nohup` protects goes on.
 #[test] fn n6_other_ways_to_end() {
     let t = Dir::new("signals"); let how = t.slowly(); let names = t.names(""); for s in [libc::SIGTERM, libc::SIGHUP] { let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, s) }; assert_eq!(c.wait().unwrap().signal(), Some(s)); assert_eq!(t.names(""), names) }
-    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
+    let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()); unsafe { c.pre_exec(|| { libc::signal(libc::SIGHUP, libc::SIG_IGN); Ok(()) }) }; let mut c = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(1500)); unsafe { libc::kill(c.id() as i32, libc::SIGHUP) }; std::thread::sleep(Duration::from_millis(300)); assert!(c.try_wait().unwrap().is_none()); assert!(c.wait().unwrap().success()); t.ok(&["verify", "d.glass", "d"]);
 }
 /// 3. APFS also refuses characters that its edition of Unicode does not have. Nothing else may be lost for that, and the reason is not "not UTF-8".
 #[test] fn n1_letters_that_the_disk_does_not_know() {
@@ -345,3 +346,24 @@ fn accents_on(kind: &str, t: &Dir) {
     let (plain, verified, deleted) = (read(&["pack", "d", "-o", "p.glass"]), read(&["pack", "d", "-o", "v.glass", "--verify"]), read(&["pack", "d", "--delete-originals"])); let said = format!("MB read from the disk: pack {plain}, with --verify {verified}, with --delete-originals {deleted}"); println!("{said}");
     assert!(verified > plain + 200 && deleted > plain + 200 && !t.at("d").exists(), "{said}");
 }
+/// 74 on macOS, measured on real disks: in what steps does a disk count times, does a file get the time at which the step begins or that at which it ends, and is a second write in the same step noticed?
+fn steps_of_time(kind: &str, t: &Dir) {
+    use std::{io::Write, os::unix::fs::MetadataExt, time::{Instant, SystemTime, UNIX_EPOCH}}; let d = Disk::new(t, kind, "60m"); let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64; let time = |m: fs::Metadata| m.mtime() * 1_000_000_000 + m.mtime_nsec();
+    let (mut least, mut most, mut times, mut open_moves) = (i64::MAX, i64::MIN, vec![], 0); let p = t.at("disk/t.txt"); fs::write(&p, "old\n").unwrap();
+    for _ in 0..90 { let before = now(); fs::write(&p, "new\n").unwrap(); let m = time(fs::metadata(&p).unwrap()); least = least.min(m - now()); most = most.max(m - before); times.push(m); std::thread::sleep(Duration::from_millis(71)) }
+    times.dedup(); let step = times.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0);
+    { let mut f = fs::File::options().write(true).open(&p).unwrap(); for _ in 0..3 { let m = time(fs::metadata(&p).unwrap()); std::thread::sleep(Duration::from_millis(2100)); f.write_all(b"n").unwrap(); open_moves += (time(fs::metadata(&p).unwrap()) != m) as u32 } }
+    println!("{kind}: steps of {:.3} s; the time of a file is {:.3} to {:.3} s ahead of the clock; {open_moves} of 3 writes move it while the file is open", step as f64 / 1e9, least as f64 / 1e9, most as f64 / 1e9);
+    // the same, by the program
+    for i in 0..4 { t.put(&format!("disk/d/z{i}.txt"), noise(i, 6 << 20)) } let (a, b) = (t.at("disk/d/a.txt"), t.at("disk/d/b.txt")); fs::write(&a, "old\n").unwrap(); fs::write(&b, "b\n").unwrap(); std::thread::sleep(Duration::from_millis(4100));
+    let pack = || t.run(&["pack", "disk/d", "-o", "x.glass", "--verify", "--force", "-j", "1"]); let start = Instant::now(); let o = pack(); assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr)); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
+    for r in 0..24u32 {
+        while now() / 1_000_000 % 2000 > 60 { std::thread::sleep(Duration::from_millis(5)) } fs::write(&a, "old\n").unwrap(); fs::write(&b, "b\n").unwrap(); let (a, b) = (a.clone(), b.clone());
+        let wait = if r < 12 { took.mul_f64(0.4 + 0.05 * r as f64) } else { Duration::from_millis(2010 + 25 * (r as u64 - 12)) }; let w = std::thread::spawn(move || { std::thread::sleep(wait); fs::File::options().write(true).open(&a).unwrap().write_all(b"NEW\n").unwrap(); fs::File::options().append(true).open(&b).unwrap().write_all(b"more\n").unwrap() });
+        let o = pack(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if o.status.code() == Some(2) || !e.contains("b.txt is longer") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue } seen += 1; if !e.contains("a.txt") { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace('\n', " ")) }
+    }
+    println!("{kind}: a run takes {took:?}; {lost} of {seen} not noticed: {said}"); drop(d); assert_eq!(lost, 0, "{kind}: written to after it was compared, and called the same: {said}"); assert!(seen > 0, "{kind}: no write came at the right moment");
+    if step == 2_000_000_000 { assert_eq!(most > 100_000_000, glasspack::os::COARSE_TIMES_AHEAD, "{kind}: rounded the other way than the program believes") }
+}
+#[test] fn review_steps_of_time_on_fat() { steps_of_time("MS-DOS FAT32", &Dir::new("steps-fat")) }
+#[test] fn review_steps_of_time_on_exfat() { steps_of_time("ExFAT", &Dir::new("steps-exfat")) }

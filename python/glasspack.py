@@ -150,7 +150,9 @@ if sys.platform == "win32":  # What each function promises stands beside the one
             if os.path.isabs(p) and os.path.isfile(p): return p
         return None
 
-    def _room(args: Sequence[bytes]) -> tuple[int, int]: return 32_000 - len(_program()) - sum(map(len, args)) - 3 * len(args), 3  # of 32,767; a space and two quotes for each
+    def _in_command(word: bytes) -> int: return len(word) + word.count(b'"') + sum(map(len, re.findall(rb'\\+(?="|\Z)', word)))  # a quote gets a backslash, and backslashes before one are doubled, also before that which ends the word
+
+    def _room(args: Sequence[bytes]) -> tuple[int, int]: return 32_000 - len(_program()) - sum(map(_in_command, args)) - 3 * len(args), 3  # of 32,767; a space and two quotes for each
 
     def _code(code: int) -> int: return code - 256 if 256 <= code <= 258 else -1 if code in (0, 1, 2) else code  # who ends a program from outside gives it any code, mostly 1: by itself it adds 256, as `_popen` asks
 
@@ -187,6 +189,8 @@ else:
     def _popen(args: list[Any], **k: Any) -> subprocess.Popen[bytes]:
         """Starts the program with these words; a name or path is given in bytes."""
         return subprocess.Popen(args, **k)
+
+    _in_command = len  # what a word takes in a command
 
     def _room(args: Sequence[bytes]) -> tuple[int, int]:
         """How many bytes there are for more words after these, and how many each takes beside its own. The system counts the environment too; the program itself is one of the words."""
@@ -586,8 +590,8 @@ def _many(args: Sequence[bytes], paths: Sequence[bytes]) -> list[dict[str, Any]]
     """`verify` of a list that may be too long for one command: then in several runs, and the answer, or the error, is that of one. None gets one or two alone, for these can mean something else."""
     room, each = _room([*args, b"--json"]); parts: list[list[bytes]] = [[]]; left = room
     for p in paths:
-        left -= len(p) + each
-        if left < 0 and len(parts[-1]) > 5: parts.append([]); left = room - len(p) - each
+        left -= _in_command(p) + each
+        if left < 0 and len(parts[-1]) > 5: parts.append([]); left = room - _in_command(p) - each
         parts[-1].append(p)
     if len(parts) == 1: return _all([*args, *paths])
     while len(parts[-1]) < 3: parts[-1].insert(0, parts[-2].pop())
@@ -600,7 +604,7 @@ def _many(args: Sequence[bytes], paths: Sequence[bytes]) -> list[dict[str, Any]]
     if not errors: return out
     # as `many` in src/main.rs says it
     bad = [r for r in out if not r["ok"]]; n = len(bad); it, are = ("it", "is") if n == 1 else ("they", "are"); blind = sum(r["error"] in ("memory", "io", "busy", "command", "command-not-allowed") for r in bad); files = [_named(r, "archive") for r in bad]
-    said = f"{n} of {len(out)} archives {are} not ok: {', '.join(files[:3])}" + (f", ... and {n - 3} more" if n > 3 else "") + ("" if not blind else f"; {blind} of them could not be looked at" if blind < n else f"; {it} could not be looked at, so nobody knows whether {it} {are} good")
+    said = f"{n} of {len(out)} archives {are} not ok: {', '.join(f.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace') for f in files[:3])}" + (f", ... and {n - 3} more" if n > 3 else "") + ("" if not blind else f"; {blind} of them could not be looked at" if blind < n else f"; {it} could not be looked at, so nobody knows whether {it} {are} good")
     ways = [e.fix for e in errors if e.fix]; raise Error("damaged" if any(r["error"] == "damaged" for r in bad) else bad[0]["error"], said, next((w for w in ways if w.startswith("what is wrong")), ways[0] if ways else None), files)
 
 
@@ -1141,7 +1145,7 @@ def pack(inputs: Path | Content | Iterable[Path | Content], output: Path | None 
     `delete_originals`: once every file has been compared with the archive, delete it: the archive takes their place. What `exclude` left out stays; one that fits nothing is an error then, and else a `Note`.
     `verify`: read the new archive back from the disk and compare every file with its original; only then it gets its name. `delete_originals` compares too, right before it deletes.
     `progress`: from the third second on print a line every few seconds to sys.stderr: "packed 40%, 2.1 of 5.2 GB, about 8 s left".
-    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals) and, if some have become longer since they were packed, grown (how many of them).
+    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals) and, if some are longer now than when they were packed, grown (how many more these are), and, if another program has some open to write, in_use (how many more these are; macOS does not tell).
 
         glasspack.pack("logs")                                    # logs.glass
         glasspack.pack(["app.log", "conf"], "all.glass", small=True)

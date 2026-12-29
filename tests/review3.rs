@@ -1,5 +1,7 @@
 //! Four faults that a review found on 2026-12-27.
-use std::{fs, path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
+use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
+mod sys;
+use sys::Command;
 mod speed;
 
 /// Packs `text` as `name` and gives the archive's folder.

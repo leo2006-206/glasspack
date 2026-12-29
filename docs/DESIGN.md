@@ -80,7 +80,8 @@ A bad block costs only the files in it. The index knows the lines of every piece
 | `backend.rs`, `text/` | the compressors; `text/read` has no unsafe code |
 | `format.rs`, `read.rs`, `walk.rs` | the file, opening it, going through blocks |
 | `grep.rs`, `query/`, `schema.rs` | search and query |
-| `change.rs`, `replace.rs`, `partial.rs`, `holes.rs` | `rm`, `compact`, `merge`; safe replacing; damage |
+| `held.rs`, `replace.rs` | has the archive the originals, for `pack --verify` and `--delete-originals`; deleting them |
+| `change.rs`, `partial.rs`, `holes.rs` | `rm`, `compact`, `merge`; safe unpacking; damage |
 | `plan.rs`, `mem.rs`, `crew.rs` | memory and threads |
 
 The Python module (`python/glasspack.py`) runs the program with `--json` and reads its answer.

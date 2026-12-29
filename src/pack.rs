@@ -17,8 +17,8 @@ impl Default for Gate { fn default() -> Self { Gate { far: 256, near: 4096 } } }
 
 /// `deletes`: the originals are deleted afterwards, which does not go together with `force`; advice depends on it, and `exclude`, what is left out: a pattern that fits nothing is an error then. `verify`: the archive gets its name only after it was read back and compared with the originals.
 pub struct Options { pub backend: Backend, pub limits: Limits, pub force: bool, pub gate: Gate, pub deletes: bool, pub verify: bool, pub exclude: Vec<std::ffi::OsString> }
-/// `files`, `bytes`: what is in the archive; `lost`: files that are not, for they could not be read. `verified`: how many were read back and are the same as their originals, and how many of them only as far as they were packed, for they have grown since.
-pub struct Report { pub files: usize, pub lost: usize, pub bytes: u64, pub packed: u64, pub index: u64, pub repeated: u64, pub shaped: u64, pub warnings: Vec<String>, pub notes: Vec<String>, pub verified: Option<(usize, usize)> }
+/// `files`, `bytes`: what is in the archive; `lost`: files that are not, for they could not be read. `verified`: how many were read back and are the same as their originals, how many more are longer now than when they were packed, and how many more another program has open to write.
+pub struct Report { pub files: usize, pub lost: usize, pub bytes: u64, pub packed: u64, pub index: u64, pub repeated: u64, pub shaped: u64, pub warnings: Vec<String>, pub notes: Vec<String>, pub verified: Option<(usize, usize, usize)> }
 
 /// The archive while it is being written. It has no name until it is complete, so an interrupted run leaves nothing behind.
 /// `force`: it may replace an archive. `swap`: it takes the place of this one, which is locked.
@@ -41,9 +41,9 @@ impl Out {
     /// A new file on the disk of `dest`, for its owner only.
     fn nameless(dest: &Path, force: bool) -> Result<Out> {
         let dir = match dest.parent() { Some(p) if !p.as_os_str().is_empty() => p, _ => Path::new(".") }; let out = |f, tmp| Ok(Out { f, dest: dest.into(), tmp, force, swap: None });
-        if let (true, Ok(f)) = (os::can_give_name(), os::nameless(dir)) { return out(f, None) }
+        if let (true, Ok(f)) = (os::can_give_name(), os::nameless(dir)) { os::uncompressed(&f); return out(f, None) }
         // a system or a file system without nameless files
-        let (tmp, f) = Self::beside(dest, os::new_file).map_err(|e| { let x = io_at(dest)(e); if dir.is_dir() { x } else { x.fix(format!("there is no folder {}", dir.display())) } })?; os::unfinished(Some(&tmp)); out(f, Some(tmp))
+        let (tmp, f) = Self::beside(dest, os::new_file).map_err(|e| { let x = io_at(dest)(e); if dir.is_dir() { x } else { x.fix(format!("there is no folder {}", dir.display())) } })?; os::unfinished(Some(&tmp)); os::uncompressed(&f); out(f, Some(tmp))
     }
     /// For a file that takes the place of the archive `dest`, which is `old` and locked: with its owner, permissions, access list and attributes. Also says what could not be kept.
     pub fn instead(dest: &Path, old: File) -> Result<(Out, Vec<String>)> {
@@ -116,14 +116,14 @@ fn inside(dest: &Path, root: &Path) -> bool {
     let up = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")); matches!((os::real(up), os::real(root)), (Ok(d), Ok(r)) if d.starts_with(&r))
 }
 /// Does it begin like an archive, whole or not?
-fn is_archive(p: &Path) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) && File::open(p).is_ok_and(|f| like_archive(&f).unwrap_or(false)) }
+fn is_archive(p: &Path) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) && os::open_at_once(p).is_ok_and(|f| like_archive(&f).unwrap_or(false)) }
 /// May `--force` put the archive in the place of what has its name? Of an archive, or of an empty file: nothing else is made again by packing.
 fn may_replace(p: &Path) -> Result<()> {
     let m = match fs::symlink_metadata(p) { Ok(m) => m, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), Err(e) => return Err(io_at(p)(e)) };
     let no = |why: String| Error::new("exists", format!("{} {why}; --force replaces only archives, and nothing was changed", p.display())).fix("choose another name with -o, or move it away first");
     if m.is_symlink() { let e = no("is a link".into()); return Err(match os::real(p) { Ok(t) if is_archive(&t) => e.fix(format!("to replace the archive it leads to: -o {}   or choose another name", shell(&t))), _ => e }) }
     if !m.is_file() { return Err(no("is a device, a pipe or a socket".into())) } if m.len() == 0 { return Ok(()) }
-    match File::open(p).and_then(|f| like_archive(&f)) { Ok(true) => Ok(()), Ok(false) => Err(no("is not a glasspack archive".into())), Err(e) => Err(no(format!("cannot be read, so it may be something else than an archive ({e})"))) }
+    match os::open_at_once(p).and_then(|f| like_archive(&f)) { Ok(true) => Ok(()), Ok(false) => Err(no("is not a glasspack archive".into())), Err(e) => Err(no(format!("cannot be read, so it may be something else than an archive ({e})"))) }
 }
 
 /// Input work unit: either several small files or a stretch of a large one, up to `SEGMENT` bytes.
@@ -479,7 +479,7 @@ pub fn pack_all(paths: &[PathBuf], stdin: Option<&[u8]>, dest: &Path, o: &Option
         let m = match fs::metadata(p) { Ok(m) => m, Err(e) => fs::symlink_metadata(p).map_err(|_| io_at(p)(e))? }; // a link to nothing goes in as a link
         if !m.is_dir() && !m.is_file() && !m.is_symlink() { return Err(Error::new("not-a-file", format!("{} is a pipe or a device", p.display())).fix("to pack what a program writes: PROGRAM | glass pack - --name NAME -o ARCHIVE")) }
         if m.is_file() && to.is_some_and(|to| os::id_at(p).is_ok_and(|x| x == to)) { return Err(Error::new("exists", format!("{} is one of the files to be packed", dest.display())).fix("choose another name with -o")) }
-        if fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) { File::open(p).map_err(io_at(p))?; } metas.push(m);
+        if fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) { os::open_itself(p).map_err(io_at(p))?; } metas.push(m);
     }
     for p in paths { if !input::is_stdin(p) { roots.push(crate::add::root(p, b"", None)?) } }
     let more = if paths.len() > 3 { "PATH... --force".into() } else { paths.iter().map(|p| if input::is_stdin(p) { format!("- --name {}", shell(Path::new(os::word(stdin.unwrap_or(b"NAME"))))) } else { on_disk(p) }).collect::<Vec<_>>().join(" ") + " --force" } + &names::typed(&o.exclude); let leave = Leave::new(&o.exclude, &roots, stdin)?;
@@ -520,11 +520,13 @@ fn write(out: Out, roots: Vec<Root>, leave: Option<Leave>, root: Option<u32>, de
     #[cfg(feature = "experimental")] trace::add("index", t);
     #[cfg(feature = "experimental")] let t = trace::now();
     drop(w.f); let gone = if o.force { keep_better(dest, &scan, &w.doubts, o.limits.memory)? } else { vec![] };
-    let (mut warnings, mut grown) = (w.warnings, vec![]); let verified = if o.verify {
-        let r = crate::compare::written(&out.f, &scan, &w.doubts, &o.limits)?; let name = |p: &[u8]| String::from_utf8_lossy(p).into_owned(); grown = r.grown;
-        warnings.extend(r.changed.iter().map(|p| format!("{} has changed since it was packed, so it was not compared", name(p)))); warnings.extend(r.unread.iter().map(|(p, why)| format!("{} could not be read again, so it was not compared: {why}", name(p)))); Some((r.same, grown.len()))
+    let (mut warnings, mut grown, mut used) = (w.warnings, vec![], vec![]); let verified = if o.verify {
+        let r = crate::compare::written(&out.f, &scan, &w.doubts, &o.limits)?; let name = |p: &[u8]| String::from_utf8_lossy(p).into_owned(); (grown, used) = (r.grown, r.used);
+        warnings.extend(r.changed.iter().map(|p| format!("{} has changed since it was packed, so the archive may not have it as it is now", name(p)))); warnings.extend(r.unread.iter().map(|(p, why)| format!("{} {why}", name(p)))); Some((r.same, grown.len(), used.len()))
     } else { None };
-    let mut more: Vec<String> = grown.iter().take(5).map(|p| format!("{} has grown since it was packed; the archive has it as it was", String::from_utf8_lossy(p))).collect(); if grown.len() > 5 { more.push(format!("and {} more files like that", grown.len() - 5)) }
+    let mut more = vec![]; for (v, is, are) in [(&grown, "is longer now than when it was packed, so the archive does not have all of it", "are longer now"), (&used, "was the same, but another program has it open to write, so that may not be so for long", "another program has open to write")] {
+        more.extend(v.iter().take(5).map(|p| format!("{} {is}", String::from_utf8_lossy(p)))); if v.len() > 5 { more.push(format!("and {} more that {are}", v.len() - 5)) }
+    }
     out.finish()?;
     #[cfg(feature = "experimental")] trace::add("sync", t);
     #[cfg(feature = "experimental")] trace::print();

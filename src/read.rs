@@ -34,14 +34,19 @@ fn meant(p: &Path) -> Option<(String, Option<Run>)> {
     if format!("{near}.glass") == name { return None } let q = p.with_file_name(format!("{near}.glass")); Some((format!("did you mean {}?", shell(&q)), Some(Run::Swap(p.into(), q.into()))))
 }
 
+/// Opens an archive, the only way to do it: what is no file is an error at once. Looked at before, for to open a device can do something, and a pipe would wait; and after, for that is what is read. `write`: to change it too.
+pub fn open(p: &Path, write: bool) -> Result<File> {
+    let file = |m: &fs::Metadata| if m.is_file() { Ok(()) } else if m.is_dir() { let e = Error::new("not-glass", format!("{} is not a file", p.display())).fix("give the .glass file"); Err(match meant(p) { Some((m, r)) => e.fix(m).run(r), None => e }) }
+        else { Err(Error::new("not-glass", format!("{}: it is {}, not a file", p.display(), os::what(m))).fix("give the .glass file")) };
+    file(&fs::metadata(p).map_err(missing(p))?)?; let f = if write { OpenOptions::new().read(true).write(true).open(p) } else { os::open_at_once(p) }.map_err(missing(p))?; file(&f.metadata()?)?; Ok(f)
+}
+
 impl Archive {
     pub fn open(p: &Path, limit: usize) -> Result<Archive> { Self::open_by(p, limit, Ok) }
     /// The same, but all that is read of it comes from the disk itself.
     pub fn from_disk(p: &Path, limit: usize) -> Result<Archive> { Self::open_by(p, limit, |f| os::from_disk(&f)) }
     fn open_by(p: &Path, limit: usize, by: fn(File) -> std::io::Result<File>) -> Result<Archive> {
-        let no = || { let e = Error::new("not-glass", format!("{} is not a file", p.display())).fix("give the .glass file"); match meant(p) { Some((m, r)) => e.fix(m).run(r), None => e } };
-        let file = |m: &fs::Metadata| if m.is_file() { Ok(()) } else if m.is_dir() { Err(no()) } else { Err(Error::new("not-glass", format!("{}: it is {}, not a file", p.display(), os::what(m))).fix("give the .glass file")) };
-        file(&fs::metadata(p).map_err(missing(p))?)?; let f = os::open_at_once(p).map_err(missing(p))?; let m = f.metadata()?; file(&m)?; let f = by(f)?; // looked at before, for to open a device can do something, and after, for that is what is read
+        let f = by(open(p, false)?)?; let m = f.metadata()?;
         let which = |e: Error| if matches!(e.code, "not-glass" | "format" | "damaged") { Error { msg: format!("{}: {}", p.display(), e.msg), ..e } } else { e }; // of several archives, or of a name and an archive
         let mut a = Self::of(f, m.len(), limit).map_err(which)?;
         // An add may have ended since we looked at the length: what seemed left over is then part of it. While we hold the lock no other can begin.
@@ -443,7 +448,7 @@ pub fn hold(p: &Path, write: bool, how: Lock) -> Result<File> {
     for i in 0..20 {
         // a reader that looks whether an add is running holds the lock for a moment
         if i > 0 { std::thread::sleep(std::time::Duration::from_millis(10)) }
-        let f = OpenOptions::new().read(true).write(write).open(p).map_err(missing(p))?;
+        let f = open(p, write)?;
         // where files cannot be locked, nothing can be changed; reading needs no more than that nobody is seen to change it
         if os::lock(&f, how).is_err_and(|e| write || e.kind() == std::io::ErrorKind::WouldBlock) { continue }
         if still(&f, p) { return Ok(f) }

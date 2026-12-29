@@ -1,5 +1,7 @@
 //! `--fast`, the default and `--small`: that they are what they say; and wrong numbers of coders in a block of `small`. Many damaged and made-up blocks: `hostile_small.rs`.
-use std::{fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Instant};
+use std::{fs, path::{Path, PathBuf}, process::{Output, Stdio}, time::Instant};
+mod sys;
+use sys::Command;
 use glasspack::{backend::Backend, block::Worker, format::*, transform::{Class, Input}, util::{vint, Cur}};
 mod speed;
 

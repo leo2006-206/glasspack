@@ -4,8 +4,9 @@
 #![cfg(target_os = "windows")]
 mod forge;
 use forge::{made, What::{File as File_, Folder, Link}};
-use std::{ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use std::{ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
 mod sys;
+use sys::Command;
 use sys::{clean, symlink, Meta};
 struct Dir(PathBuf);
 impl Dir {
@@ -280,7 +281,12 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn n15_ended_in_the_middle() {
     use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT}; let t = Dir::new("break"); let how = t.slowly(); t.put("f", "f\n"); let names = t.names("");
     for kill in [false, true] {
-        let start = std::time::Instant::now(); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists()); if kill { c.kill().unwrap() } else { assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()) } let s = c.wait().unwrap(); assert!(!s.success(), "kill: {kill}, ended {:?} after its start, {s}, archive there: {}", start.elapsed(), t.at("d.glass").exists()); std::thread::sleep(Duration::from_millis(300));
+        let start = std::time::Instant::now(); let mut c = t.cmd(&[&["pack", "d"], &how[..]].concat()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x200).spawn().unwrap(); std::thread::sleep(Duration::from_secs(2)); assert!(c.try_wait().unwrap().is_none() && !t.at("d.glass").exists());
+        // Windows Server 2022 loses up to 3 of 100 breaks when programs of the same group start or end in that moment, as they do here; so it is sent until the program ends (70)
+        let mut sent = 0; if kill { c.kill().unwrap() } else { while sent < 10 && c.try_wait().unwrap().is_none() {
+            assert!(unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) } != 0, "{}", std::io::Error::last_os_error()); sent += 1; for _ in 0..75 { if c.try_wait().unwrap().is_some() { break } std::thread::sleep(Duration::from_millis(20)) }
+        } }
+        let s = c.wait().unwrap(); assert!(!s.success(), "kill: {kill}, {sent} breaks sent, ended {:?} after its start, {s}, archive there: {}", start.elapsed(), t.at("d.glass").exists()); std::thread::sleep(Duration::from_millis(300));
         let left: Vec<String> = t.names("").into_iter().filter(|n| !names.contains(n)).collect(); assert!(left.len() <= kill as usize && left.iter().all(|n| n.starts_with("d.glass.partial-")), "{left:?}"); for n in &left { assert_eq!(t.run(&["ls", n]).status.code(), Some(2)) } t.ok(&["pack", "f", "-o", "d.glass"]); assert_eq!(t.ok(&["ls", "d.glass"]), "f\n"); fs::remove_file(t.at("d.glass")).unwrap(); for n in &left { fs::remove_file(t.at(n)).unwrap() }
     }
 }
@@ -546,7 +552,7 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn review_two_inputs_on_other_disks() {
     let mut bad = vec![]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-two"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d);
         let letters = ["\u{131}", "\u{130}", "i", "\u{df}", "\u{1e9e}", "\u{c1}", "\u{c0}", "a", "\u{e1}", "\u{3c3}", "\u{3c2}"]; let all = letters.iter().flat_map(|a| letters.iter().map(move |b| (a, b))).filter(|x| x.0 != x.1).flat_map(|(a, b)| ["", ".txt"].map(|e| (format!("{a}{e}"), format!("{b}{e}")))).collect::<Vec<_>>();
-        for (a, b) in &all { t.put(&format!("one/{a}"), "1\n"); t.put(&format!("two/{b}"), "2\n"); let (p, q) = (format!("one/{a}"), format!("two/{b}")); t.put("one/0", "0\n"); /* the first in the archive: its folder is the one that is asked */ let o = t.run(&["pack", "one/0", &p, &q, "-o", "x.glass", "--delete-originals"]); let mut have: Vec<String> = [&p, &q].iter().filter_map(|p| fs::read_to_string(t.at(p)).ok()).collect(); let u = t.run(&["unpack", "x.glass", "-o", "o"]); if t.at("o").exists() { for n in t.names("o") { have.push(t.get(&format!("o/{n}"))) } }
+        for (a, b) in &all { t.put(&format!("one/{a}"), "1\n"); t.put(&format!("two/{b}"), "2\n"); let (p, q) = (format!("one/{a}"), format!("two/{b}")); t.put("one/0", "0\n"); /* the first in the archive: its folder is the one that is asked */ for f in [&p, &q, "one/0"] { sys::long_ago(t.at(f)) } let o = t.run(&["pack", "one/0", &p, &q, "-o", "x.glass", "--delete-originals"]); let mut have: Vec<String> = [&p, &q].iter().filter_map(|p| fs::read_to_string(t.at(p)).ok()).collect(); let u = t.run(&["unpack", "x.glass", "-o", "o"]); if t.at("o").exists() { for n in t.names("o") { have.push(t.get(&format!("o/{n}"))) } }
             for s in ["1\n", "2\n"] { if !have.iter().any(|h| h == s) { bad.push(format!("{p} {q}: pack ={:?}, {s:?} was deleted and does not come back ={:?}: {} {}", o.status.code(), u.status.code(), text(&o.stderr), text(&u.stderr))) } } for k in ["one", "two", "o"] { clean(&t.at(k)) } let _ = fs::remove_file(t.at("x.glass")); } }
     assert!(bad.is_empty(), "{} of them: {:#?}", bad.len(), &bad[..bad.len().min(8)]);
 }
@@ -569,14 +575,129 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn the_new_archive_is_read_from_the_disk() {
     const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
     let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
-    let n = count(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = count(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
+    // the counter is that of the whole machine: each measurement waits until nobody else reads. Without that a plain `pack` once had 109 MB
+    let quiet = || { let mut n = count(); for _ in 0..30 { std::thread::sleep(Duration::from_secs(1)); let m = count(); if m - n < MB { break } n = m } count() };
+    let n = quiet(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = quiet(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
     // that the counter sees such reading at all: the archive once more, past the memory of the system
-    let n = count(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
-    let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
+    let n = quiet(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
+    let n = quiet(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
     assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
+}
+/// 69. The same in a folder that Windows compresses (`compact /c`, or "Compress contents" in its properties): the new archive is made compressed there, and Windows reads such a file through its memory whatever the handle asks for: 0 to 1 MB of 128 came from the disk, so a disk that wrote something else is not noticed, and the originals are deleted after that.
+#[test] fn the_new_archive_is_read_from_the_disk_in_a_compressed_folder() {
+    const MB: u64 = 1 << 20; let t = Dir::new("from-disk-compressed"); let mut x = 11u64; let noise: Vec<u8> = (0..128 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); let o = Command::new("compact").arg("/c").arg(&t.0).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout)); t.put("d/a.bin", &noise);
+    let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
+    // Windows itself reads and writes such files again for a while: each measurement waits until the disk is quiet. First what both options read the archive with, and then the program
+    let quiet = || { let mut n = count(); for _ in 0..30 { std::thread::sleep(Duration::from_secs(1)); let m = count(); if m - n < MB { break } n = m } count() };
+    let f = File::options().read(true).write(true).create_new(true).open(t.at("f")).unwrap(); { use std::io::Write; (&f).write_all(&noise).unwrap() } glasspack::os::sync(&f).unwrap(); let n = quiet(); let g = glasspack::os::from_disk(&f).unwrap(); let mut b = vec![0; 1 << 20]; for k in 0..128 { glasspack::os::At::read_exact_at(&g, &mut b, k * MB).unwrap(); assert!(b == noise[(k * MB) as usize..][..1 << 20]) } let read = count() - n;
+    let run = |a: &[&str]| { let n = quiet(); t.ok(a); (count() - n) / MB }; let (plain, verified, deleted) = (run(&["pack", "d", "-o", "p.glass"]), run(&["pack", "d", "-o", "v.glass", "--verify"]), run(&["pack", "d", "--delete-originals"]));
+    let said = format!("in a compressed folder {} of 128 MB of a new file came from the disk; pack read {plain} MB, with --verify {verified}, with --delete-originals {deleted}", read / MB); println!("{said}"); assert!(read > 100 * MB && deleted > 100, "{said}");
+}
+/// 69. A new archive is not compressed in such a folder, whoever makes it; what is unpacked there is, as the user set it. An archive that is compressed already stays so when something is added to it: then the check goes on, and says that it could not look at the disk.
+#[test] fn a_compressed_folder_and_a_compressed_archive() {
+    let t = Dir::new("compressed"); let compact = |p: &Path| { let o = Command::new("compact").arg("/c").arg(p).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout)) }; let packed = |p: &str| fs::metadata(t.at(p)).unwrap().file_attributes() & 0x800 != 0; let note = "could not be read from the disk itself";
+    compact(&t.0); t.put("d/a.log", "a line\n".repeat(9000)); assert!(packed("d/a.log"), "the folder does not compress"); let says = |a: &[&str]| { let o = t.run(a); assert_eq!(o.status.code(), Some(0), "{a:?} {}", text(&o.stderr)); text(&o.stderr).to_string() };
+    assert!(!says(&["pack", "d", "--verify"]).contains(note)); t.ok(&["pack", "d", "-o", "e.glass"]); t.ok(&["merge", "d.glass", "e.glass", "-o", "m.glass"]); t.ok(&["compact", "d.glass", "-o", "c.glass"]); for a in ["d.glass", "e.glass", "m.glass", "c.glass"] { assert!(!packed(a), "{a}") } t.ok(&["unpack", "d.glass", "-o", "u"]); assert!(packed("u/a.log"));
+    t.put("n/new.log", "new\n"); assert!(!says(&["add", "d.glass", "n/new.log", "--delete-originals"]).contains(note) && !t.at("n/new.log").exists()); compact(&t.at("d.glass")); assert!(packed("d.glass")); t.put("n/more.log", "more\n"); let e = says(&["add", "d.glass", "n/more.log", "--delete-originals"]); assert!(e.matches(note).count() == 1 && !t.at("n/more.log").exists() && packed("d.glass"), "{e}");
 }
 /// The repair for it could be taken out, and no test failed. A pattern is given to the program as it was typed: with an archive and a folder before it, it is a wrong command, whether it fits something or not.
 #[test] fn verify_with_a_pattern() {
     let t = Dir::new("verify-pattern"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "a.glass"]); t.put("one.log", "1\n");
     for a in [["verify", "a.glass", "d", "*.log"], ["verify", "a.glass", "d", "*.none"]] { assert!(t.says(&a, 2).contains("error[usage]"), "{a:?}") } let e = t.says(&["verify", "a.glass", "d*"], 2); assert!(e.contains("error[usage]"), "{e}"); assert!(t.ok(&["verify", "*.glass"]).contains("all 2 archives are ok"));
+}
+
+// ---- The fifth hostile review: found in the repairs of 61 to 70
+
+/// 75. On FAT32 and exFAT, and on the ReFS of Server 2022 (not on that of 2025), the time of a file moves only when the program that writes to it closes it. A program that keeps its file open and writes over a part of it leaves size and times as they were, and the stamp of `held` is the same:
+/// `--delete-originals` deletes the file with "compared with the archive", exit code 0, though the archive has it as it was before; `pack --verify` calls it the same as the original. On NTFS the time moves with each write.
+/// The program here lets others delete its file, as those in Rust and Java do; the file of one that does not cannot be deleted, but it is called the same.
+#[test] fn review_a_program_that_keeps_its_file_open() {
+    let mut tops = vec![Dir::new("r-open")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-open"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    let big: Vec<String> = (0..4).map(|i| noise(i, 12 << 20)).collect(); const NAMES: [&str; 5] = ["a.txt", "z0.txt", "z1.txt", "z2.txt", "z3.txt"]; use std::os::windows::fs::FileExt;
+    for t in &tops { for verify in [false, true] {
+        let (mut lost, mut seen, mut said) = (0, 0, String::new()); let mut took = Duration::from_millis(if verify { 1500 } else { 300 });
+        for r in 0..15u32 { let k = r as usize % 5; // one file in each round: one that is written to before it is compared stops everything
+            clean(&t.at("d")); t.put("d/a.txt", "old content\n"); t.put("d/b.txt", "b\n"); for (i, b) in big.iter().enumerate() { t.put(&format!("d/z{i}.txt"), b) } let _ = fs::remove_file(t.at("x.glass")); if !verify { t.ok(&["pack", "d", "-o", "x.glass"]); }
+            let open: Vec<File> = NAMES.iter().map(|n| File::options().read(true).write(true).open(t.at("d").join(n)).unwrap()).collect(); let (dup, paths, b): (Vec<File>, Vec<PathBuf>, PathBuf) = (open.iter().map(|f| f.try_clone().unwrap()).collect(), NAMES.iter().map(|n| t.at("d").join(n)).collect(), t.at("d/b.txt"));
+            let wait = took.mul_f64(if verify { 0.55 } else { 0.2 } + if verify { 0.027 } else { 0.047 } * r as f64);
+            // the program writes; a moment later the file can still be opened, so that was before it was deleted; then another file gets a line, and if `--verify` tells that, its last look came after all this
+            let w = std::thread::spawn(move || { std::thread::sleep(wait); dup[k].seek_write(b"NEW", 0).unwrap(); std::thread::sleep(Duration::from_millis(3)); let there: Vec<bool> = paths.iter().map(|p| File::open(p).is_ok()).collect(); if verify { let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); } there });
+            let start = std::time::Instant::now(); let o = t.run(if verify { &["pack", "d", "-o", "x.glass", "--verify", "-j", "1"] } else { &["add", "x.glass", "d/.", "--delete-originals", "-j", "1"] }); took = start.elapsed(); let there = w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if verify && !e.contains("b.txt is longer") { continue }
+            let (n, there) = (NAMES[k], there[k]); if !there { continue } let mut now = [0; 3]; open[k].seek_read(&mut now, 0).unwrap(); drop(open); // a deleted file that somebody has open still stands in the folder on these disks
+            if &now != b"NEW" || t.run(&["cat", "x.glass", n]).stdout.starts_with(b"NEW") { continue }
+            seen += 1; if if verify { !e.contains(n) } else { !t.at("d").join(n).exists() } { lost += 1; said = format!("{n}: {:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{} verify {verify}: {lost} of {seen} not noticed: {said}", t.0.display()); if lost > 0 { bad.push(format!("{}: {} {lost} of {seen}: {said}", t.0.display(), if verify { "called the same" } else { "deleted, and not in the archive" })) }
+    } }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "written to while it was compared, and not noticed:\n{}", bad.join("\n"));
+}
+/// 75. A file that another program has open to write is not deleted and does not count as "the same", though nothing was written: nobody knows what is in it next. The others are deleted, and compared, as always. Who only reads is no reason.
+#[test] fn a_file_that_another_program_has_open_to_write() {
+    let t = Dir::new("in-use"); for n in ["a.log", "b.log", "c.log"] { t.put(&format!("d/{n}"), format!("{n}\n")) } t.ok(&["pack", "d", "-o", "x.glass"]); let f = File::options().append(true).open(t.at("d/a.log")).unwrap(); let _reads = File::open(t.at("d/b.log")).unwrap();
+    let o = t.run(&["pack", "d", "--verify"]); let (o, e, c) = (text(&o.stdout), text(&o.stderr), o.status.code()); assert!(c == Some(0) && o.contains("2 files are the same as the originals; 1 more, but another program has it open to write") && e.contains("a.log was the same, but another program has it open to write") && !e.contains("b.log"), "{c:?} {o}{e}");
+    let o = t.run(&["pack", "d", "-o", "j.glass", "--verify", "--json"]); assert!(text(&o.stdout).contains("\"verified\":2,\"in_use\":1"), "{}", text(&o.stdout));
+    let o = t.run(&["add", "x.glass", "d/.", "--delete-originals"]); let e = text(&o.stderr); assert!(o.status.code() == Some(1) && e.contains("kept a.log: another program has it open to write"), "{:?} {e}", o.status); assert_eq!(t.get("d/a.log"), "a.log\n"); assert!(!t.at("d/c.log").exists(), "{e}");
+    drop(f); t.ok(&["add", "x.glass", "d/.", "--delete-originals"]); assert!(!t.at("d/a.log").exists());
+}
+/// 82. After the comparison a program opens a file for itself alone (share mode 0), and in every other round writes over it at the same length. Nobody can open the file then, so the last look comes from outside, and on FAT32 and exFAT the time moves only when that program closes it: the file was "the same" without a word. `a.txt` gets a line after that, and is looked at first: if that is noticed, the other one was open by the last look. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn a_file_that_another_program_opens_for_itself_alone() {
+    let mut tops = vec![Dir::new("alone")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-alone"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    for t in &tops { for i in 0..4 { t.put(&format!("d/z{i}.txt"), noise(i, 12 << 20)) } for a in [&["pack", "d", "-o", "x.glass", "--verify", "--force", "-j", "1"][..], &["verify", "x.glass", "d", "-j", "1"]] {
+        let fresh = || { t.put("d/a.txt", "a\n"); t.put("d/b.txt", "old\n"); for n in ["a", "b"] { sys::long_ago(t.at(&format!("d/{n}.txt"))) } }; fresh(); t.ok(&["pack", "d", "-o", "x.glass", "--force"]); let start = std::time::Instant::now(); t.ok(a); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
+        for r in 0..16u32 {
+            fresh(); if a[0] == "verify" { t.ok(&["pack", "d", "-o", "x.glass", "--force"]); } let (pa, pb, wait) = (t.at("d/a.txt"), t.at("d/b.txt"), took.mul_f64(if a[0] == "pack" { 0.6 } else { 0.2 } + 0.025 * r as f64)); let (end, ended) = std::sync::mpsc::channel::<()>();
+            let w = std::thread::spawn(move || { std::thread::sleep(wait); let Ok(mut f) = File::options().read(true).write(true).share_mode(0).open(&pb) else { return }; if r % 2 == 1 { std::io::Write::write_all(&mut f, b"NEW\n").unwrap() } let _ = File::options().append(true).open(&pa).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); let _ = ended.recv(); });
+            let o = t.run(a); drop(end); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if !e.contains("a.txt") || e.contains("b.txt could not be read") { continue } seen += 1; if !e.contains("b.txt") || o.status.code() != Some(1) { lost += 1; said = format!("round {r}: {:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{} {}: a run takes {took:?}; {lost} of {seen} not noticed: {said}", t.0.display(), a[0]); if lost > 0 || seen == 0 { bad.push(format!("{} {}: {lost} of {seen}: {said}", t.0.display(), a[0])) }
+    } }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "open for another program alone by the last look, and called the same (or never at the right moment):\n{}", bad.join("\n"));
+}
+/// 74, on real disks: FAT32 and exFAT count times in steps of 2 s. A program opens a file, writes over it at the same length and closes it, after it was compared, and in the same step in which it had been written before: that has to be named. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn written_to_twice_in_one_step() {
+    let mut bad = vec![]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let d = PathBuf::from(top).join("glass-step"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d); for i in 0..4 { t.put(&format!("d/z{i}.txt"), noise(i, 12 << 20)) } t.put("d/a.txt", "old\n"); t.put("d/b.txt", "b\n"); std::thread::sleep(Duration::from_millis(4100));
+        let pack = || t.run(&["pack", "d", "-o", "x.glass", "--verify", "--force", "-j", "1"]); let start = std::time::Instant::now(); assert_eq!(pack().status.code(), Some(0)); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
+        for r in 0..24u32 {
+            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 2000; while now() > 60 { std::thread::sleep(Duration::from_millis(5)) } t.put("d/a.txt", "old\n"); t.put("d/b.txt", "b\n"); let (a, b) = (t.at("d/a.txt"), t.at("d/b.txt"));
+            // the first ten come in the step, and before the comparison if `glass` waits for its end; the others right after it, while it compares; `b.txt` as in the test above: only if its line was seen the last look came after all this
+            let wait = if r < 10 { took.mul_f64(0.5 + 0.045 * r as f64) } else { Duration::from_millis(2010 + 25 * (r as u64 - 10)) }; let w = std::thread::spawn(move || { std::thread::sleep(wait); let _ = File::options().write(true).open(&a).and_then(|mut f| std::io::Write::write_all(&mut f, b"NEW\n")); let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); });
+            let o = pack(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if o.status.code() == Some(2) { continue } // written to before it was compared
+            if !e.contains("b.txt is longer") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue } seen += 1; if !e.contains("a.txt") { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{top}: a run takes {took:?}; {lost} of {seen} not noticed: {said}"); clean(&t.0); if lost > 0 { bad.push(format!("{top}: {lost} of {seen}: {said}")) }
+    }
+    assert!(bad.is_empty(), "written to after it was compared, and called the same:\n{}", bad.join("\n"));
+}
+/// 77 on Windows: a program has a file open and mapped, and wrote to it; it writes through the map once more after the comparison, and lets go of both before the last look. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn review_a_map_that_is_gone_at_the_last_look() {
+    use std::os::windows::io::AsRawHandle; use windows_sys::Win32::{Foundation::CloseHandle, System::Memory::*};
+    let mut tops = vec![Dir::new("r-map")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-map"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    for t in &tops {
+        for i in 0..4 { t.put(&format!("d/z{i}.txt"), noise(i, 12 << 20)) } let (mut lost, mut seen, mut said) = (0, 0, String::new()); let mut took = Duration::from_millis(1500);
+        for r in 0..20u32 {
+            t.put("d/a.txt", "old content\n"); t.put("d/b.txt", "b\n"); let _ = fs::remove_file(t.at("x.glass")); let f = File::options().read(true).write(true).open(t.at("d/a.txt")).unwrap();
+            let at = unsafe { let m = CreateFileMappingW(f.as_raw_handle() as _, std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()); assert!(!m.is_null(), "{}", std::io::Error::last_os_error()); let v = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0); CloseHandle(m); assert!(!v.Value.is_null()); v.Value as usize };
+            let write = |at: usize, s: &[u8; 3]| unsafe { for (k, c) in s.iter().enumerate() { ((at + k) as *mut u8).write_volatile(*c) } }; write(at, b"old"); let b = t.at("d/b.txt"); let wait = took.mul_f64(0.5 + 0.025 * r as f64);
+            let w = std::thread::spawn(move || { std::thread::sleep(wait); write(at, b"NEW"); unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: at as _ }); } drop(f); let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); });
+            let start = std::time::Instant::now(); let o = t.run(&["pack", "d", "-o", "x.glass", "--verify", "-j", "1"]); took = start.elapsed(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout);
+            if !e.contains("b.txt is longer") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue } seen += 1; if !e.contains("a.txt") { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{}: {lost} of {seen} not noticed: {said}", t.0.display()); if lost > 0 { bad.push(format!("{}: {lost} of {seen}: {said}", t.0.display())) }
+    }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "written to through a map after it was compared, and called the same:\n{}", bad.join("\n"));
+}
+/// The rule of `held::before`: once the time of a file is 30 ms old, another write moves it, whatever the disk counts in and however slowly the clock ticks (15.6 ms on many machines). On FAT32 and exFAT the time is that at which the step of 2 s ends. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn review_a_write_30_ms_later_moves_the_time() {
+    use std::time::{SystemTime, UNIX_EPOCH}; let mut tops = vec![Dir::new("r-tick")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-tick"); clean(&d); fs::create_dir_all(&d).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64; let time = |p: &Path| { let (s, n) = glasspack::os::mtime(&fs::metadata(p).unwrap()); s * 1_000_000_000 + n as i64 };
+    for t in &tops {
+        let p = t.at("a.txt"); let (mut same, mut n, mut soon, mut ahead) = (0, 0, 0, i64::MIN); let start = std::time::Instant::now();
+        while n < 200 && start.elapsed().as_secs() < 25 {
+            std::thread::sleep(Duration::from_micros(n * 7919 % 20_000)); let before = now(); fs::write(&p, "old").unwrap(); let a = time(&p); ahead = ahead.max(a - before); fs::write(&p, "mid").unwrap(); soon += (time(&p) == a) as u32; let a = time(&p);
+            while now() - a < 30_000_000 { std::thread::sleep(Duration::from_millis(1)) } fs::write(&p, "new").unwrap(); same += (time(&p) == a) as u32; n += 1;
+        }
+        println!("{}: {same} of {n} writes after 30 ms left the time as it was; {soon} of {n} right after the first; the time is up to {:.1} ms ahead", t.0.display(), ahead as f64 / 1e6); if same > 0 { bad.push(t.0.clone()) }
+    }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "{bad:?}");
 }

@@ -1,7 +1,7 @@
 //! Adding to an archive. New blocks, a new index and a new footer go after the end; nothing that is there is changed. Until the new footer is
 //! complete the old one counts, so an interrupted add loses nothing: `Index::read` finds it. The next add refuses, and with --drop-unfinished cuts off the rest.
 use crate::{backend::Backend, block::Worker, chunk::{self, Chunk}, format::*, input::{self, Taken}, names::Leave, os::{self, At, Lock}, pack::{fill, Gate, Report, Start}, plan::{self, Limits}, read::{hold, still, Archive}, scan::{Own, Root, Scan}, table::{Place, Table}, util::*};
-use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, ffi::{OsStr, OsString}, fs::{self, File}, io::Read, path::{Path, PathBuf}};
 
 /// `at`: folder of the archive that the paths go into; empty: the top. `force`: replace files that changed. `stdin`: the name of what the path `-` stands for.
 /// `backend`: None: that of most of the archive. `exclude`: what is left out; `deletes`: the originals go afterwards; `drop`: as in `begin`.
@@ -81,7 +81,7 @@ pub fn clean(f: &File, a: &Archive, memory: usize) -> Result<Option<String>> {
 
 pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
     let (archive, paths) = (&*os::as_called(archive), &input::as_called(paths)[..]);
-    OpenOptions::new().read(true).write(true).open(archive).map_err(crate::read::missing(archive))?;
+    crate::read::open(archive, true)?;
     let leave = if o.exclude.is_empty() { None } else {
         let stdin = o.stdin.as_ref().map(|n| if o.at.is_empty() { n.clone() } else { [&o.at[..], b"/", n].concat() });
         Leave::new(&o.exclude, &paths.iter().filter(|p| !input::is_stdin(p)).map(|p| root(p, &o.at, Some(archive))).collect::<Result<Vec<_>>>()?, stdin.as_deref())?
@@ -92,7 +92,7 @@ pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
     let roots = paths.iter().map(|p| match (&taken, &o.stdin) { (Some(t), Some(n)) if input::is_stdin(p) => Ok(input::root(t, &o.at, n)), _ => root(p, &o.at, Some(archive)) }).collect::<Result<Vec<_>>>()?;
     let mut scan = Scan::new(roots, &[Own::new(me, archive, true)], leave, (o.limits.memory / 2).max(32 << 20), o.limits.threads.min(8), &|n, list, said| plan::least(backend, n, list, said * 3, held))?;
     scan.as_in(ix); let left = scan.leave.as_ref().map(|l| l.check(o.deletes)).transpose()?.unwrap_or_default();
-    let (dropped, same) = compare(ix, &mut scan, o.force)?;
+    let other = read_already(&a, &scan, &o.limits)?; let (dropped, same) = compare(ix, &mut scan, o.force, &other)?;
     let files = |n: &HashSet<u32>| n.iter().filter(|&&i| matches!(ix.entries[i as usize].kind, Kind::File(_))).count(); let replaced = files(&dropped);
 
     // which blocks to look for repeats in: those of files that are being replaced, then the newest
@@ -132,8 +132,14 @@ pub fn add(archive: &Path, paths: &[PathBuf], o: &Options) -> Result<Added> {
     Ok(Added { report: r, scan, same, replaced })
 }
 
-/// Compares the names found with those in the archive. What is already there unchanged is set aside. Returns the entries to drop, and how many files are the same.
-fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, usize)> {
+/// The time of what came from the standard input is that of now, and on a disk with steps of 2 s that of the version before as well. It has been read anyway, so its content is compared. Returns the entries that have the size and the time of it, but another content.
+fn read_already(a: &Archive, scan: &Scan, l: &Limits) -> Result<HashSet<usize>> {
+    let ix = &a.index; let given: Vec<(&crate::scan::Item, &File)> = scan.items.iter().filter_map(|i| Some((i, scan.given(i)?))).collect(); if given.is_empty() { return Ok(HashSet::new()) }
+    let with: HashMap<usize, &File> = ix.entries.iter().enumerate().filter_map(|(n, e)| given.iter().find(|(i, _)| matches!(e.kind, Kind::File(_)) && e.size == i.size && ix.path(e) == scan.path(i) && os::same_time((e.meta.mtime, e.meta.nanos), (i.meta.mtime, i.meta.nanos))).map(|(_, f)| (n, *f))).collect();
+    let v = crate::held::once_more(a, with.keys().copied().collect(), &|n| with[&n].try_clone().ok(), &l.without(plan::Held::Bytes(scan.memory()))).map_err(|e| if e.code == "damaged" { Error { msg: format!("{}; nothing was changed", e.msg), ..e } } else { e })?; Ok(v.into_iter().collect())
+}
+/// Compares the names found with those in the archive. What is already there unchanged is set aside. `other`: entries of which it is known that they are not the same. Returns the entries to drop, and how many files are the same.
+fn compare(ix: &Index, scan: &mut Scan, force: bool, other: &HashSet<usize>) -> Result<(HashSet<u32>, usize)> {
     let old: HashMap<&[u8], u32> = ix.entries.iter().enumerate().map(|(i, e)| (ix.path(e), i as u32)).collect();
     // folders that need not have an entry of their own
     let mut inner: HashSet<&[u8]> = HashSet::new();
@@ -155,7 +161,7 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
         let same = match (e.kind, i.kind) {
             (Kind::Dir, _) => time && mode,
             (Kind::Link, Kind::Link) => time && os::leads_to(&s.real(i), ix.target(e)),
-            (Kind::File(_), Kind::File(_)) => time && e.size == i.size && mode,
+            (Kind::File(_), Kind::File(_)) => time && e.size == i.size && mode && !other.contains(&(n as usize)),
             _ => false,
         };
         if !same { dropped.insert(n); if !is_dir { changed.push(show(p)) } } !same
@@ -171,7 +177,7 @@ fn compare(ix: &Index, scan: &mut Scan, force: bool) -> Result<(HashSet<u32>, us
 
 /// Does the file still begin with the bytes that were read? A log that has only grown does.
 fn begins_with(p: &Path, size: u64, crc: u32) -> bool {
-    let Ok(f) = fs::File::open(p) else { return false }; let (mut h, mut n, mut b) = (crc32fast::Hasher::new(), 0, vec![0; 1 << 16]); let mut f = f.take(size);
+    let Ok(f) = os::open_itself(p) else { return false }; let (mut h, mut n, mut b) = (crc32fast::Hasher::new(), 0, vec![0; 1 << 16]); let mut f = f.take(size);
     loop { match f.read(&mut b) { Ok(0) => return n == size && h.finalize() == crc, Ok(k) => { h.update(&b[..k]); n += k as u64 } Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {} Err(_) => return false } }
 }
 

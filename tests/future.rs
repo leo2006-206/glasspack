@@ -1,8 +1,9 @@
 //! What later versions of glasspack may write, and what earlier ones wrote: archives with parts that this one does not know, and saved ones that every version must open.
 mod forge;
 mod sys;
+use sys::Command;
 use forge::{forge, Parts};
-use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs, path::{Path, PathBuf}, process::Stdio};
 
 struct Dir(PathBuf);
 impl Dir {

@@ -2,7 +2,7 @@
 use super::{Id, Lock, Stamp};
 use std::{borrow::Cow, collections::{BTreeMap, HashMap, HashSet}, ffi::{c_void, OsStr, OsString}, fs::{self, DirEntry, File, Metadata, OpenOptions}, io::{self, ErrorKind}, mem::{size_of, zeroed, ManuallyDrop}, path::{Component, Path, PathBuf, Prefix}, process::ExitCode, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration,
     os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt}, io::{AsRawHandle, FromRawHandle}}};
-use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::{GetCurrentProcess, OpenProcessToken}, IO::OVERLAPPED}};
+use windows_sys::Win32::{Foundation::*, Security::*, Storage::FileSystem::*, System::{Console::*, Ioctl::FSCTL_SET_COMPRESSION, Memory::*, ProcessStatus::*, SystemInformation::*, Threading::{GetCurrentProcess, OpenProcessToken}, IO::{DeviceIoControl, OVERLAPPED}}};
 
 fn h(f: &File) -> HANDLE { f.as_raw_handle() as HANDLE }
 fn done(r: i32) -> io::Result<()> { if r != 0 { Ok(()) } else { Err(io::Error::last_os_error()) } }
@@ -302,10 +302,13 @@ impl At for File {
 }
 pub fn bad_spot(e: &io::Error) -> bool { matches!(code(e), ERROR_CRC | ERROR_IO_DEVICE | ERROR_SECTOR_NOT_FOUND | ERROR_READ_FAULT | ERROR_SEEK) }
 /// Past the memory of the system: it never forgets a file that somebody has open in the usual way, and we have.
-pub fn from_disk(f: &File) -> io::Result<File> {
-    let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g == INVALID_HANDLE_VALUE { return f.try_clone() }
-    let g = unsafe { File::from_raw_handle(g as _) }; match sectors(&g, &mut [0], 0) { Err(e) if !bad_spot(&e) => f.try_clone(), _ => Ok(g) } // a spot that cannot be read is no reason to look into the memory instead
+pub fn from_disk(f: &File) -> io::Result<Option<File>> {
+    // what Windows compresses it reads through its memory whatever the handle asks for. An archive of this run is not compressed; another one stays as it is, for a handle that only reads cannot change that
+    let packed = || f.metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0); if packed() { uncompressed(f); let _ = f.sync_all(); if packed() { return Ok(None) } }
+    let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING) }; if g == INVALID_HANDLE_VALUE { return Ok(None) }
+    let g = unsafe { File::from_raw_handle(g as _) }; match sectors(&g, &mut [0], 0) { Err(e) if !bad_spot(&e) => Ok(None), _ => Ok(Some(g)) } // a spot that cannot be read is no reason to look into the memory instead
 }
+pub fn uncompressed(f: &File) { let (how, mut n) = (COMPRESSION_FORMAT_NONE, 0); unsafe { DeviceIoControl(h(f), FSCTL_SET_COMPRESSION, (&raw const how).cast(), size_of_val(&how) as u32, null_mut(), 0, &mut n, null_mut()) }; }
 /// Such a file gives only whole sectors, and only into memory that begins like one; anything else is an invalid parameter. `PART` is a multiple of the sectors of every disk.
 fn sectors(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> {
     const PART: usize = 64 << 10; let skip = (at % PART as u64) as usize; let n = (skip + b.len().min(1 << 20)).next_multiple_of(PART); let mut v = vec![0u8; n + PART]; let k = v.as_ptr().align_offset(PART); let v = &mut v[k..k + n];
@@ -348,6 +351,13 @@ pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> {
     let (Some(n), Some(near)) = (number, near) else { return Ok(None) }; let d = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: ExtendedFileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { ExtendedFileId: n.FileId } };
     let g = unsafe { OpenFileById(h(&near), &d, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), FILE_FLAG_OPEN_REPARSE_POINT) }; if g == INVALID_HANDLE_VALUE { return Ok(None) }
     let f = unsafe { File::from_raw_handle(g as _) }; Ok(f.metadata().and_then(|m| stamp(&f, &m)).ok())
+}
+/// Who opens a file and does not allow others to write is refused as long as somebody has it open to write.
+pub fn written_to(p: &Path) -> Option<bool> { match OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p) { Ok(_) => Some(false), Err(e) if code(&e) == ERROR_SHARING_VIOLATION => Some(true), Err(_) => None } }
+/// As above, without the way through the folders.
+pub fn written_by(f: &File) -> Option<bool> {
+    let g = unsafe { ReOpenFile(h(f), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_FLAG_OPEN_REPARSE_POINT) }; if g != INVALID_HANDLE_VALUE { drop(unsafe { File::from_raw_handle(g as _) }); return Some(false) }
+    (code(&io::Error::last_os_error()) == ERROR_SHARING_VIOLATION).then_some(true)
 }
 pub fn stamp_at(p: &Path, m: &Metadata) -> io::Result<Stamp> { stamp(&open(p, 0, true)?, m) }
 pub fn mtime(m: &Metadata) -> (i64, u32) { since(m.last_write_time() as i64) }

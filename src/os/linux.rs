@@ -1,7 +1,22 @@
 //! Linux only. What each function promises stands in `mod.rs`.
 pub use super::unix::*;
-use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}};
+use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}, sync::{Once, atomic::{AtomicI32, Ordering::Relaxed}}, time::Duration};
 
+/// A program that starts another one leaves it a copy of all its open files until that one begins, some moments later. So who seems to write is asked for again, up to 63 ms, and about a second in all.
+pub fn written_to(p: &Path) -> Option<bool> { written_by(&open_itself(p).ok()?) }
+pub fn written_by(f: &File) -> Option<bool> {
+    static PATIENCE: AtomicI32 = AtomicI32::new(16); let mut r = written(f); if r != Some(true) || PATIENCE.load(Relaxed) <= 0 { return r }
+    for k in 0..6 { std::thread::sleep(Duration::from_millis(1 << k)); r = written(f); if r != Some(true) { return r } } PATIENCE.fetch_sub(1, Relaxed); r
+}
+/// The system gives a lease for reading only if nobody has the file open to write, or mapped to write, which counts as long as the map is there. It gives one only to the owner of the file and to root, and not on every disk.
+/// Who opens the file to write while we have it waits until we give it back, which is at once; the system tells us of him with a signal, SIGIO, which would end us: so it is ignored from the first question on, unless somebody has a use for it. (Another signal could be chosen for each file, which costs one more call for each.)
+fn written(f: &File) -> Option<bool> {
+    static ONCE: Once = Once::new(); ONCE.call_once(|| unsafe { let mut now: libc::sigaction = std::mem::zeroed(); if libc::sigaction(libc::SIGIO, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_DFL { libc::signal(libc::SIGIO, libc::SIG_IGN); } });
+    let fd = f.as_raw_fd(); unsafe {
+        if libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) == 0 { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK); return Some(false) }
+    }
+    (io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN)).then_some(true)
+}
 /// Only what is too long.
 pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { let near = near(dest); names.filter_map(|(i, n, _)| Some((i, too_long(dest, near, n)?))).collect() }
 
@@ -42,7 +57,7 @@ pub fn take_place(f: &File, t: &Path, dest: &Path, named: bool) -> io::Result<()
 #[inline] pub fn unfinished(_: Option<&Path>) {}
 
 /// The system drops its copy, however many have the file open.
-pub fn from_disk(f: &File) -> io::Result<File> { unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED); } f.try_clone() }
+pub fn from_disk(f: &File) -> io::Result<Option<File>> { if unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) } == 0 { f.try_clone().map(Some) } else { Ok(None) } }
 
 fn times((s, nanos): (i64, u32)) -> [libc::timespec; 2] { let t = libc::timespec { tv_sec: s, tv_nsec: nanos.min(999_999_999) as _ }; [t, t] }
 #[inline] pub fn set_time(f: &File, t: (i64, u32)) -> io::Result<()> { done(unsafe { libc::futimens(f.as_raw_fd(), times(t).as_ptr()) }) }

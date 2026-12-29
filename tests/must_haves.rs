@@ -1,7 +1,8 @@
 //! Five things that a user missed: damaged archives give back what is good, a crash of `query`, files that are not text are packed, progress, and statistics.
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, process::{Output, Stdio}};
 
 mod sys;
+use sys::Command;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("must-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }

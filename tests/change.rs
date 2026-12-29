@@ -1,9 +1,10 @@
 //! `rm`, `compact`, `merge`: against a model, killed, without room on the disk, side by side, with damaged and made-up archives; and each point of INTERFACE.md, "Learned from the reviews".
 //! A longer random run, and one with files of many blocks: CHANGE_SEED=7 CHANGE_STEPS=2000 CHANGE_SIZE=20 cargo test --test change random_0
-use std::{collections::BTreeMap, fs::{self, File}, io::Read, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::{Duration, Instant, SystemTime}};
+use std::{collections::BTreeMap, fs::{self, File}, io::Read, path::{Path, PathBuf}, process::{Output, Stdio}, time::{Duration, Instant, SystemTime}};
 mod forge;
 mod speed;
 mod sys;
+use sys::Command;
 use sys::Meta;
 
 struct Dir(PathBuf);

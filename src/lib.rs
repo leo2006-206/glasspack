@@ -8,6 +8,7 @@ pub mod config;
 pub mod crew;
 pub mod format;
 pub mod grep;
+pub mod held;
 pub mod holes;
 pub mod input;
 pub mod mem;

@@ -11,9 +11,10 @@
 //! 10. Little memory: `with_little_memory` here, `audit::h5_names_count_as_memory`.
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
 #![cfg(target_os = "linux")]
-use std::{fs, os::unix::{fs::{FileTypeExt, MetadataExt}, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use std::{fs, os::unix::{fs::{FileTypeExt, MetadataExt}, process::ExitStatusExt}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
 mod forge;
 mod sys;
+use sys::Command;
 use sys::{clean, same, symlink};
 struct Dir(PathBuf);
 impl Dir {

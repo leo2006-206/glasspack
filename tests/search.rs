@@ -1,5 +1,7 @@
 //! grep and query on awkward folders: against a plain search of the original files, and columns against text. FUZZ=n for new data.
-use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Output}};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::Output};
+mod sys;
+use sys::Command;
 use glasspack::{backend::Backend, block::Worker, grep::Pattern, transform::{split::classify, Class, Input}, view::{Columns, View}};
 use xxhash_rust::xxh3::xxh3_64;
 

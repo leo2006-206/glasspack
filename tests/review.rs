@@ -1,8 +1,9 @@
 //! What the bug review of 2026-12-24 found. `GLASS_BIN=/path/to/other/glass` runs them on another build: on the one before, each fails.
 #![cfg_attr(not(target_os = "linux"), allow(unused))] // what only tests for other systems need
-use std::{fs, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
+use std::{fs, path::{Path, PathBuf}, process::{Output, Stdio}};
 mod speed;
 mod sys;
+use sys::Command;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -100,7 +101,7 @@ fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 /// Only Linux: no other system has such a limit for one program
 #[cfg(target_os = "linux")] #[test] fn few_threads() {
     if !sys::rights() { return } // no limit holds for root
-    use std::os::unix::process::CommandExt; let t = Dir::new("threads"); t.put("d/a.csv", (0..300_000).map(|i| format!("{},{i}\n", i as u64 * 7919 % 1003)).collect::<String>()); t.put("e/b.txt", "new\n");
+    let t = Dir::new("threads"); t.put("d/a.csv", (0..300_000).map(|i| format!("{},{i}\n", i as u64 * 7919 % 1003)).collect::<String>()); t.put("e/b.txt", "new\n");
     for a in [&["pack", "d"][..], &["add", "d.glass", "e/."], &["verify", "d.glass"], &["unpack", "d.glass", "-o", "o"], &["cat", "d.glass", "a.csv"], &["grep", "9", "d.glass", "-c"]] {
         // this user has more than one already, so not one can be started
         let mut c = t.cmd(&[a, &["-j", "64", "--memory", "60G"]].concat()); unsafe { c.pre_exec(move || { let l = libc::rlimit { rlim_cur: 1, rlim_max: 1 }; libc::setrlimit(libc::RLIMIT_NPROC, &l); Ok(()) }) };
@@ -523,7 +524,7 @@ fn peak(t: &Dir, a: &[&str]) -> (f64, Output) {
 /// Only Unix: Windows has no such state.
 #[cfg(unix)] #[test] #[ignore = "accepted: very rare"] fn closed_output() {
     let t = Dir::new("closed"); t.put("d/a", "1\n"); t.ok(&["pack", "d"]);
-    let mut c = t.cmd(&["cat", "d.glass", "a"]); unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::close(1); Ok(()) }) }; assert_eq!(c.status().unwrap().code(), Some(2));
+    let mut c = t.cmd(&["cat", "d.glass", "a"]); unsafe { c.pre_exec(|| { libc::close(1); Ok(()) }) }; assert_eq!(c.status().unwrap().code(), Some(2));
 }
 /// `--replace` deleted the originals, and was read as "replace the version in the archive". A CSV whose first line does not look like names was read without them, and only its rows showed that.
 #[test] fn clear_names() {

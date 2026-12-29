@@ -46,6 +46,12 @@ An archive opens on Linux, macOS and Windows. What a system cannot hold is said 
 
 **Permissions on Windows.** There is only "read-only". What an archive from Linux or macOS knows beyond that stays in it when you change it on Windows.
 
+**`kept app.log: another program has it open to write`.** `--delete-originals` keeps such a file on Linux and Windows, for that program may write more, and that would be lost. It also keeps one that a program had open when it was compared. End the program, and run `glass add logs.glass logs/. --delete-originals`. With `--verify` the file is only named.
+
+**On macOS, end programs that write to the files before you use `--verify`, `--delete-originals` or `glass verify ARCHIVE FOLDER`.** Nothing tells there that a program still has a file open. On the disk of the Mac (APFS) `glass` notices what is written while it compares, but not what is written through a memory map, as some databases do. On sticks and cards (FAT32, exFAT) it can miss both. Then a file may be called the same, or be deleted, though the archive does not have the last change.
+
+**The same can happen on Linux and Windows with memory maps:** on Linux with files that belong to somebody else and on some disks of other computers, and on Windows and in a container (Docker, Podman) if the program has closed the file but still writes to it through the map.
+
 **`--delete-originals` keeps more on macOS and Windows.** It deletes only what `unpack` brings back whole. Files with a quarantine mark, tags, more streams or access lists of their own stay, and it says why.
 
 **Quotes on Windows.** PowerShell knows `'*.log'`; the old command prompt knows only `"*.log"`.
@@ -67,6 +73,8 @@ memory = "1G"
 **I removed files, but the archive has the same size.** `glass rm` only takes them off the list. `glass compact logs.glass` gives the space back.
 
 **`error[busy]`.** Another command is changing this archive. Wait until it is done.
+
+**`the archive could not be read from the disk itself`.** The files were compared. But Windows, or the system of the disk, gave the archive from its memory, so a disk that wrote something else would not be noticed. On Windows that happens with an archive that is compressed there: `compact /u logs.glass` ends that. To look at the disk itself, start the computer anew, and then run `glass verify logs.glass`.
 
 **There is a folder `logs.glass-deleting`.** `--delete-originals` was interrupted. Nothing is lost: rename the folder back to `logs`, and run `glass add logs.glass logs/. --delete-originals`.
 

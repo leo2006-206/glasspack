@@ -2,7 +2,7 @@
 //! `GLASS_BIN=/path/to/other/glass` runs the tests on another build.
 //! Only Unix, all of it: the terminals of Windows are made in another way, and send the text drawn anew, not as the program wrote it. `only_windows.rs` looks at what goes to a console there.
 #![cfg(unix)]
-use std::{fs, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs, io::Read, path::{Path, PathBuf}, process::Stdio};
 
 struct Dir(PathBuf);
 /// Where an output of the program goes.
@@ -11,6 +11,7 @@ enum To { Screen, Pipe }
 use To::*;
 mod speed;
 mod sys;
+use sys::Command;
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("term-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
     fn at(&self, s: &str) -> PathBuf { self.0.join(s) }

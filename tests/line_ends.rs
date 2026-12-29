@@ -1,6 +1,7 @@
 //! Lines that end with CR LF, as Windows writes them (number 17 of its special cases): the same bytes come back, and every system answers the same. The answers are those of Linux.
-use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs, path::{Path, PathBuf}, process::Stdio};
 mod sys;
+use sys::Command;
 struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ends-{name}")); sys::clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
