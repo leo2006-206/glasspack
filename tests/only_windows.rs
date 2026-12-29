@@ -4,13 +4,17 @@
 #![cfg(target_os = "windows")]
 mod forge;
 use forge::{made, What::{File as File_, Folder, Link}};
-use std::{ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
+use std::{cell::{Cell, RefCell}, sync::{RwLock, RwLockReadGuard, RwLockWriteGuard}, ffi::{OsStr, OsString}, fs::{self, File}, io::Read, os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, process::{Output, Stdio}, time::Duration};
 mod sys;
 use sys::Command;
 use sys::{clean, symlink, Meta};
 struct Dir(PathBuf);
+/// Two tests read the counter of the whole disk: nothing of this file may run beside them. So whoever makes a folder with `Dir::new` stands in this lock until his thread ends, and those two take it for themselves alone.
+static DISK: RwLock<()> = RwLock::new(()); #[allow(dead_code)] enum Turn { Beside(RwLockReadGuard<'static, ()>), Alone(RwLockWriteGuard<'static, ()>) } thread_local! { static TURN: RefCell<Option<Turn>> = const { RefCell::new(None) } }
+fn beside() { TURN.with(|t| { let mut t = t.borrow_mut(); if t.is_none() { *t = Some(Turn::Beside(DISK.read().unwrap_or_else(|e| e.into_inner()))) } }) }
+fn alone() { TURN.with(|t| { let mut t = t.borrow_mut(); *t = None; *t = Some(Turn::Alone(DISK.write().unwrap_or_else(|e| e.into_inner()))) }) }
 impl Dir {
-    fn new(name: &str) -> Dir { let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("win-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
+    fn new(name: &str) -> Dir { beside(); let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("win-{name}")); clean(&p); fs::create_dir_all(p.join("home/glasspack")).unwrap(); Dir(p) }
     fn at(&self, s: &str) -> PathBuf { self.0.join(s) }
     fn put(&self, p: &str, b: impl AsRef<[u8]>) { let p = self.at(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, b).unwrap() }
     fn get(&self, p: &str) -> String { fs::read_to_string(self.at(p)).unwrap_or_else(|e| panic!("{p}: {e}")) }
@@ -588,28 +592,36 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let show = |v: &[(String, u64)]| v.iter().map(|(n, m)| format!("{n} {m:o}")).collect::<Vec<_>>().join(", "); assert!(first == after_new && first == after_changes, "at first: {}\none file more: {}\ntwo files changed: {}", show(&first), show(&after_new), show(&after_changes));
 }
 
+/// The counter of the system for all its disks, in bytes read; and the same once nobody else reads: without that a plain `pack` once had 109 MB. If it does not get quiet in half a minute, `loud` says so.
+fn from_disks() -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) }
+fn once_quiet(loud: &Cell<bool>) -> u64 { let mut n = from_disks(); for _ in 0..30 { std::thread::sleep(Duration::from_secs(1)); let m = from_disks(); if m - n < 1 << 20 { return from_disks() } n = m } loud.set(true); n }
+/// MB read from the disk by a plain `pack`, one with `--verify` and one with `--delete-originals`, for a file that holds `noise` twice. The archive has it once: so reading the archive costs `size`, the size of `noise` in MB, and reading the source instead would cost twice that.
+/// The source is read just before each, so that it comes from the memory. It is no measurement if the plain one read much all the same, or somebody else did, or one of the others read clearly more than the archive: then all again, and after five times it is red. One that read less than the archive is not measured again: that is the fault.
+fn read_back(t: &Dir, noise: &[u8], size: u64) -> (u64, u64, u64, String) {
+    use std::io::Write; let mut all = vec![];
+    for _ in 0..5 {
+        let loud = Cell::new(false); fs::create_dir_all(t.at("d")).unwrap(); { let mut f = File::create(t.at("d/a.bin")).unwrap(); for _ in 0..2 { f.write_all(noise).unwrap() } }
+        let run = |a: &[&str], made: &str| { let _ = fs::remove_file(t.at("p.glass")); { let mut f = File::open(t.at("d/a.bin")).unwrap(); let mut b = vec![0; 1 << 20]; while f.read(&mut b).unwrap() > 0 {} } let n = once_quiet(&loud); t.ok(a); let n = (from_disks() - n) >> 20; let len = fs::metadata(t.at(made)).unwrap().len() >> 20; assert!((size..size * 5 / 4).contains(&len), "the archive has {len} MB"); n };
+        let _ = (fs::remove_file(t.at("v.glass")), fs::remove_file(t.at("d.glass"))); let (plain, verified, deleted) = (run(&["pack", "d", "-o", "p.glass"], "p.glass"), run(&["pack", "d", "-o", "v.glass", "--verify"], "v.glass"), run(&["pack", "d", "--delete-originals"], "d.glass"));
+        all.push(format!("MB read from the disk: pack {plain}, with --verify {verified}, with --delete-originals {deleted}{}", if loud.get() { ", while others read too" } else { "" })); println!("{}", all.last().unwrap()); assert!(!t.at("d").exists());
+        if !loud.get() && plain < size / 5 && verified.max(deleted) < plain + size * 3 / 2 { return (plain, verified, deleted, all.join("\n")) }
+    }
+    panic!("no measurement in five: the source, or something else, was read from the disk too:\n{}", all.join("\n"))
+}
 /// `pack --verify` and `--delete-originals` promise to read the new archive back from the disk. The counter of the system says how much was read from the disks: what comes from the memory of the system does not count.
 /// It only forgets a file when nobody has it open in the usual way, and the program itself still has: so it is read past that memory. Before, 0 to 33 MB of 256 came from the disk.
 #[test] fn the_new_archive_is_read_from_the_disk() {
-    const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
-    let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
-    // the counter is that of the whole machine: each measurement waits until nobody else reads. Without that a plain `pack` once had 109 MB
-    let quiet = || { let mut n = count(); for _ in 0..30 { std::thread::sleep(Duration::from_secs(1)); let m = count(); if m - n < MB { break } n = m } count() };
-    let n = quiet(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = quiet(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
+    const MB: u64 = 1 << 20; alone(); let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); let (plain, verified, deleted, said) = read_back(&t, &noise, 256);
     // that the counter sees such reading at all: the archive once more, past the memory of the system
-    let n = quiet(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
-    let n = quiet(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
-    assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
+    let n = once_quiet(&Cell::new(false)); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = (from_disks() - n) / MB;
+    let said = format!("{said}; the archive past the memory {past}"); println!("{said}"); assert!(past > 200, "the counter is of no use here: {said}"); assert!(verified > plain + 200 && deleted > plain + 200, "{said}");
 }
 /// 69. The same in a folder that Windows compresses (`compact /c`, or "Compress contents" in its properties): the new archive is made compressed there, and Windows reads such a file through its memory whatever the handle asks for: 0 to 1 MB of 128 came from the disk, so a disk that wrote something else is not noticed, and the originals are deleted after that.
 #[test] fn the_new_archive_is_read_from_the_disk_in_a_compressed_folder() {
-    const MB: u64 = 1 << 20; let t = Dir::new("from-disk-compressed"); let mut x = 11u64; let noise: Vec<u8> = (0..128 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); let o = Command::new("compact").arg("/c").arg(&t.0).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout)); t.put("d/a.bin", &noise);
-    let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
+    const MB: u64 = 1 << 20; alone(); let t = Dir::new("from-disk-compressed"); let mut x = 11u64; let noise: Vec<u8> = (0..128 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); let o = Command::new("compact").arg("/c").arg(&t.0).output().unwrap(); assert!(o.status.success(), "{}", text(&o.stdout));
     // Windows itself reads and writes such files again for a while: each measurement waits until the disk is quiet. First what both options read the archive with, and then the program
-    let quiet = || { let mut n = count(); for _ in 0..30 { std::thread::sleep(Duration::from_secs(1)); let m = count(); if m - n < MB { break } n = m } count() };
-    let f = File::options().read(true).write(true).create_new(true).open(t.at("f")).unwrap(); { use std::io::Write; (&f).write_all(&noise).unwrap() } glasspack::os::sync(&f).unwrap(); let n = quiet(); let g = glasspack::os::from_disk(&f).unwrap(); let mut b = vec![0; 1 << 20]; for k in 0..128 { glasspack::os::At::read_exact_at(&g, &mut b, k * MB).unwrap(); assert!(b == noise[(k * MB) as usize..][..1 << 20]) } let read = count() - n;
-    let run = |a: &[&str]| { let n = quiet(); t.ok(a); (count() - n) / MB }; let (plain, verified, deleted) = (run(&["pack", "d", "-o", "p.glass"]), run(&["pack", "d", "-o", "v.glass", "--verify"]), run(&["pack", "d", "--delete-originals"]));
-    let said = format!("in a compressed folder {} of 128 MB of a new file came from the disk; pack read {plain} MB, with --verify {verified}, with --delete-originals {deleted}", read / MB); println!("{said}"); assert!(read > 100 * MB && deleted > 100, "{said}");
+    let f = File::options().read(true).write(true).create_new(true).open(t.at("f")).unwrap(); { use std::io::Write; (&f).write_all(&noise).unwrap() } glasspack::os::sync(&f).unwrap(); let n = once_quiet(&Cell::new(false)); let g = glasspack::os::from_disk(&f).unwrap(); let mut b = vec![0; 1 << 20]; for k in 0..128 { glasspack::os::At::read_exact_at(&g, &mut b, k * MB).unwrap(); assert!(b == noise[(k * MB) as usize..][..1 << 20]) } let read = (from_disks() - n) / MB; drop((f, g)); fs::remove_file(t.at("f")).unwrap();
+    let (_, verified, deleted, said) = read_back(&t, &noise, 128); let said = format!("in a compressed folder {read} of 128 MB of a new file came from the disk; {said}"); println!("{said}"); assert!(read > 100 && verified > 100 && deleted > 100, "{said}");
 }
 /// 69. A new archive is not compressed in such a folder, whoever makes it; what is unpacked there is, as the user set it. An archive that is compressed already stays so when something is added to it: then the check goes on, and says that it could not look at the disk.
 #[test] fn a_compressed_folder_and_a_compressed_archive() {
