@@ -177,6 +177,8 @@ pub type Id = (u64, u64);
 /// What tells that a file has not been written to between two looks. `ctime`: when anything about it changed, which no program can set; also when one of its names is deleted. `links`: how many names it has.
 #[derive(PartialEq, Clone, Copy)]
 pub struct Stamp { pub id: Id, pub size: u64, pub mtime: (i64, i64), pub ctime: (i64, i64), pub links: u64 }
+/// On a disk that counts times in steps of 2 s: does a file get the time at which the step ends, and not that at which it began? Windows: yes, with FAT32 and with exFAT (measured on 2022 and 2025). Linux: no.
+pub const COARSE_TIMES_AHEAD: bool = cfg!(target_os = "windows");
 /// Does another program have this file open to write to it? `None`: this system does not tell. The stamp does not tell either: on FAT32, exFAT and some ReFS the time of a file moves only when who wrote to it closes it.
 /// So who asks this first and takes the stamp after it knows of every writing until he asked. Windows: where a file is open to nobody else at all, that counts as writing. Linux: a map to write counts too; only the owner of the file and root are told.
 #[inline] pub fn written_to(p: &Path) -> Option<bool> { sys::written_to(p) }

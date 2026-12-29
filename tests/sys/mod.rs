@@ -35,6 +35,8 @@ pub const NO_FILE: &str = if cfg!(windows) { "cannot find the file" } else { "No
     fn mtime(&self) -> i64 { (std::os::windows::fs::MetadataExt::last_write_time(self) as i64 - 116_444_736_000_000_000).div_euclid(10_000_000) }
     fn mtime_nsec(&self) -> i64 { (std::os::windows::fs::MetadataExt::last_write_time(self) as i64 - 116_444_736_000_000_000).rem_euclid(10_000_000) * 100 }
 }
+/// The file was written long ago. For tests that delete hundreds of files right after they made them and are not about time: `glass` waits for those on FAT32 and exFAT (74).
+#[allow(dead_code)] pub fn long_ago(p: impl AsRef<std::path::Path>) { std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap() }
 /// What of these permissions is left when they have been in an archive that came from, or goes to, a disk of this system.
 pub fn kept(mode: u32) -> u32 { if cfg!(windows) { if mode & 0o200 == 0 { 0o444 } else { 0o644 } } else { mode } }
 /// Deletes a folder of a test, whatever permissions are in it.
