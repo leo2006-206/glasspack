@@ -1,13 +1,16 @@
 //! `Command` as in std, but no program that a test starts runs for good: what is still there after `LIMIT` is ended with all that it started, and the log of the test says which command it was. A test that waits for it goes on then, and fails.
+//! A program that has ended may have left another one that still holds a pipe which the test reads. So a test program that has started something, and for as long as the limit neither starts anything nor has anything running, ends itself. On Windows it takes with it all that is left: there it holds the output of the test program too, and who reads that (a `| grep` in the CI) would wait after its end.
 //! Without that a program that hangs stops the whole job, and nobody learns which one it was (70). `one_place.rs` sees to it that no test uses the one of std.
 use std::{ffi::OsStr, fmt, io, path::Path, process::{self, Child, ExitStatus, Output, Stdio}, sync::{Mutex, Once}, time::{Duration, Instant}};
 
 /// Far more than any of them needs, also on a slow machine.
 const LIMIT: Duration = Duration::from_secs(300);
+/// `GLASS_TEST_LIMIT`: other seconds, for the test of this.
+fn usual() -> Duration { std::env::var("GLASS_TEST_LIMIT").map_or(LIMIT, |s| Duration::from_secs(s.parse().unwrap())) }
 pub struct Command { c: process::Command, limit: Duration, /** Which of the standard input, output and error were set. */ set: [bool; 3] }
 impl fmt::Debug for Command { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { self.c.fmt(f) } }
 impl Command {
-    pub fn new(p: impl AsRef<OsStr>) -> Command { Command { c: process::Command::new(p), limit: LIMIT, set: [false; 3] } }
+    pub fn new(p: impl AsRef<OsStr>) -> Command { Command { c: process::Command::new(p), limit: usual(), set: [false; 3] } }
     /// Another limit, for the test of this.
     pub fn limit(&mut self, t: Duration) -> &mut Command { self.limit = t; self }
     pub fn arg(&mut self, a: impl AsRef<OsStr>) -> &mut Command { self.c.arg(a); self }
@@ -23,7 +26,7 @@ impl Command {
     #[cfg(unix)] pub unsafe fn pre_exec(&mut self, f: impl FnMut() -> io::Result<()> + Send + Sync + 'static) -> &mut Command { std::os::unix::process::CommandExt::pre_exec(&mut self.c, f); self }
     #[cfg(windows)] pub fn raw_arg(&mut self, a: impl AsRef<OsStr>) -> &mut Command { std::os::windows::process::CommandExt::raw_arg(&mut self.c, a); self }
     #[cfg(windows)] pub fn creation_flags(&mut self, n: u32) -> &mut Command { std::os::windows::process::CommandExt::creation_flags(&mut self.c, n); self }
-    pub fn spawn(&mut self) -> io::Result<Child> { let c = self.c.spawn()?; watch(&c, format!("{:?}", self.c), self.limit); Ok(c) }
+    pub fn spawn(&mut self) -> io::Result<Child> { #[cfg(windows)] with_all_that_is_left(); let c = self.c.spawn()?; watch(&c, format!("{:?}", self.c), self.limit); Ok(c) }
     pub fn status(&mut self) -> io::Result<ExitStatus> { self.spawn()?.wait() }
     /// What was not set is as std has it here: no input, and the rest is caught.
     pub fn output(&mut self) -> io::Result<Output> {
@@ -32,14 +35,26 @@ impl Command {
 }
 
 struct Watched { p: Running, line: String, since: Instant, limit: Duration }
-static ALL: Mutex<Vec<Watched>> = Mutex::new(vec![]);
+/// What runs, the last ones that were started, and when something last ran.
+static ALL: Mutex<(Vec<Watched>, Vec<String>, Option<Instant>)> = Mutex::new((vec![], vec![], None));
+fn say(s: String) { let _ = io::Write::write_all(&mut io::stderr(), s.as_bytes()); }
 fn watch(c: &Child, line: String, limit: Duration) {
-    ALL.lock().unwrap().push(Watched { p: Running::of(c), line, since: Instant::now(), limit });
+    { let mut a = ALL.lock().unwrap(); if a.1.len() == 10 { a.1.remove(0); } a.1.push(line.clone()); a.2 = Some(Instant::now()); a.0.push(Watched { p: Running::of(c), line, since: Instant::now(), limit }); }
     static ONCE: Once = Once::new(); ONCE.call_once(|| { std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_millis(500)); let mut v = ALL.lock().unwrap();
-        v.retain(|w| { if !w.p.is_there() { return false } if w.since.elapsed() < w.limit { return true }
-            let _ = io::Write::write_all(&mut io::stderr(), format!("\nstill running after {:?}, so it is ended: {}\n", w.limit, w.line).as_bytes()); w.p.end(); false });
+        std::thread::sleep(Duration::from_millis(500)); let mut a = ALL.lock().unwrap();
+        a.0.retain(|w| { if !w.p.is_there() { return false } if w.since.elapsed() < w.limit { return true }
+            say(format!("\nstill running after {:?}, so it is ended: {}\n", w.limit, w.line)); w.p.end(); false });
+        if !a.0.is_empty() { a.2 = Some(Instant::now()); } else if a.2.is_some_and(|t| t.elapsed() >= usual()) {
+            say(format!("\nfor {:?} nothing was started and nothing runs, but the tests are not at their end: most likely something that was started holds a pipe. They are ended. The last ones started:\n{}\n", usual(), a.1.join("\n"))); process::exit(101) }
     }); });
+}
+/// Puts this program into a job that ends all that is in it when its last handle is closed: ours, when we end. What we start is in it too.
+#[cfg(windows)] fn with_all_that_is_left() {
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess}; static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+        let j = CreateJobObjectW(std::ptr::null(), std::ptr::null()); let mut i: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed(); i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert!(!j.is_null() && SetInformationJobObject(j, JobObjectExtendedLimitInformation, &i as *const _ as _, size_of_val(&i) as u32) != 0 && AssignProcessToJobObject(j, GetCurrentProcess()) != 0, "{}", io::Error::last_os_error());
+    });
 }
 
 /// A program that this one has started. Its number is never that of another one: who has ended keeps it until somebody has waited for him, and then it is none of our children.

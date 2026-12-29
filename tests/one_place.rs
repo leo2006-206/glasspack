@@ -42,3 +42,13 @@ mod sys;
     let o = sh().arg(format!("{} & echo end", long(60)).replace("& echo", if cfg!(windows) { "& echo" } else { "; echo" })).limit(std::time::Duration::from_secs(2)).output().unwrap(); assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("end"), "{o:?}"); assert!((2..30).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
     let o = sh().arg(long(3)).output().unwrap(); assert!(o.status.success(), "{o:?}");
 }
+/// 70, the other way to hang: the program has ended, but something that it started is left, and holds the pipe that the test reads, or (on Windows) the output of the whole test program. Nobody is there then for whom the limit counts.
+/// Without `GLASS_HANGS` this starts itself in both ways; with it, it is the test program that leaves something or waits for it.
+#[test] fn who_waits_for_a_pipe_that_is_held() {
+    let line = if cfg!(windows) { "start /b ping -n 61 127.0.0.1" } else { "sleep 60 & echo end" }; let sh = || { let mut c = sys::Command::new(if cfg!(windows) { "cmd" } else { "sh" }); c.args([if cfg!(windows) { "/c" } else { "-c" }, line]); c };
+    match std::env::var("GLASS_HANGS").as_deref() { Ok("waits") => { sh().output().unwrap(); return } Ok(_) => { use std::process::Stdio; assert!(sh().stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()); return } _ => {} }
+    for how in ["waits", "leaves"] {
+        let start = std::time::Instant::now(); let o = sys::Command::new(std::env::current_exe().unwrap()).args(["--exact", "who_waits_for_a_pipe_that_is_held", "--nocapture"]).env("GLASS_HANGS", how).env("GLASS_TEST_LIMIT", "3").output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(start.elapsed().as_secs() < 30, "{how}: {:?} {o:?}", start.elapsed()); assert_eq!((o.status.code(), e.contains("holds a pipe") && e.contains(line)), if how == "waits" { (Some(101), true) } else { (Some(0), false) }, "{how}: {o:?}");
+    }
+}
