@@ -411,6 +411,13 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         assert!(has == "NEW\n" || c != 0 && t.at("d/a.log").exists(), "{a:?} says that all is well, and the archive has {has:?} for \"NEW\\n\": {c} {o}{e}");
     }
 }
+/// 74, what it costs: who has a time that could be one of a coarse disk, and of a moment ago, is waited for; all of them together, not one after the other. A time that is long over costs nothing, nor does one between two seconds.
+#[test] fn coarse_times_are_waited_for_once() {
+    let t = Dir::new("coarse-cost"); for i in 0..200 { t.put(&format!("d/{i}.log"), format!("{i}\n")) } use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    let mut took = |at: Duration| { for i in 0..200 { File::options().write(true).open(t.at(&format!("d/{i}.log"))).unwrap().set_modified(UNIX_EPOCH + at).unwrap() } let s = Instant::now(); let o = t.ok(&["pack", "d", "--verify", "--force"]); assert!(o.contains("200 files are the same"), "{o}"); s.elapsed() };
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap(); let old = took(Duration::from_secs(1_000_000_000)); while now().as_millis() % 2000 > 100 { std::thread::sleep(Duration::from_millis(10)) } let even = Duration::from_secs(now().as_secs() / 2 * 2); let fresh = took(even); let fine = took(now() - Duration::from_nanos(1_000_100));
+    assert!(fresh >= Duration::from_millis(1200) && fresh < Duration::from_secs(8) && old < fresh / 2 && fine < fresh / 2, "old {old:?}, a moment ago {fresh:?}, fine {fine:?}");
+}
 /// 76. The third command that says "the same", `verify ARCHIVE FOLDER`, does not have the common rule: a file that changes after it was compared, while others still are, is "the same", exit code 0. With the same size or more bytes, or gone. That was 63 for `pack --verify`.
 #[cfg(target_os = "linux")] #[test] fn review_verify_a_folder_that_changes_meanwhile() {
     let t = Dir::new("folder-while"); t.put("v.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); ssize_t r = real(fd, b, n, at); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); } return r; }\n");

@@ -1,7 +1,7 @@
 //! Has an archive the originals that it was made from? One rule for `pack --verify`, which gives the archive its name after that, and for `--delete-originals`, which deletes them after that.
 //! Everything that was packed is asked for, from the list of what was packed, and never from the archive. What nobody looked at is not the same.
 use crate::{format::*, os::{self, At, Stamp}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}};
+use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}, time::{Duration, SystemTime}};
 
 /// What is known of an original. `Same`: the archive has what stands there: every byte was compared, and nobody wrote to the file from before its first byte was read until all files were compared; a folder is a folder, a link leads where it led.
 /// `Longer`: it has more bytes now than when it was packed, however that came about, and none that was compared was another one. `Changed`: something else is there now, or nothing. `Unread`: it cannot be read again.
@@ -13,6 +13,21 @@ pub struct Held { pub entry: Vec<usize>, pub stamp: Vec<OnceLock<Stamp>>, pub no
 
 // What comparing found; all of it counts. MOVED: another thread had begun with another stamp; it is compared all the same. AWAY: at some moment there was no file, or a shorter one, so not all of it was compared.
 const MOVED: u8 = 1; const UNREAD: u8 = 2; const OTHER: u8 = 4; const AWAY: u8 = 8;
+
+/// How long until a write moves this time. FAT32 and exFAT count in steps of 2 s, some down and some up, and on such a disk another write in the same step leaves no sign. `None`: it is long over, or this is no whole, even second, as nearly always on a disk with finer times.
+fn unsettled(mtime: (i64, i64)) -> Option<Duration> {
+    const STEP: i64 = 2_000_000_000; if mtime.1 != 0 || mtime.0 % 2 != 0 { return None } let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?; let old = i64::try_from(now.as_nanos()).ok()?.checked_sub(mtime.0.checked_mul(1_000_000_000)?)?;
+    // a little more, for the clock that the files get their times from goes in steps too
+    if (-STEP..STEP).contains(&old) { Some(Duration::from_nanos((if old < 0 { -old } else { STEP - old }) as u64 + 30_000_000)) } else { None }
+}
+/// The stamp of a file that is about to be compared, such that every write after it moves it. `None`: it is no file. `size`: what it had when it was packed; with another one it is not the same anyway.
+/// This waits, up to 2 s, only on a disk with coarse times, and only for a file that was written to a moment ago; all that were are over it at once.
+pub fn before(f: &File, size: u64) -> io::Result<Option<Stamp>> {
+    let mut last = None; for _ in 0..3 {
+        let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if last == Some(s) || s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => std::thread::sleep(t) } last = Some(s);
+    }
+    Err(io::Error::other("it is written to all the time"))
+}
 
 /// `alone`: the archive was made of these items, so it has nothing else, and all of it is checked as `verify` does. `stop`: the first original that is not the same ends it with this error; without it each of them is looked at.
 /// An error `damaged` if the archive is, or if something that was packed is not in it: once, of the same kind, and as long as it was.
@@ -28,7 +43,7 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
 
     let stamp: Vec<OnceLock<Stamp>> = items.iter().map(|_| OnceLock::new()).collect(); let state: Vec<AtomicU8> = items.iter().map(|_| AtomicU8::new(0)).collect(); let why = Mutex::new(HashMap::new());
     let odd = |k: usize, s: u8, e: Option<io::Error>| { if let Some(f) = stop { return Err(f(k, match (s, e) { (_, Some(e)) => Now::Unread(e), (OTHER, _) => Now::Other, _ => Now::Changed })) } state[k].fetch_or(s, Relaxed); if let Some(e) = e { why.lock().unwrap().entry(k).or_insert(e); } Ok(()) };
-    let look = |i: &Item| -> io::Result<(File, Option<Stamp>)> { let f = match scan.given(i) { Some(g) => g.try_clone()?, None => os::open_itself(&scan.real(i))? }; let m = f.metadata()?; let s = if m.is_file() { Some(os::stamp(&f, &m)?) } else { None }; Ok((f, s)) };
+    let look = |i: &Item| -> io::Result<(File, Option<Stamp>)> { let f = match scan.given(i) { Some(g) => g.try_clone()?, None => os::open_itself(&scan.real(i))? }; let s = before(&f, i.size)?; Ok((f, s)) };
     // several threads can have parts of the same file: only if all of them find it with the same stamp it is the same; a log that grows meanwhile has another one for each of them, and is longer
     let open = |k: usize| -> Result<Option<File>> { let i = items[k]; let away = || odd(k, AWAY, None).map(|_| None); match look(i) {
         Ok((f, Some(s))) => { let first = *stamp[k].get_or_init(|| s) == s; if s.size < i.size || stop.is_some() && !(first && s.size == i.size) { return away() } if !first { odd(k, MOVED, None)? } Ok(Some(f)) }
