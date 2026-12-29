@@ -1,7 +1,7 @@
 //! Has an archive the originals that it was made from? One rule for `pack --verify`, which gives the archive its name after that, and for `--delete-originals`, which deletes them after that.
 //! Everything that was packed is asked for, from the list of what was packed, and never from the archive. What nobody looked at is not the same.
 use crate::{format::*, os::{self, At, Stamp}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}, time::{Duration, SystemTime}};
+use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync::{Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}}, path::Path, time::{Duration, SystemTime}};
 
 /// What is known of an original. `Same`: the archive has what stands there: every byte was compared, and nobody wrote to the file from before its first byte was read until all files were compared; a folder is a folder, a link leads where it led.
 /// `Longer`: it has more bytes now than when it was packed, however that came about, and none that was compared was another one. `Changed`: something else is there now, or nothing. `Unread`: it cannot be read again.
@@ -27,6 +27,23 @@ pub fn before(f: &File, size: u64) -> io::Result<Option<Stamp>> {
         let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if last == Some(s) || s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => std::thread::sleep(t) } last = Some(s);
     }
     Err(io::Error::other("it is written to all the time"))
+}
+
+/// How a file, folder or link stands there once nothing is compared any more. `None`: it is something else by now, or leads elsewhere than to `target`. A file with its stamp, which tells with that of `before` whether somebody wrote to it meanwhile; `true`: another program has it open to write, if `ask`.
+pub fn after(p: &Path, given: Option<&File>, kind: Kind, target: &[u8], ask: bool) -> io::Result<Option<(Option<Stamp>, bool)>> {
+    let used = ask && matches!(kind, Kind::File(_)) && given.is_none() && os::written_to(p) == Some(true); // before the stamp
+    let m = match given { Some(g) => g.metadata()?, None => os::there(p)? };
+    Ok(match kind {
+        Kind::Dir => m.is_dir().then_some((None, false)),
+        Kind::Link => if !m.is_symlink() { None } else if os::leads_to(p, target) { Some((None, false)) } else { os::read_link(p)?; None },
+        Kind::File(_) => if !m.is_file() { None } else { Some((Some(match given { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(p, &m)? }), used)) },
+    })
+}
+/// Something for each number below `n`, by several threads.
+pub fn each<T: Send>(n: usize, l: &Limits, one: impl Fn(usize) -> T + Sync) -> Result<Vec<T>> {
+    const PART: usize = 1000; let next = AtomicUsize::new(0); let some = || { let mut v = vec![]; loop { let a = next.fetch_add(PART, Relaxed); if a >= n { return v } v.push((a, (a..(a + PART).min(n)).map(&one).collect::<Vec<_>>())) } };
+    let mut parts: Vec<_> = team(n.div_ceil(PART).clamp(1, l.threads.clamp(1, 8)), some).into_iter().flatten().flatten().collect(); parts.sort_unstable_by_key(|p| p.0);
+    let v: Vec<T> = parts.into_iter().flat_map(|p| p.1).collect(); if v.len() != n { return Err(Error::new("bug", "a comparing thread failed")) } Ok(v)
 }
 
 /// `alone`: the archive was made of these items, so it has nothing else, and all of it is checked as `verify` does. `stop`: the first original that is not the same ends it with this error; without it each of them is looked at.
@@ -61,25 +78,16 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
 
     // Now that nothing is read any more: is each still what was compared?
     let gone = |e: io::Error| if e.kind() == ErrorKind::NotFound { Now::Changed } else { Now::Unread(e) };
-    let one = |k: usize| -> Now { let i = items[k]; if entry[k] == NONE || of[entry[k]] == NONE { Now::Doubt } else { (|| -> io::Result<Now> {
-            let p = scan.real(i); let used = stop.is_none() && matches!(i.kind, Kind::File(_)) && scan.given(i).is_none() && os::written_to(&p) == Some(true); // before the stamp; who deletes asks once more by himself
-            let m = match scan.given(i) { Some(g) => g.metadata()?, None => os::there(&p)? };
-            Ok(match i.kind {
-                Kind::Dir => if m.is_dir() { Now::Same } else { Now::Changed },
-                Kind::Link => if !m.is_symlink() { Now::Changed } else if os::leads_to(&p, ix.target(&ix.entries[entry[k]])) { Now::Same } else { os::read_link(&p)?; Now::Changed },
-                Kind::File(_) if !m.is_file() => Now::Changed,
-                Kind::File(_) => {
-                    let s = match scan.given(i) { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(&p, &m)? }; let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
-                    match (state[k].load(Relaxed), stamp[k].get()) {
-                        (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0 | MOVED, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
-                        (b, Some(t)) if b & !UNREAD == OTHER && *t == s && as_packed && !used => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
-                    }
-                }
-            })
-        })().unwrap_or_else(gone) } };
-    const PART: usize = 1000; let next = AtomicUsize::new(0); let some = || { let mut v = vec![]; loop { let a = next.fetch_add(PART, Relaxed); if a >= items.len() { return v } v.push((a, (a..(a + PART).min(items.len())).map(&one).collect::<Vec<_>>())) } };
-    let mut parts: Vec<_> = team(items.len().div_ceil(PART).clamp(1, l.threads.clamp(1, 8)), some).into_iter().flatten().flatten().collect(); parts.sort_unstable_by_key(|p| p.0);
-    let mut now: Vec<Now> = parts.into_iter().flat_map(|p| p.1).collect(); if now.len() != items.len() { return Err(Error::new("bug", "a comparing thread failed")) }
+    let one = |k: usize| -> Now {
+        let i = items[k]; if entry[k] == NONE || of[entry[k]] == NONE { return Now::Doubt }
+        let (s, used) = match after(&scan.real(i), scan.given(i), i.kind, ix.target(&ix.entries[entry[k]]), stop.is_none() /* who deletes asks once more by himself */) { Ok(Some((Some(s), used))) => (s, used), Ok(Some((None, _))) => return Now::Same, Ok(None) => return Now::Changed, Err(e) => return gone(e) };
+        let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
+        match (state[k].load(Relaxed), stamp[k].get()) {
+            (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0 | MOVED, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
+            (b, Some(t)) if b & !UNREAD == OTHER && *t == s && as_packed && !used => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
+        }
+    };
+    let mut now = each(items.len(), l, one)?;
     if let (Some(f), Some(k)) = (stop, now.iter().position(|x| !matches!(x, Now::Same))) { return Err(f(k, now.swap_remove(k))) }
     Ok(Held { entry, stamp, now })
 }

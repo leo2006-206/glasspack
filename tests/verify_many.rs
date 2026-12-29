@@ -414,7 +414,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 /// 74, what it costs: who has a time that could be one of a coarse disk, and of a moment ago, is waited for; all of them together, not one after the other. A time that is long over costs nothing, nor does one between two seconds.
 #[test] fn coarse_times_are_waited_for_once() {
     let t = Dir::new("coarse-cost"); for i in 0..200 { t.put(&format!("d/{i}.log"), format!("{i}\n")) } use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-    let mut took = |at: Duration| { for i in 0..200 { File::options().write(true).open(t.at(&format!("d/{i}.log"))).unwrap().set_modified(UNIX_EPOCH + at).unwrap() } let s = Instant::now(); let o = t.ok(&["pack", "d", "--verify", "--force"]); assert!(o.contains("200 files are the same"), "{o}"); s.elapsed() };
+    let took = |at: Duration| { for i in 0..200 { File::options().write(true).open(t.at(&format!("d/{i}.log"))).unwrap().set_modified(UNIX_EPOCH + at).unwrap() } let s = Instant::now(); let o = t.ok(&["pack", "d", "--verify", "--force"]); assert!(o.contains("200 files are the same"), "{o}"); s.elapsed() };
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap(); let old = took(Duration::from_secs(1_000_000_000)); while now().as_millis() % 2000 > 100 { std::thread::sleep(Duration::from_millis(10)) } let even = Duration::from_secs(now().as_secs() / 2 * 2); let fresh = took(even); let fine = took(now() - Duration::from_nanos(1_000_100));
     assert!(fresh >= Duration::from_millis(1200) && fresh < Duration::from_secs(8) && old < fresh / 2 && fine < fresh / 2, "old {old:?}, a moment ago {fresh:?}, fine {fine:?}");
 }
@@ -424,4 +424,13 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "v.so", "v.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); t.ok(&["pack", "d"]); let mut bad = vec![];
     for line in ["echo NEW > d/a.log", "echo more >> d/a.log", ": > d/a.log", "rm d/a.log"] { t.put("d/a.log", "one\n"); let (c, o, e) = within({ let mut c = t.cmd(&["verify", "d.glass", "d"]); c.env("LD_PRELOAD", t.at("v.so")).env("DO", line); c }); assert!(fs::read(t.at("d/a.log")).unwrap_or_default() != b"one\n", "the library did nothing"); if c == 0 || !(o + &e).contains("a.log") { bad.push(line) } }
     assert!(bad.is_empty(), "\"d holds the same 2 files\", exit code 0, after: {bad:?}");
+}
+/// 76, for what is no file, with the words that `verify` has for each: a folder that became a file, one that is gone, a link that leads elsewhere, a file that is a link now. What stayed as it was is not named.
+#[cfg(target_os = "linux")] #[test] fn verify_looks_at_folders_and_links_again() {
+    let t = Dir::new("again-all"); t.put("v.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nssize_t pread64(int fd, void *b, size_t n, off64_t at) { static ssize_t (*real)(int, void *, size_t, off64_t); if (!real) real = dlsym(RTLD_NEXT, \"pread64\"); ssize_t r = real(fd, b, n, at); char p[40], l[4096], *d = getenv(\"DO\"); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (d && k > 5 && !memcmp(l + k - 5, \"a.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); } return r; }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "v.so", "v.c", "-ldl"]).current_dir(&t.0).status().unwrap().success());
+    for (line, want) in [("true", ""), ("rmdir d/none; echo x > d/none", "changed: none\n"), ("rmdir d/none", "not in the folder: none\n"), ("ln -sfn b.log d/way", "changed: way\n"), ("rm d/way", "not in the folder: way\n"), ("ln -sf b.log d/a.log", "changed: a.log\n"), ("rm -r d/in", "not in the folder: in/c.log\n"), ("touch d/a.log", "changed: a.log\n")] {
+        let _ = (fs::remove_dir_all(t.at("d")), fs::remove_file(t.at("d.glass"))); t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); t.put("d/in/c.log", "c\n"); fs::create_dir(t.at("d/none")).unwrap(); sys::symlink("a.log", t.at("d/way")).unwrap(); t.ok(&["pack", "d"]);
+        let (c, o, e) = within({ let mut c = t.cmd(&["verify", "d.glass", "d"]); c.env("LD_PRELOAD", t.at("v.so")).env("DO", line); c }); assert!(c == !want.is_empty() as i32 && o.starts_with(want) && o.lines().count() == 1 + !want.is_empty() as usize, "{line}: {c} {o}{e}");
+    }
 }

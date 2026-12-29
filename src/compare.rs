@@ -1,7 +1,7 @@
 //! `verify ARCHIVE FOLDER`: does the folder still hold what the archive holds? Every file of the archive is read and checked as `verify` does, and
-//! at the same time compared byte for byte with the one in the folder. And `pack --verify`: does the new archive hold what was packed?
-use crate::{format::*, held::{held, Now}, os::{self, At}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Own, Root, Scan}, util::*};
-use std::{collections::{HashMap, HashSet}, fs::{self, File}, io::ErrorKind, path::{Path, PathBuf}, sync::atomic::{AtomicU8, Ordering::Relaxed}};
+//! at the same time compared byte for byte with the one in the folder; once that is done each is looked at again, as `held` does. And `pack --verify`: does the new archive hold what was packed?
+use crate::{format::*, held::{self, held, Now}, os::{self, At, Stamp}, pack::Doubt, plan::Limits, read::Archive, scan::{Item, Own, Root, Scan}, util::*};
+use std::{collections::{HashMap, HashSet}, fs::{self, File}, io::ErrorKind, path::Path, sync::{OnceLock, atomic::{AtomicU8, Ordering::Relaxed}}};
 
 /// `New`: only in the folder. `Missing`: only in the archive. `Unread`: cannot be read in the folder, so nobody knows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -25,15 +25,15 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     let hidden = |p: &[u8]| { let mut p = p; loop { if unread.contains(p) { return true } match memchr::memrchr(b'/', p) { Some(k) => p = &p[..k], None => return false } } };
 
     let (mut list, mut common) = (vec![], 0); let mut seen = vec![false; scan.items.len()];
-    let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(0)).collect(); let mut real: HashMap<usize, PathBuf> = HashMap::new(); // files to compare
+    let state: Vec<AtomicU8> = ix.entries.iter().map(|_| AtomicU8::new(0)).collect(); const NONE: u32 = u32::MAX; let mut with = vec![NONE; ix.entries.len()]; // the item that an entry is, or may be, the same as
     for (n, e) in ix.entries.iter().enumerate() {
         let p = ix.path(e);
         let Some(&i) = there.get(p) else { if hidden(p) { list.push((State::Unread, p.to_vec())) } else if e.kind != Kind::Dir || !inner.contains(p) && !(os::FOLDERS_MEET && os::path_of(p).is_ok_and(|p| os::there(&folder.join(p)).is_ok_and(|m| m.is_dir()))) { list.push((State::Missing, p.to_vec())) } continue };
         let x = &scan.items[i]; seen[i] = true; common += 1;
         match (e.kind, x.kind) {
-            (Kind::Dir, Kind::Dir) => {}
-            (Kind::Link, Kind::Link) => if !os::leads_to(&scan.real(x), ix.target(e)) { list.push((State::Changed, p.to_vec())) },
-            (Kind::File(_), Kind::File(_)) if e.size == x.size => { real.insert(n, scan.real(x)); }
+            (Kind::Dir, Kind::Dir) => with[n] = i as u32,
+            (Kind::Link, Kind::Link) => if !os::leads_to(&scan.real(x), ix.target(e)) { list.push((State::Changed, p.to_vec())) } else { with[n] = i as u32 },
+            (Kind::File(_), Kind::File(_)) if e.size == x.size => with[n] = i as u32,
             _ => list.push((State::Changed, p.to_vec())),
         }
     }
@@ -44,13 +44,13 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     // a folder that both have, and of which nothing above says that it could not be read
     for p in unread.iter().filter(|p| there.contains_key(*p)) { let below = |s: &State, q: &[u8]| *s == State::Unread && q.starts_with(p) && q.get(p.len()) == Some(&b'/'); if seen[there[p]] && !list.iter().any(|(s, q)| below(s, q)) { list.push((State::Unread, p.to_vec())) } }
 
-    let held = scan.memory() + (there.capacity() + inner.capacity()) * 32 + ix.entries.len() + real.len() * 64 + real.values().map(|p| p.capacity()).sum::<usize>();
+    let held = scan.memory() + (there.capacity() + inner.capacity()) * 32 + ix.entries.len() * (5 + size_of::<OnceLock<Stamp>>());
     let less = l.without(crate::plan::Held::Bytes(held));
-    let (real, st) = (&real, &state);
+    let stamp: Vec<OnceLock<Stamp>> = ix.entries.iter().map(|_| OnceLock::new()).collect(); let (with, st, stamp, scanned) = (&with, &state, &stamp, &scan);
     let open = move |n: usize| -> Option<File> {
-        let p = real.get(&n)?; let set = |s| { st[n].store(s, Relaxed); None };
-        match os::open_itself(p) {
-            Ok(f) => if f.metadata().is_ok_and(|m| m.is_file() && m.len() == ix.entries[n].size) { Some(f) } else { set(CHANGED) },
+        let set = |s| { st[n].store(s, Relaxed); None }; if with[n] == NONE { return None }
+        match os::open_itself(&scanned.real(&scanned.items[with[n] as usize])).and_then(|f| Ok((held::before(&f, ix.entries[n].size)?, f))) {
+            Ok((Some(s), f)) if s.size == ix.entries[n].size && *stamp[n].get_or_init(|| s) == s => Some(f), Ok(_) => set(CHANGED),
             Err(e) => set(if e.kind() == ErrorKind::PermissionDenied { UNREAD } else { CHANGED }),
         }
     };
@@ -65,12 +65,19 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
             Ok(())
         })
     })?;
-    let (mut same, mut touched) = (0, 0);
-    for &n in real.keys() {
-        let e = &ix.entries[n]; let p = ix.path(e);
-        match state[n].load(Relaxed) { UNREAD => list.push((State::Unread, p.to_vec())), CHANGED => list.push((State::Changed, p.to_vec())),
-            _ => { let m = &scan.items[there[p]].meta; same += 1; touched += !(os::same_time((e.meta.mtime, e.meta.nanos), (m.mtime, m.nanos)) && os::same_mode(e.meta.mode, m.mode, e.kind == Kind::Dir)) as usize } }
+    // `None`: still the same; `true`: and another program has it open to write
+    let one = |n: usize| -> (Option<State>, bool) { if with[n] == NONE { return (None, false) } let e = &ix.entries[n];
+        match (held::after(&scan.real(&scan.items[with[n] as usize]), None, e.kind, ix.target(e), true), state[n].load(Relaxed)) {
+            (Err(x), _) if x.kind() == ErrorKind::NotFound => (if e.kind != Kind::Dir || !inner.contains(ix.path(e)) { Some(State::Missing) } else { None }, false), (Err(_), _) | (_, UNREAD) => (Some(State::Unread), false),
+            (Ok(Some((None, _))), _) => (None, false), (Ok(Some((Some(s), used))), 0) if stamp[n].get() == Some(&s) => (None, used), _ => (Some(State::Changed), false),
+        }
+    };
+    let (mut same, mut touched, mut used) = (0, 0, vec![]);
+    for (n, (now, open)) in held::each(ix.entries.len(), l, one)?.into_iter().enumerate() {
+        let e = &ix.entries[n]; let p = ix.path(e); if with[n] == NONE { continue } if open { used.push(String::from_utf8_lossy(p).into_owned()) }
+        match now { Some(s) => list.push((s, p.to_vec())), None => if matches!(e.kind, Kind::File(_)) { let m = &scan.items[with[n] as usize].meta; same += 1; touched += !(os::same_time((e.meta.mtime, e.meta.nanos), (m.mtime, m.nanos)) && os::same_mode(e.meta.mode, m.mode, false)) as usize } }
     }
+    notes.extend(used.iter().take(5).map(|p| format!("{p} is the same, but another program has it open to write, so that may not be so for long"))); if used.len() > 5 { notes.push(format!("and {} more that another program has open to write", used.len() - 5)) }
     list.sort_unstable(); notes.extend(scan.notes); Ok(Compared { list, same, touched, files: scan.files, common, notes, skipped: scan.skipped })
 }
 
