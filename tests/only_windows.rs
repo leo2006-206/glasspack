@@ -575,10 +575,12 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn the_new_archive_is_read_from_the_disk() {
     const MB: u64 = 1 << 20; let t = Dir::new("from-disk"); let mut x = 9u64; let noise: Vec<u8> = (0..256 * MB / 8).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect(); t.put("d/a.bin", &noise);
     let count = || -> u64 { let o = Command::new("powershell").args(["-NoProfile", "-Command", "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\").DiskReadBytesPersec"]).output().unwrap(); text(&o.stdout).trim().parse().unwrap_or_else(|_| panic!("{}{}", text(&o.stdout), text(&o.stderr))) };
-    let n = count(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = count(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
+    // the counter is that of the whole machine: each measurement waits until nobody else reads. Without that a plain `pack` once had 109 MB
+    let quiet = || { let mut n = count(); for _ in 0..30 { std::thread::sleep(Duration::from_secs(1)); let m = count(); if m - n < MB { break } n = m } count() };
+    let n = quiet(); t.ok(&["pack", "d", "-o", "p.glass"]); let plain = count() - n; let n = quiet(); t.ok(&["pack", "d", "-o", "v.glass", "--verify"]); let verified = count() - n;
     // that the counter sees such reading at all: the archive once more, past the memory of the system
-    let n = count(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
-    let n = count(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
+    let n = quiet(); { let mut f = fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(t.at("v.glass")).unwrap(); let mut b = vec![0u8; 2 << 20]; let k = b.as_ptr().align_offset(4096); while f.read(&mut b[k..k + (1 << 20)]).unwrap() == 1 << 20 {} } let past = count() - n;
+    let n = quiet(); t.ok(&["pack", "d", "--delete-originals"]); let deleted = count() - n; let said = format!("MB read from the disk: pack {}, with --verify {}, with --delete-originals {}, the archive past the memory {}", plain / MB, verified / MB, deleted / MB, past / MB); println!("{said}");
     assert!(past > 200 * MB, "the counter is of no use here: {said}"); assert!(verified > plain + 200 * MB && deleted > plain + 200 * MB, "{said}");
 }
 /// 69. The same in a folder that Windows compresses (`compact /c`, or "Compress contents" in its properties): the new archive is made compressed there, and Windows reads such a file through its memory whatever the handle asks for: 0 to 1 MB of 128 came from the disk, so a disk that wrote something else is not noticed, and the originals are deleted after that.
