@@ -1,0 +1,22 @@
+glasspack on a real Windows computer
+====================================
+
+You need: Windows 10 or 11 (64 bit), Python 3.10 or later, about 5 GB free on C:
+(15 GB for the test with a file over 4 GB). Git for Windows is not needed, but with
+it 16 more tests can run.
+
+1. Unpack the whole ZIP file, for example into Downloads.
+2. Either tell Gemini, in this folder:
+       Read GEMINI.md and do what it says.
+   or do it yourself: double-click START.cmd, then BIG-FILE.cmd, then HARD.cmd.
+3. Send C:\glasstest\SEND-THIS.zip.
+
+What it does: it makes the folder C:\glasstest and works only in there, with made-up
+data. It installs nothing and changes no settings. It does not need an administrator.
+Your user name and the name of the computer are taken out of the RESULT files.
+
+Windows may ask before it starts a file, because it comes from the internet.
+If Windows or a virus scanner BLOCKS something: leave the protection on, and tell what
+it said. That is a result too.
+
+To end: delete the folder C:\glasstest.
