@@ -1,8 +1,22 @@
 //! Linux only. What each function promises stands in `mod.rs`.
 pub use super::unix::*;
-use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}};
+use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}, sync::atomic::{AtomicI32, Ordering::Relaxed}, time::Duration};
 
-#[inline] pub fn written_to(_: &Path) -> Option<bool> { None }
+pub fn settle(f: &File) { if written(f) == Some(true) { let _ = f.sync_data(); } }
+/// A program that starts another one leaves it a copy of all its open files until that one begins, some moments later. So who seems to write is asked for again, up to 63 ms, and about a second in all.
+pub fn written_to(p: &Path) -> Option<bool> {
+    static PATIENCE: AtomicI32 = AtomicI32::new(16); let f = open_itself(p).ok()?; let mut r = written(&f); if r != Some(true) || PATIENCE.load(Relaxed) <= 0 { return r }
+    for k in 0..6 { std::thread::sleep(Duration::from_millis(1 << k)); r = written(&f); if r != Some(true) { return r } } PATIENCE.fetch_sub(1, Relaxed); r
+}
+/// The system gives a lease for reading only if nobody has the file open to write, or mapped to write, which counts as long as the map is there. It gives one only to the owner of the file and to root, and not on every disk.
+/// Who opens the file to write while we have it waits until we give it back, which is at once; the system tells us of him with a signal, and the usual one, SIGIO, would end us: so it is SIGURG, which does nothing.
+fn written(f: &File) -> Option<bool> {
+    let fd = f.as_raw_fd(); unsafe {
+        if libc::fcntl(fd, 10 /* F_SETSIG */, libc::SIGURG) != 0 { return None }
+        if libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) == 0 { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK); return Some(false) }
+    }
+    (io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN)).then_some(true)
+}
 /// Only what is too long.
 pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { let near = near(dest); names.filter_map(|(i, n, _)| Some((i, too_long(dest, near, n)?))).collect() }
 

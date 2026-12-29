@@ -20,10 +20,10 @@ fn unsettled(mtime: (i64, i64)) -> Option<Duration> {
     // a little more, for the clock that the files get their times from goes in steps too
     if (-STEP..STEP).contains(&old) { Some(Duration::from_nanos((if old < 0 { -old } else { STEP - old }) as u64 + 30_000_000)) } else { None }
 }
-/// The stamp of a file that is about to be compared, such that every write after it moves it. `None`: it is no file. `size`: what it had when it was packed; with another one it is not the same anyway.
+/// The stamp of a file that is about to be compared, such that every write after it moves it, as far as the system can tell. `None`: it is no file. `size`: what it had when it was packed; with another one it is not the same anyway.
 /// This waits, up to 2 s, only on a disk with coarse times, and only for a file that was written to a moment ago; all that were are over it at once.
 pub fn before(f: &File, size: u64) -> io::Result<Option<Stamp>> {
-    let mut last = None; for _ in 0..3 {
+    os::settle(f); let mut last = None; for _ in 0..3 {
         let m = f.metadata()?; if !m.is_file() { return Ok(None) } let s = os::stamp(f, &m)?; if last == Some(s) || s.size != size { return Ok(Some(s)) } match unsettled(s.mtime) { None => return Ok(Some(s)), Some(t) => std::thread::sleep(t) } last = Some(s);
     }
     Err(io::Error::other("it is written to all the time"))

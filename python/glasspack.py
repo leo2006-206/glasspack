@@ -1145,7 +1145,7 @@ def pack(inputs: Path | Content | Iterable[Path | Content], output: Path | None 
     `delete_originals`: once every file has been compared with the archive, delete it: the archive takes their place. What `exclude` left out stays; one that fits nothing is an error then, and else a `Note`.
     `verify`: read the new archive back from the disk and compare every file with its original; only then it gets its name. `delete_originals` compares too, right before it deletes.
     `progress`: from the third second on print a line every few seconds to sys.stderr: "packed 40%, 2.1 of 5.2 GB, about 8 s left".
-    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals) and, if some are longer now than when they were packed, grown (how many more these are), and, if another program has some open to write, in_use (how many more these are; only Windows tells).
+    Returns a dict: archive, files, bytes, packed, skipped_or_changed; with `exclude` also excluded, excluded_folders (how many were left out); with `delete_originals` also deleted, deleted_bytes, kept; with `verify` also verified (how many files are the same as their originals) and, if some are longer now than when they were packed, grown (how many more these are), and, if another program has some open to write, in_use (how many more these are; macOS does not tell).
 
         glasspack.pack("logs")                                    # logs.glass
         glasspack.pack(["app.log", "conf"], "all.glass", small=True)

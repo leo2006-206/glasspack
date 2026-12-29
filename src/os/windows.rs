@@ -352,6 +352,7 @@ pub fn delete_name(p: &Path) -> io::Result<Option<Stamp>> {
     let g = unsafe { OpenFileById(h(&near), &d, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), FILE_FLAG_OPEN_REPARSE_POINT) }; if g == INVALID_HANDLE_VALUE { return Ok(None) }
     let f = unsafe { File::from_raw_handle(g as _) }; Ok(f.metadata().and_then(|m| stamp(&f, &m)).ok())
 }
+pub fn settle(_: &File) {}
 /// Who opens a file and does not allow others to write is refused as long as somebody has it open to write.
 pub fn written_to(p: &Path) -> Option<bool> { match OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p) { Ok(_) => Some(false), Err(e) if code(&e) == ERROR_SHARING_VIOLATION => Some(true), Err(_) => None } }
 pub fn stamp_at(p: &Path, m: &Metadata) -> io::Result<Stamp> { stamp(&open(p, 0, true)?, m) }

@@ -395,8 +395,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
 }
 /// 72. What a program writes through a map of the file (`mmap`: databases, the journal of systemd) moves no time and no size, once the page was written to before. The rule for "the same" is "nobody wrote to the file until all were compared", and `held` takes the stamp for that:
 /// what was written after the comparison is "the same", and with `--delete-originals` the file is deleted, though the archive does not have it. What was written before it is called a fault of the disk or the memory, and the good archive is thrown away.
-/// NOT REPAIRED: HELP.md says so. A lease (F_SETLEASE) would tell it on Linux; whether that is wanted is not decided yet. To see it fail: cargo test --test verify_many -- --ignored
-#[cfg(target_os = "linux")] #[ignore = "72, a known fault: see above"] #[test] fn review_what_is_written_through_a_map() {
+#[cfg(target_os = "linux")] #[test] fn review_what_is_written_through_a_map() {
     let t = Dir::new("map"); let run = |a: &[&str], late: bool| {
         let _ = (fs::remove_dir_all(t.at("d")), fs::remove_file(t.at("go")), fs::remove_file(t.at("done")), fs::remove_file(t.at("d.glass"))); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let f = File::options().read(true).write(true).open(t.at("d/a.log")).unwrap();
         let m = unsafe { libc::mmap(std::ptr::null_mut(), 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) }; assert!(m != libc::MAP_FAILED); let put = |s: &[u8; 4], m: usize| unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), m as *mut u8, 4) }; put(b"one\n", m as usize);
@@ -440,4 +439,42 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         let _ = (fs::remove_dir_all(t.at("d")), fs::remove_file(t.at("d.glass"))); t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); t.put("d/in/c.log", "c\n"); fs::create_dir(t.at("d/none")).unwrap(); sys::symlink("a.log", t.at("d/way")).unwrap(); t.ok(&["pack", "d"]);
         let (c, o, e) = within({ let mut c = t.cmd(&["verify", "d.glass", "d"]); c.env("LD_PRELOAD", t.at("v.so")).env("DO", line); c }); assert!(c == !want.is_empty() as i32 && o.starts_with(want) && o.lines().count() == 1 + !want.is_empty() as usize, "{line}: {c} {o}{e}");
     }
+}
+
+// ---- 72 and 75 on Linux: another program has the file open to write
+
+/// A log that a running program holds open, and adds to: kept and named, exit code 1, and its later lines are there; the others are deleted. `--verify` names it and does not count it, exit code 0. So with one that has only a map of the file left. Who only reads is no reason to keep anything, nor is one who has closed it.
+/// Changed since 0.1.0, which deleted such a log, and what the program wrote after that was gone.
+#[cfg(target_os = "linux")] #[test] fn a_file_that_a_running_program_writes_to() {
+    use std::{io::Write, os::fd::AsRawFd}; let t = Dir::new("in-use"); let all = || for n in ["a.log", "b.log", "c.log"] { t.put(&format!("d/{n}"), "one\n") };
+    for map in [false, true] {
+        all(); let mut f = File::options().read(true).append(!map).write(true).open(t.at("d/a.log")).unwrap(); let _reads = File::open(t.at("d/b.log")).unwrap(); let mut m = std::ptr::null_mut(); let mut held = None;
+        if map { m = unsafe { libc::mmap(m, 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, f.as_raw_fd(), 0) }; assert!(m != libc::MAP_FAILED); drop(f) } else { f.write_all(b"two\n").unwrap(); held = Some(f) }
+        let (c, o, e) = t.run(&["pack", "d", "--verify", "--force"]); assert!(c == 0 && o.contains("2 files are the same as the originals; 1 more, but another program has it open to write\n") && e.contains("a.log was the same, but another program has it open to write") && !e.contains("b.log"), "{map} {c} {o}{e}");
+        let (_, o, _) = t.run(&["pack", "d", "--verify", "--force", "--json"]); assert!(o.contains("\"verified\":2,\"in_use\":1"), "{o}"); let (c, o, e) = t.run(&["verify", "d.glass", "d"]); assert!(c == 0 && o.contains("holds the same 3 files") && e.contains("a.log is the same, but another program has it open"), "{c} {o}{e}");
+        for a in [&["pack", "d", "--delete-originals", "-o", "x.glass"][..], &["add", "d.glass", "d/.", "--delete-originals"]] { all(); if let Some(f) = &mut held { f.write_all(b"two\n").unwrap() } let _ = fs::remove_file(t.at("x.glass")); if a[0] == "add" { t.ok(&["pack", "d", "--force"]); }
+            let (c, o, e) = t.run(a); assert!(c == 1 && e.contains("kept a.log: another program has it open to write") && e.matches("kept").count() == 1 && o.contains("deleted 2 files"), "{map} {a:?}: {c} {o}{e}"); assert!(t.at("d/a.log").exists() && !t.at("d/b.log").exists() && !t.at("d/c.log").exists()) }
+        if let Some(mut f) = held { f.write_all(b"three\n").unwrap(); assert!(fs::read(t.at("d/a.log")).unwrap().ends_with(b"three\n")) } else { unsafe { libc::munmap(m, 4) }; }
+        let (c, o, e) = t.run(&["pack", "d", "--delete-originals", "-o", "y.glass", "--json"]); assert!(c == 0 && !t.at("d").exists(), "closed by now: {c} {o}{e}"); fs::remove_file(t.at("y.glass")).unwrap();
+    }
+}
+/// A program that starts others gives each a copy of what it has open, until the other program begins. Such a moment is no reason to keep a file, nor does it cost much to ask again for one that is really open.
+#[cfg(target_os = "linux")] #[test] fn open_to_write_for_a_moment_only() {
+    use std::io::Write; let t = Dir::new("write-moment"); let all = || { let _ = fs::remove_file(t.at("d.glass")); for i in 0..60 { t.put(&format!("d/{i}.log"), format!("{i}\n")) } t.ok(&["pack", "d"]) }; let a = ["add", "d.glass", "d/.", "--delete-originals"];
+    for round in 0..5 { all(); let f = File::options().append(true).open(t.at("d/0.log")).unwrap(); let mut c = t.cmd(&a).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(); std::thread::sleep(std::time::Duration::from_millis(15)); drop(f); let _ = c.wait(); let (c, o, e) = said(c.wait_with_output().unwrap()); assert!(c == 0 && !t.at("d/0.log").exists(), "{round}: {c} {o}{e}") }
+    all(); let mut v: Vec<File> = (0..60).map(|i| File::options().append(true).open(t.at(&format!("d/{i}.log"))).unwrap()).collect(); let start = std::time::Instant::now(); let (c, _, e) = t.run(&a); assert!(c == 1 && e.contains("and 40 more were kept") && start.elapsed().as_millis() < 3000, "{:?} {c} {e}", start.elapsed()); v[7].write_all(b"more\n").unwrap();
+}
+/// The question must not disturb who opens the file to write in that moment: he waits until it is answered, gets no error, and what he writes is there; and the signal with which the system tells `glass` of him does not end it. A library puts such a program into the moment in which `glass` has the lease.
+/// And where the system gives no lease, to a user who is not the owner (EACCES) or on a disk that has none (EINVAL), nothing is known, and all is as without the question.
+#[cfg(target_os = "linux")] #[test] fn the_question_who_writes_disturbs_nobody() {
+    let t = Dir::new("write-lease"); t.put("l.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <errno.h>\n#include <fcntl.h>\n#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nstatic int go(const char *name, int fd, int how, long x) { int (*real)(int, int, ...) = dlsym(RTLD_NEXT, name); char *no = getenv(\"NO\"), *d = getenv(\"DO\"), p[40], l[4096]; if (how != F_SETLEASE || x != F_RDLCK) return real(fd, how, x); if (no) { errno = atoi(no); return -1; }\n int r = real(fd, how, x); sprintf(p, \"/proc/self/fd/%d\", fd); ssize_t k = readlink(p, l, 4095); if (!r && d && k > 5 && !memcmp(l + k - 5, \"b.log\", 5)) { char *c = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(c); usleep(300000); } return r; }\nint fcntl(int fd, int how, ...) { va_list v; va_start(v, how); long x = va_arg(v, long); va_end(v); return go(\"fcntl\", fd, how, x); }\nint fcntl64(int fd, int how, ...) { va_list v; va_start(v, how); long x = va_arg(v, long); va_end(v); return go(\"fcntl64\", fd, how, x); }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "l.so", "l.c", "-ldl"]).current_dir(&t.0).status().unwrap().success());
+    let run = |a: &[&str], k: &str, v: &str| within({ let mut c = t.cmd(a); c.env("LD_PRELOAD", t.at("l.so")).env(k, v); c }); let all = || { let _ = fs::remove_file(t.at("d.glass")); for n in ["a.log", "b.log"] { t.put(&format!("d/{n}"), "one\n") } };
+    // `waited` is made before the writer opens the file, `wrote` when he has it: not before `glass` gave the lease back
+    for a in [&["pack", "d", "--verify"][..], &["pack", "d", "--delete-originals"]] { all(); for n in ["waited", "wrote"] { let _ = fs::remove_file(t.at(n)); }
+        let (c, o, e) = run(a, "DO", "(date +%s%N > waited; echo more >> d/b.log && date +%s%N > wrote || echo failed > wrote) >/dev/null 2>&1 &"); assert!(matches!(c, 0..=2), "ended by a signal: {c} {o}{e}"); let start = std::time::Instant::now(); while fs::read(t.at("wrote")).map_or(true, |b| b.is_empty()) && start.elapsed().as_secs() < 10 { std::thread::sleep(std::time::Duration::from_millis(10)) }
+        let at = |n: &str| fs::read_to_string(t.at(n)).unwrap_or_else(|x| panic!("{a:?} {n}: {x}: {c} {o}{e}")).trim().parse::<u64>().unwrap_or_else(|_| panic!("{n}: the writer got an error")); assert!(at("wrote") - at("waited") > 100_000_000, "the writer did not come in the moment of the lease"); if t.at("d/b.log").exists() { assert!(fs::read(t.at("d/b.log")).unwrap().ends_with(b"more\n")) } else { assert_eq!(a[2], "--delete-originals") }
+    }
+    for no in ["13", "22"] { all(); let f = File::options().append(true).open(t.at("d/a.log")).unwrap(); let (c, o, e) = run(&["pack", "d", "--verify"], "NO", no); assert!(c == 0 && o.contains("2 files are the same as the originals\n") && !e.contains("open to write"), "{no}: {c} {o}{e}"); let (c, o, e) = run(&["add", "d.glass", "d/.", "--delete-originals"], "NO", no); assert!(c == 0 && !t.at("d/a.log").exists(), "{no}: {c} {o}{e}"); drop(f) }
+    if fs::metadata("/etc/passwd").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) != unsafe { libc::geteuid() }) { let (c, o, e) = t.run(&["pack", "/etc/passwd", "-o", "p.glass", "--verify"]); assert!(c == 0 && o.contains("1 file is the same") && !e.contains("open to write"), "{c} {o}{e}") }
 }
