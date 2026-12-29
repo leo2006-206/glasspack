@@ -515,3 +515,19 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
         assert!(has == "NEW\n" || c != 0 && t.at("d/a.log").exists(), "{a:?} says that all is well, and the archive has {has:?} for \"NEW\\n\": {c} {o}{e}");
     }
 }
+/// 77 when files are deleted: when the last comparison ends the program still has file and map; it writes once more and ends just before the file is deleted, at which moment nobody has it open.
+#[cfg(target_os = "linux")] #[test] fn review_a_map_that_is_gone_before_it_is_deleted() {
+    let t = Dir::new("map-delete"); t.put("u.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdlib.h>\n#include <string.h>\nint unlink(const char *p) { static int (*real)(const char *); if (!real) real = dlsym(RTLD_NEXT, \"unlink\"); char *d = getenv(\"DO\"); if (d) { d = strdup(d); unsetenv(\"DO\"); unsetenv(\"LD_PRELOAD\"); system(d); } return real(p); }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "u.so", "u.c", "-ldl"]).current_dir(&t.0).status().unwrap().success()); t.put("d/a.log", "two\n"); t.put("d/z.log", "one\n"); let f = File::options().read(true).write(true).open(t.at("d/z.log")).unwrap();
+    let at = unsafe { libc::mmap(std::ptr::null_mut(), 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) }; assert!(at != libc::MAP_FAILED); let at = at as usize; let put = |s: &[u8; 4], m: usize| unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), m as *mut u8, 4) }; put(b"one\n", at);
+    let (go, done) = (t.at("go"), t.at("done")); let w = std::thread::spawn(move || { let s = std::time::Instant::now(); while !go.exists() && s.elapsed().as_secs() < 20 { std::thread::sleep(std::time::Duration::from_millis(2)) } unsafe { std::ptr::copy_nonoverlapping(b"NEW\n".as_ptr(), at as *mut u8, 4); libc::munmap(at as *mut libc::c_void, 4) }; drop(f); fs::write(done, "").unwrap() });
+    let (c, o, e) = within({ let mut c = t.cmd(&["pack", "d", "--delete-originals"]); c.env("LD_PRELOAD", t.at("u.so")).env("DO", "touch go; while [ ! -e done ]; do sleep 0.01; done"); c }); assert!(t.at("go").exists(), "nothing was written at that moment"); w.join().unwrap();
+    let has = t.ok(&["cat", "d.glass", "z.log"]); assert!(sys::files(&t.0).iter().any(|f| f.ends_with("z.log")) || has == "NEW\n", "deleted, and the archive has only {has:?}: {c} {o}{e}");
+}
+/// 80: the last write through the map comes after the file was packed and before it is compared, and then the program ends. Nothing tells that from a fault of the disk, so what is said has to name both: today it is only the disk and the memory.
+#[cfg(target_os = "linux")] #[test] fn review_a_map_that_is_gone_before_the_comparison() {
+    let t = Dir::new("map-early"); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let f = File::options().read(true).write(true).open(t.at("d/a.log")).unwrap();
+    let at = unsafe { libc::mmap(std::ptr::null_mut(), 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) }; assert!(at != libc::MAP_FAILED); let at = at as usize; let put = |s: &[u8; 4], m: usize| unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), m as *mut u8, 4) }; put(b"one\n", at);
+    let (go, done) = (t.at("go"), t.at("done")); let w = std::thread::spawn(move || { let s = std::time::Instant::now(); while !go.exists() && s.elapsed().as_secs() < 20 { std::thread::sleep(std::time::Duration::from_millis(2)) } unsafe { std::ptr::copy_nonoverlapping(b"NEW\n".as_ptr(), at as *mut u8, 4); libc::munmap(at as *mut libc::c_void, 4) }; drop(f); fs::write(done, "").unwrap() });
+    let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "touch go; while [ ! -e done ]; do sleep 0.01; done"); assert!(t.at("go").exists(), "nothing was written at that moment"); w.join().unwrap(); assert!(c != 0 && e.contains("a.log") && (e.contains("changed") || e.contains("program")), "{c} {o}{e}");
+}
