@@ -540,3 +540,12 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let (go, done) = (t.at("go"), t.at("done")); let w = std::thread::spawn(move || { let s = std::time::Instant::now(); while !go.exists() && s.elapsed().as_secs() < 20 { std::thread::sleep(std::time::Duration::from_millis(2)) } unsafe { std::ptr::copy_nonoverlapping(b"NEW\n".as_ptr(), at as *mut u8, 4); libc::munmap(at as *mut libc::c_void, 4) }; drop(f); fs::write(done, "").unwrap() });
     let (c, o, e) = meanwhile(&t, &["pack", "d", "--verify"], "touch go; while [ ! -e done ]; do sleep 0.01; done"); assert!(t.at("go").exists(), "nothing was written at that moment"); w.join().unwrap(); assert!(c != 0 && e.contains("a.log") && (e.contains("changed") || e.contains("program")), "{c} {o}{e}");
 }
+/// 81: many files that a program writes over at the same length without a pause. Each is waited for three times before `glass` gives it up, and one after the other, whatever the number of threads: 150 files took 13 s, and 0.1 s without that wait. All of them can be waited for at once, or the wait can end for all when it has lasted too long.
+#[test] fn review_many_files_that_are_written_over_all_the_time() {
+    let t = Dir::new("busy"); for i in 0..150 { t.put(&format!("d/{i}.log"), format!("{i:05} line\n")) } t.ok(&["pack", "d"]); let stop = std::sync::atomic::AtomicBool::new(false); let started = std::time::Instant::now();
+    let (r, took) = std::thread::scope(|s| {
+        s.spawn(|| while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed().as_secs() < 60 { for i in 0..150 { if let Ok(mut f) = File::options().write(true).open(t.at(&format!("d/{i}.log"))) { let _ = std::io::Write::write_all(&mut f, format!("{i:05}").as_bytes()); } } std::thread::sleep(std::time::Duration::from_millis(1)) });
+        std::thread::sleep(std::time::Duration::from_millis(50)); let s = std::time::Instant::now(); let r = t.run(&["verify", "d.glass", "d"]); let took = s.elapsed(); stop.store(true, std::sync::atomic::Ordering::Relaxed); (r, took)
+    });
+    assert!(took.as_secs_f64() < 4.0, "{took:?} for 150 small files: {:?} {}", r.0, r.1.lines().last().unwrap_or(""));
+}

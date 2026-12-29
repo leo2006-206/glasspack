@@ -673,3 +673,17 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     }
     for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "written to through a map after it was compared, and called the same:\n{}", bad.join("\n"));
 }
+/// The rule of `held::before`: once the time of a file is 30 ms old, another write moves it, whatever the disk counts in and however slowly the clock ticks (15.6 ms on many machines). On FAT32 and exFAT the time is that at which the step of 2 s ends. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn review_a_write_30_ms_later_moves_the_time() {
+    use std::time::{SystemTime, UNIX_EPOCH}; let mut tops = vec![Dir::new("r-tick")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-tick"); clean(&d); fs::create_dir_all(&d).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64; let time = |p: &Path| { let (s, n) = glasspack::os::mtime(&fs::metadata(p).unwrap()); s * 1_000_000_000 + n as i64 };
+    for t in &tops {
+        let p = t.at("a.txt"); let (mut same, mut n, mut soon, mut ahead) = (0, 0, 0, i64::MIN); let start = std::time::Instant::now();
+        while n < 200 && start.elapsed().as_secs() < 25 {
+            std::thread::sleep(Duration::from_micros(n * 7919 % 20_000)); let before = now(); fs::write(&p, "old").unwrap(); let a = time(&p); ahead = ahead.max(a - before); fs::write(&p, "mid").unwrap(); soon += (time(&p) == a) as u32; let a = time(&p);
+            while now() - a < 30_000_000 { std::thread::sleep(Duration::from_millis(1)) } fs::write(&p, "new").unwrap(); same += (time(&p) == a) as u32; n += 1;
+        }
+        println!("{}: {same} of {n} writes after 30 ms left the time as it was; {soon} of {n} right after the first; the time is up to {:.1} ms ahead", t.0.display(), ahead as f64 / 1e6); if same > 0 { bad.push(t.0.clone()) }
+    }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "{bad:?}");
+}
