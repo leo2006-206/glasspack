@@ -11,8 +11,8 @@ pub enum Now { Same, Used, Longer, Changed, Unread(io::Error), Other, Doubt }
 /// One for each item: the number of its entry; how a file was when its first byte was compared, and still is if it is the `Same`; and what is known of it.
 pub struct Held { pub entry: Vec<usize>, pub stamp: Vec<OnceLock<Stamp>>, pub now: Vec<Now> }
 
-// what comparing found; the largest counts
-const UNREAD: u8 = 1; const OTHER: u8 = 2; const MOVED: u8 = 3;
+// What comparing found; all of it counts. MOVED: another thread had begun with another stamp; it is compared all the same. AWAY: at some moment there was no file, or a shorter one, so not all of it was compared.
+const MOVED: u8 = 1; const UNREAD: u8 = 2; const OTHER: u8 = 4; const AWAY: u8 = 8;
 
 /// `alone`: the archive was made of these items, so it has nothing else, and all of it is checked as `verify` does. `stop`: the first original that is not the same ends it with this error; without it each of them is looked at.
 /// An error `damaged` if the archive is, or if something that was packed is not in it: once, of the same kind, and as long as it was.
@@ -27,10 +27,13 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     for (i, _) in items.iter().zip(&entry).filter(|(_, n)| **n == NONE) { if !doubts.contains(scan.path(i)) { return bad(scan.path(i), "was packed, and is not in the archive") } }
 
     let stamp: Vec<OnceLock<Stamp>> = items.iter().map(|_| OnceLock::new()).collect(); let state: Vec<AtomicU8> = items.iter().map(|_| AtomicU8::new(0)).collect(); let why = Mutex::new(HashMap::new());
-    let odd = |k: usize, s: u8, e: Option<io::Error>| { if let Some(f) = stop { return Err(f(k, match (s, e) { (_, Some(e)) => Now::Unread(e), (OTHER, _) => Now::Other, _ => Now::Changed })) } state[k].fetch_max(s, Relaxed); if let Some(e) = e { why.lock().unwrap().entry(k).or_insert(e); } Ok(()) };
+    let odd = |k: usize, s: u8, e: Option<io::Error>| { if let Some(f) = stop { return Err(f(k, match (s, e) { (_, Some(e)) => Now::Unread(e), (OTHER, _) => Now::Other, _ => Now::Changed })) } state[k].fetch_or(s, Relaxed); if let Some(e) = e { why.lock().unwrap().entry(k).or_insert(e); } Ok(()) };
     let look = |i: &Item| -> io::Result<(File, Option<Stamp>)> { let f = match scan.given(i) { Some(g) => g.try_clone()?, None => os::open_itself(&scan.real(i))? }; let m = f.metadata()?; let s = if m.is_file() { Some(os::stamp(&f, &m)?) } else { None }; Ok((f, s)) };
-    // several threads can have parts of the same file: all of them must find it with the same stamp
-    let open = |k: usize| -> Result<Option<File>> { match look(items[k]) { Ok((f, Some(s))) if *stamp[k].get_or_init(|| s) == s && (stop.is_none() || s.size == items[k].size) => Ok(Some(f)), Ok(_) => odd(k, MOVED, None).map(|_| None), Err(e) if e.kind() == ErrorKind::NotFound || scan.given(items[k]).is_none() && os::there(&scan.real(items[k])).is_ok_and(|m| !m.is_file()) => odd(k, MOVED, None).map(|_| None), Err(e) => odd(k, UNREAD, Some(e)).map(|_| None) } };
+    // several threads can have parts of the same file: only if all of them find it with the same stamp it is the same; a log that grows meanwhile has another one for each of them, and is longer
+    let open = |k: usize| -> Result<Option<File>> { let i = items[k]; let away = || odd(k, AWAY, None).map(|_| None); match look(i) {
+        Ok((f, Some(s))) => { let first = *stamp[k].get_or_init(|| s) == s; if s.size < i.size || stop.is_some() && !(first && s.size == i.size) { return away() } if !first { odd(k, MOVED, None)? } Ok(Some(f)) }
+        Ok(_) => away(), Err(e) if e.kind() == ErrorKind::NotFound || scan.given(i).is_none() && os::there(&scan.real(i)).is_ok_and(|m| !m.is_file()) => away(), Err(e) => odd(k, UNREAD, Some(e)).map(|_| None),
+    } };
     crate::progress::begin("compared", items.iter().map(|i| i.size).sum()); let (of, open, odd) = (&of, &open, &odd);
     let sink = || -> crate::read::Sink {
         let (mut at_hand, mut buf): ((usize, Option<File>), Vec<u8>) = ((NONE, None), vec![]);
@@ -53,8 +56,8 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
                 Kind::File(_) => {
                     let s = match scan.given(i) { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(&p, &m)? }; let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
                     match (state[k].load(Relaxed), stamp[k].get()) {
-                        (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
-                        (OTHER, Some(t)) if *t == s && as_packed && !used => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
+                        (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0 | MOVED, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
+                        (b, Some(t)) if b & !UNREAD == OTHER && *t == s && as_packed && !used => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
                     }
                 }
             })
