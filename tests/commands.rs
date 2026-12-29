@@ -143,6 +143,15 @@ fn odd_files(t: &Dir) -> Vec<String> {
     for a in [&["pack", "-", "-o", "q.glass", "--delete-originals"][..], &["pack", "s", "-", "-o", "q.glass", "--delete-originals"], &["add", "s.glass", "-", "--delete-originals"], &["pack", "s", "--delete-originals", "--force"]] { t.err(a, "usage"); } assert!(t.at("s").exists() && !t.at("q.glass").exists());
 }
 
+/// `add` takes the same size and time for "already there". What is written to `glass add ARCHIVE -` has the time of now, and on FAT32, which counts in steps of 2 s, a second one of the same length had the time of the first: it was left out without a word, exit code 0, 10 of 10 times. Here a file with a set time plays that.
+#[test] fn what_comes_from_the_standard_input_is_compared() {
+    let t = Dir::new("stdin-same"); let give = |a: &[&str], s: &str| { t.put("in.txt", s); sys::long_ago(t.at("in.txt")); let o = t.cmd(a).stdin(File::open(t.at("in.txt")).unwrap()).output().unwrap(); (o.status.code(), text(&o.stdout) + &text(&o.stderr)) };
+    t.put("d/a.log", "a\n"); t.ok(&["pack", "d", "-o", "p.glass"]); assert_eq!(give(&["add", "p.glass", "-"], "plain").0, Some(0)); let old = fs::read(t.at("p.glass")).unwrap();
+    let (c, said) = give(&["add", "p.glass", "-"], "other"); assert!(c == Some(2) && said.contains("error[exists]"), "{c:?} {said}"); assert!(fs::read(t.at("p.glass")).unwrap() == old);
+    let (c, said) = give(&["add", "p.glass", "-", "--force"], "plain"); assert!(c == Some(0) && said.contains("1 already there"), "{c:?} {said}"); assert!(fs::read(t.at("p.glass")).unwrap() == old);
+    let (c, said) = give(&["add", "p.glass", "-", "--force"], "other"); assert!(c == Some(0) && said.contains("added 1 file"), "{c:?} {said}"); assert_eq!(t.ok(&["cat", "p.glass", "stdin"]), "other"); t.ok(&["verify", "p.glass"]);
+    let (c, said) = give(&["add", "p.glass", "-", "--name", "a.log", "--force"], "b\n"); assert!(c == Some(0), "{said}"); assert_eq!(t.ok(&["cat", "p.glass", "a.log"]), "b\n"); // the first one had another time
+}
 #[test] fn the_standard_input() {
     let t = Dir::new("stdin"); let mut d = Dice(3); let b: String = (0..200_000).map(|i| format!("{i},{},ok\n", d.roll(100_000))).collect(); t.put("app.csv", &b);
     // the same archive as that of the file, for any number of threads
