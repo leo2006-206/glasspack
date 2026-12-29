@@ -42,3 +42,8 @@ mod sys;
     let o = sh().arg(format!("{} & echo end", long(60)).replace("& echo", if cfg!(windows) { "& echo" } else { "; echo" })).limit(std::time::Duration::from_secs(2)).output().unwrap(); assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("end"), "{o:?}"); assert!((2..30).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
     let o = sh().arg(long(3)).output().unwrap(); assert!(o.status.success(), "{o:?}");
 }
+/// 73. The limit is over as soon as the program itself has ended, though a child of it still runs and holds the pipe that the test reads: `glass` that was ended while a command as its backend runs is such a one. The test then waits as long as the child does, and nobody says which command it was.
+#[test] fn review_a_child_that_outlives_its_program_is_ended_too() {
+    let start = std::time::Instant::now(); let mut c = if cfg!(windows) { let mut c = sys::Command::new("cmd"); c.args(["/c", "start /b ping -n 26 127.0.0.1"]); c } else { let mut c = sys::Command::new("sh"); c.args(["-c", "sleep 25 & exit"]); c };
+    let o = c.limit(std::time::Duration::from_secs(2)).output().unwrap(); assert!(start.elapsed().as_secs() < 15, "with a limit of 2 s it took {:?}: {:?}", start.elapsed(), o.status);
+}
