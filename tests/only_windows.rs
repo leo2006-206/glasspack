@@ -603,3 +603,26 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let t = Dir::new("verify-pattern"); t.put("d/x", "x\n"); t.ok(&["pack", "d"]); t.ok(&["pack", "d", "-o", "a.glass"]); t.put("one.log", "1\n");
     for a in [["verify", "a.glass", "d", "*.log"], ["verify", "a.glass", "d", "*.none"]] { assert!(t.says(&a, 2).contains("error[usage]"), "{a:?}") } let e = t.says(&["verify", "a.glass", "d*"], 2); assert!(e.contains("error[usage]"), "{e}"); assert!(t.ok(&["verify", "*.glass"]).contains("all 2 archives are ok"));
 }
+
+// ---- The fifth hostile review: found in the repairs of 61 to 70
+
+/// 75. On FAT32, exFAT and ReFS (a Dev Drive) the time of a file moves only when the program that writes to it closes it, or later. A program that keeps its file open and writes over a part of it leaves size and times as they were, and the stamp of `held` is the same:
+/// `--delete-originals` deletes the file with "compared with the archive", exit code 0, though the archive has it as it was before; `pack --verify` calls it the same as the original. On NTFS the time moves with each write.
+#[test] fn review_a_program_that_keeps_its_file_open() {
+    let mut tops = vec![Dir::new("r-open")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-open"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
+    let big: Vec<String> = (0..4).map(|i| noise(i, 12 << 20)).collect();
+    for t in &tops { for verify in [false, true] {
+        let (mut lost, mut seen, mut said) = (0, 0, String::new()); let mut took = Duration::from_millis(if verify { 1500 } else { 400 });
+        for r in 0..12u32 {
+            clean(&t.at("d")); t.put("d/a.txt", "old content\n"); t.put("d/b.txt", "b\n"); for (i, b) in big.iter().enumerate() { t.put(&format!("d/z{i}.txt"), b) } let _ = fs::remove_file(t.at("x.glass")); if !verify { t.ok(&["pack", "d", "-o", "x.glass"]); }
+            let f = File::options().read(true).write(true).open(t.at("d/a.txt")).unwrap(); let (g, a, b) = (f.try_clone().unwrap(), t.at("d/a.txt"), t.at("d/b.txt")); let from = if verify { 0.55 } else { 0.25 }; let wait = took.mul_f64(from + 0.035 * r as f64);
+            // the program writes; a moment later the file is still there, so it was written before it was deleted; then another file gets a line, and if `--verify` tells that, its last look came after all this
+            let w = std::thread::spawn(move || { std::thread::sleep(wait); std::os::windows::fs::FileExt::seek_write(&g, b"NEW", 0).unwrap(); std::thread::sleep(Duration::from_millis(5)); let there = a.exists(); if verify { let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); } there });
+            let start = std::time::Instant::now(); let o = t.run(if verify { &["pack", "d", "-o", "x.glass", "--verify", "-j", "1"] } else { &["add", "x.glass", "d/.", "--delete-originals", "-j", "1"] }); took = start.elapsed(); let there = w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout);
+            let has = t.run(&["cat", "x.glass", "a.txt"]).stdout; let mut now = [0; 12]; let _ = std::os::windows::fs::FileExt::seek_read(&f, &mut now, 0); if has != b"old content\n" || !now.starts_with(b"NEW") { continue }
+            let in_time = if verify { e.contains("b.txt is longer") } else { there }; if !in_time { continue } seen += 1; if if verify { !e.contains("a.txt") } else { !t.at("d/a.txt").exists() } { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{} verify {verify}: {lost} of {seen} not noticed: {said}", t.0.display()); if lost > 0 { bad.push(format!("{}: {} {lost} of {seen}: {said}", t.0.display(), if verify { "called the same" } else { "deleted, and not in the archive" })) }
+    } }
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "written to while it was compared, and not noticed:\n{}", bad.join("\n"));
+}
