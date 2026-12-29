@@ -48,11 +48,12 @@ pub fn after(p: &Path, given: Option<&File>, kind: Kind, target: &[u8]) -> io::R
     if let (Kind::File(_), None, Ok(f)) = (kind, given, if matches!(kind, Kind::File(_)) && given.is_none() { os::open_itself(p) } else { Err(ErrorKind::Other.into()) }) {
         let used = os::written_by(&f) == Some(true); let m = f.metadata()?; return Ok(if m.is_file() { Some((Some(os::stamp(&f, &m)?), used)) } else { None })
     }
-    let m = match given { Some(g) => g.metadata()?, None => os::there(p)? };
+    // Windows: one that somebody has open for himself alone cannot be opened, and that counts as writing
+    let used = matches!(kind, Kind::File(_)) && given.is_none() && os::written_to(p) == Some(true); let m = match given { Some(g) => g.metadata()?, None => os::there(p)? };
     Ok(match kind {
         Kind::Dir => m.is_dir().then_some((None, false)),
         Kind::Link => if !m.is_symlink() { None } else if os::leads_to(p, target) { Some((None, false)) } else { os::read_link(p)?; None },
-        Kind::File(_) => if !m.is_file() { None } else { Some((Some(match given { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(p, &m)? }), false)) },
+        Kind::File(_) => if !m.is_file() { None } else { Some((Some(match given { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(p, &m)? }), used)) },
     })
 }
 /// Something for each number below `n`, by several threads.
