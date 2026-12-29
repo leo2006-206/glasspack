@@ -34,19 +34,20 @@ fn log_row(r: &mut Rng) -> String {
 }
 /// Files of all sorts; stretches of them are used again, so that pieces start and end anywhere.
 fn folder(d: &Dir, r: &mut Rng) -> BTreeMap<String, Vec<u8>> {
-    let mut files = BTreeMap::new(); let mut old: Vec<Vec<u8>> = vec![];
-    for i in 0..60 {
-        let kind = r.below(6); let n = [1, 5, 60, 900, 7000][r.below(5)]; let mut b = String::new(); let end = if r.below(4) == 0 { "\r\n" } else { "\n" };
+    // the tests ask for many rows of each kind, and whether chance makes so many is no question of the program: with FUZZ=360905 `searches_1` had no 101 rows of one. So a kind that has too few after 60 files gets one more file. Of CSV only that counts which has the names of its columns and is in `d1`, where one question looks for `id`
+    let mut files = BTreeMap::new(); let mut old: Vec<Vec<u8>> = vec![]; let mut made = [0; 4]; const ENOUGH: usize = 900;
+    for i in 0.. {
+        let more = i >= 60; let mut counts = true; let (kind, n) = if !more { (r.below(6), [1, 5, 60, 900, 7000][r.below(5)]) } else { let Some(k) = made.iter().position(|&n| n < ENOUGH) else { break }; ([0, 2, 3, 4][k], ENOUGH) }; let mut b = String::new(); let end = if r.below(4) == 0 { "\r\n" } else { "\n" };
         let quotes = r.below(2) == 0; let name = match kind {
-            0 | 1 => { if r.below(5) > 0 { b.push_str("id,host,ms,status"); b.push_str(end) } for _ in 0..n { b.push_str(&csv_row(r, quotes)); b.push_str(end) } format!("d{}/t{i}.csv", i % 3) }
+            0 | 1 => { let head = r.below(5) > 0 || more; if head { b.push_str("id,host,ms,status"); b.push_str(end) } let k = if more { 1 } else { i % 3 }; if !head || k != 1 { counts = false } for _ in 0..n { b.push_str(&csv_row(r, quotes)); b.push_str(end) } format!("d{k}/t{i}.csv") }
             2 => { for _ in 0..n { b.push_str(&json_row(r)); b.push_str(end); if r.below(3000) == 0 { b.push_str(r.pick(&["{\"id\": 5,\n", "not json\n", "\n", "{\"id\":\n 7}\n"])) } } format!("d{}/e{i}.jsonl", i % 3) }
             3 => { let v: Vec<String> = (0..n.min(900)).map(|_| json_row(r).replace(", ", ",\n  ")).collect(); b = if r.below(2) == 0 { format!("[\n{}\n]\n", v.join(",\n")) } else { v.join("\n") }; format!("p{i}.json") }
             _ => { for _ in 0..n { b.push_str(&log_row(r)); b.push_str(end) } format!("logs/l{i}.log") }
         };
         let mut b = b.into_bytes();
         if kind != 3 { for _ in 0..r.below(3) { if let Some(o) = (!old.is_empty()).then(|| &old[r.below(old.len())]) { let a = r.below(o.len() + 1); let e = a + r.below(o.len() - a + 1); if name.ends_with(".log") { b.extend_from_slice(&o[a..e]) } } } }
-        if r.below(3) == 0 { b.pop(); } if r.below(8) == 0 && !old.is_empty() && name.ends_with(".log") { b = old[r.below(old.len())].clone() }
-        if b.contains(&0) { continue } old.push(b.clone()); files.insert(name, b);
+        if r.below(3) == 0 { b.pop(); } if r.below(8) == 0 && !old.is_empty() && name.ends_with(".log") && !more { b = old[r.below(old.len())].clone(); counts = false }
+        if b.contains(&0) { continue } if counts { made[[0, 0, 1, 2, 3, 3][kind]] += if kind == 3 { n.min(900) } else { n } } old.push(b.clone()); files.insert(name, b);
     }
     // one line longer than a block, with matches on both sides of the block's end
     let mut long = "start error 1 ".repeat(200); long.push_str(&(0..900_000u64).map(|i| format!("{} ", i * 7919 % 100_003)).collect::<String>()); long.push_str("took 77 ms on om2\nlast took 5 ms on om1"); files.insert("logs/long.log".into(), long.into_bytes());
@@ -55,8 +56,9 @@ fn folder(d: &Dir, r: &mut Rng) -> BTreeMap<String, Vec<u8>> {
 }
 fn lines(b: &[u8]) -> Vec<&[u8]> { let mut v: Vec<&[u8]> = b.split(|&c| c == b'\n').collect(); if v.last() == Some(&&b""[..]) { v.pop(); } v }
 
-fn searches(n: u64) {
-    let mut r = seed(n); let d = Dir::new(&format!("search{n}")); let files = folder(&d, &mut r); let o = glasspack(&d, &["pack", "src", "-o", "a.glass"]); assert!(o.status.success(), "{:?}", o);
+fn searches(n: u64) { searches_with(n, seed(n)) }
+fn searches_with(n: u64, mut r: Rng) {
+    let d = Dir::new(&format!("search{n}")); let files = folder(&d, &mut r); let o = glasspack(&d, &["pack", "src", "-o", "a.glass"]); assert!(o.status.success(), "{:?}", o);
     let packed: Vec<&String> = { let l = text(&glasspack(&d, &["ls", "a.glass"])); files.keys().filter(|k| l.lines().any(|x| x == k.as_str())).collect() }; assert_eq!(packed.len(), files.len());
     let mut hits = 0;
     for (p, opt) in [("error", ""), ("ERROR", "-i"), ("took [0-9]+ ms", ""), ("[0-9]{3}", ""), ("om2", "-w"), ("^$", ""), ("\\s+$", ""), ("ms on", "-F"), ("\"id\": 7", ""), (",om", "-F"), ("a\\b|b$", ""), ("é", "-i"), ("5", "-v"), ("[^x]\\s[0-9]", ""), ("0,error", ""), ("zz9zz", ""), ("(warn|plain) ?[a-z]+", ""), ("77 ms", ""), ("\\Atook", ""), ("(?i)TOOK 1", "")] {
@@ -118,6 +120,8 @@ fn searches(n: u64) {
 #[test] fn searches_1() { searches(1) }
 #[test] fn searches_2() { searches(22) }
 #[test] fn searches_3() { searches(333) }
+/// `searches_1` with FUZZ=360905, found on a real Windows 11: the made folder had too few rows of one kind, and that was all that was wrong.
+#[test] fn searches_with_few_rows() { searches_with(4, Rng(1 + 1_000_003 * 360_905)) }
 
 /// What a person would expect, written out.
 #[test] fn answers() {
