@@ -367,3 +367,40 @@ fn steps_of_time(kind: &str, t: &Dir) {
 }
 #[test] fn review_steps_of_time_on_fat() { steps_of_time("MS-DOS FAT32", &Dir::new("steps-fat")) }
 #[test] fn review_steps_of_time_on_exfat() { steps_of_time("ExFAT", &Dir::new("steps-exfat")) }
+/// 75 on macOS: a program keeps a file open, or mapped, and writes over a part of it at the same length after `glass` has compared it. Does the time move, and when; and what do the three commands say that call a file the same or delete it?
+fn written_meanwhile(kind: &str, map: bool, t: &Dir) {
+    use std::{io::Write, os::{fd::AsRawFd, unix::fs::{FileExt, MetadataExt}}, time::Instant}; let disk = if kind == "APFS" { fs::create_dir_all(t.at("disk")).unwrap(); None } else { Some(Disk::new(t, kind, "60m")) }; let how = if map { "through a map" } else { "through an open file" };
+    let time = |p: &Path| { let m = fs::symlink_metadata(p).unwrap(); (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()) };
+    struct Writer { f: fs::File, at: usize } impl Writer {
+        fn new(p: &Path, map: bool) -> Writer { let f = fs::File::options().read(true).write(true).open(p).unwrap(); let at = if map { let m = unsafe { libc::mmap(std::ptr::null_mut(), 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, f.as_raw_fd(), 0) }; assert!(m != libc::MAP_FAILED); m as usize } else { 0 }; Writer { f, at } }
+        fn put(&self, s: &[u8; 3]) { if self.at > 0 { for (k, c) in s.iter().enumerate() { unsafe { ((self.at + k) as *mut u8).write_volatile(*c) } } } else { self.f.write_all_at(s, 0).unwrap() } }
+    } impl Drop for Writer { fn drop(&mut self) { if self.at > 0 { unsafe { libc::munmap(self.at as *mut libc::c_void, 4); } } } }
+    // the time alone
+    let p = t.at("disk/t.txt"); fs::write(&p, "old content\n").unwrap(); std::thread::sleep(Duration::from_millis(2200)); let w = Writer::new(&p, map); w.put(b"one"); let (mut at_once, mut last) = (0, time(&p));
+    for k in 0..5 { std::thread::sleep(Duration::from_millis(2200)); last = time(&p); w.put(if k % 2 == 0 { b"two" } else { b"new" }); at_once += (time(&p) != last) as u32 }
+    let start = Instant::now(); let mut later = None; if time(&p) == last { while start.elapsed().as_secs() < 40 { if time(&p) != last { later = Some(start.elapsed()); break } std::thread::sleep(Duration::from_millis(100)) } } let before = time(&p); drop(w); let closed = time(&p) != before;
+    println!("{kind}, {how}: {at_once} of 5 writes moved the time at once; the last one after that: {later:?}; closing moves it: {closed}");
+    // by the program
+    for i in 0..4 { t.put(&format!("z{i}.txt"), noise(i, 6 << 20)) } let (a, b) = (t.at("disk/d/a.txt"), t.at("disk/d/b.txt")); let mut bad = vec![];
+    for (name, from) in [("pack --verify", 0.45), ("verify ARCHIVE FOLDER", 0.15), ("--delete-originals", 0.15)] {
+        let mut took = Duration::from_millis(700); let (mut lost, mut seen, mut said) = (0, 0, String::new());
+        for r in 0..14u32 {
+            for i in 0..4 { let z = t.at(&format!("disk/d/z{i}.txt")); if !z.exists() { fs::create_dir_all(z.parent().unwrap()).unwrap(); fs::copy(t.at(&format!("z{i}.txt")), z).unwrap(); } } fs::write(&a, "old content\n").unwrap(); fs::write(&b, "b\n").unwrap(); let _ = fs::remove_file(t.at("x.glass"));
+            let w = Writer::new(&a, map); w.put(b"old"); std::thread::sleep(Duration::from_millis(if disk.is_some() { 2100 } else { 100 })); if name != "pack --verify" { t.ok(&["pack", "disk/d", "-o", "x.glass"]); }
+            let wait = took.mul_f64(from + (0.95 - from) / 14.0 * r as f64); let (a2, b2) = (a.clone(), b.clone());
+            // a moment after the write the file is still there, so it was not deleted before; then the other file gets a line: if that is noticed, the last look came after all this
+            let h = std::thread::spawn(move || { std::thread::sleep(wait); w.put(b"NEW"); std::thread::sleep(Duration::from_millis(3)); let there = a2.exists(); if name != "--delete-originals" { let _ = fs::File::options().append(true).open(&b2).and_then(|mut f| f.write_all(b"more\n")); } (w, there) });
+            let start = Instant::now(); let o = match name { "pack --verify" => t.run(&["pack", "disk/d", "-o", "x.glass", "--verify", "-j", "1"]), "--delete-originals" => t.run(&["add", "x.glass", "disk/d/.", "--delete-originals", "-j", "1"]), _ => t.run(&["verify", "x.glass", "disk/d", "-j", "1"]) }; took = start.elapsed();
+            let (w, there) = h.join().unwrap(); drop(w); let e = text(&o.stderr) + &text(&o.stdout); if !there || name != "--delete-originals" && !e.contains("b.txt") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue }
+            seen += 1; if if name == "--delete-originals" { !a.exists() } else { !e.contains("a.txt") } { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace('\n', " ")) }
+        }
+        println!("{kind}, {how}, {name}: {lost} of {seen} not noticed (a run takes {took:?}): {said}"); if lost > 0 { bad.push(format!("{name}: {lost} of {seen}: {said}")) } if seen == 0 { bad.push(format!("{name}: no write came at the right moment")) }
+    }
+    drop(disk); assert!(bad.is_empty(), "{kind}, {how}: written to after it was compared, and called the same or deleted:\n{}", bad.join("\n"));
+}
+#[test] fn review_an_open_file_on_apfs() { written_meanwhile("APFS", false, &Dir::new("open-apfs")) }
+#[test] fn review_an_open_file_on_fat() { written_meanwhile("MS-DOS FAT32", false, &Dir::new("open-fat")) }
+#[test] fn review_an_open_file_on_exfat() { written_meanwhile("ExFAT", false, &Dir::new("open-exfat")) }
+#[test] fn review_a_map_on_apfs() { written_meanwhile("APFS", true, &Dir::new("map-apfs")) }
+#[test] fn review_a_map_on_fat() { written_meanwhile("MS-DOS FAT32", true, &Dir::new("map-fat")) }
+#[test] fn review_a_map_on_exfat() { written_meanwhile("ExFAT", true, &Dir::new("map-exfat")) }
