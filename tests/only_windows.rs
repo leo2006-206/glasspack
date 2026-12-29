@@ -637,3 +637,19 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     let o = t.run(&["add", "x.glass", "d/.", "--delete-originals"]); let e = text(&o.stderr); assert!(o.status.code() == Some(1) && e.contains("kept a.log: another program has it open to write"), "{:?} {e}", o.status); assert_eq!(t.get("d/a.log"), "a.log\n"); assert!(!t.at("d/c.log").exists(), "{e}");
     drop(f); t.ok(&["add", "x.glass", "d/.", "--delete-originals"]); assert!(!t.at("d/a.log").exists());
 }
+/// 74, on real disks: FAT32 and exFAT count times in steps of 2 s. A program opens a file, writes over it at the same length and closes it, after it was compared, and in the same step in which it had been written before: that has to be named. `GLASS_DISKS` as in `n19_other_disks`.
+#[test] fn written_to_twice_in_one_step() {
+    let mut bad = vec![]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let d = PathBuf::from(top).join("glass-step"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); let t = Dir(d); for i in 0..4 { t.put(&format!("d/z{i}.txt"), noise(i, 12 << 20)) } t.put("d/a.txt", "old\n"); t.put("d/b.txt", "b\n"); std::thread::sleep(Duration::from_millis(4100));
+        let pack = || t.run(&["pack", "d", "-o", "x.glass", "--verify", "--force", "-j", "1"]); let start = std::time::Instant::now(); assert_eq!(pack().status.code(), Some(0)); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
+        for r in 0..14u32 {
+            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 2000; while now() > 60 { std::thread::sleep(Duration::from_millis(5)) } t.put("d/a.txt", "old\n"); t.put("d/b.txt", "b\n"); let (a, b) = (t.at("d/a.txt"), t.at("d/b.txt"));
+            // the last four come when the step is over; `b.txt` as in the test above: only if its line was seen the last look came after all this
+            let wait = took.mul_f64(0.5 + 0.045 * (r % 10) as f64) + Duration::from_millis(if r > 9 { 2000 } else { 0 }); let w = std::thread::spawn(move || { std::thread::sleep(wait); let _ = File::options().write(true).open(&a).and_then(|mut f| std::io::Write::write_all(&mut f, b"NEW\n")); let _ = File::options().append(true).open(&b).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); });
+            let o = pack(); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if o.status.code() == Some(2) { continue } // written to before it was compared
+            if !e.contains("b.txt is longer") || t.run(&["cat", "x.glass", "a.txt"]).stdout.starts_with(b"NEW") { continue } seen += 1; if !e.contains("a.txt") { lost += 1; said = format!("{:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+        }
+        println!("{top}: a run takes {took:?}; {lost} of {seen} not noticed: {said}"); clean(&t.0); if lost > 0 { bad.push(format!("{top}: {lost} of {seen}: {said}")) }
+    }
+    assert!(bad.is_empty(), "written to after it was compared, and called the same:\n{}", bad.join("\n"));
+}
