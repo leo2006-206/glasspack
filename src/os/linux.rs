@@ -2,6 +2,7 @@
 pub use super::unix::*;
 use std::{ffi::{c_void, CStr, CString, OsStr}, fs::{self, File, Metadata, OpenOptions}, io, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}}, path::{Path, PathBuf}};
 
+#[inline] pub fn written_to(_: &Path) -> Option<bool> { None }
 /// Only what is too long.
 pub fn refused<'a>(dest: &Path, names: &mut dyn Iterator<Item = (usize, &'a [u8], bool)>) -> Vec<(usize, String)> { let near = near(dest); names.filter_map(|(i, n, _)| Some((i, too_long(dest, near, n)?))).collect() }
 

@@ -17,8 +17,8 @@ impl Default for Gate { fn default() -> Self { Gate { far: 256, near: 4096 } } }
 
 /// `deletes`: the originals are deleted afterwards, which does not go together with `force`; advice depends on it, and `exclude`, what is left out: a pattern that fits nothing is an error then. `verify`: the archive gets its name only after it was read back and compared with the originals.
 pub struct Options { pub backend: Backend, pub limits: Limits, pub force: bool, pub gate: Gate, pub deletes: bool, pub verify: bool, pub exclude: Vec<std::ffi::OsString> }
-/// `files`, `bytes`: what is in the archive; `lost`: files that are not, for they could not be read. `verified`: how many were read back and are the same as their originals, and how many more are longer now than when they were packed.
-pub struct Report { pub files: usize, pub lost: usize, pub bytes: u64, pub packed: u64, pub index: u64, pub repeated: u64, pub shaped: u64, pub warnings: Vec<String>, pub notes: Vec<String>, pub verified: Option<(usize, usize)> }
+/// `files`, `bytes`: what is in the archive; `lost`: files that are not, for they could not be read. `verified`: how many were read back and are the same as their originals, how many more are longer now than when they were packed, and how many more another program has open to write.
+pub struct Report { pub files: usize, pub lost: usize, pub bytes: u64, pub packed: u64, pub index: u64, pub repeated: u64, pub shaped: u64, pub warnings: Vec<String>, pub notes: Vec<String>, pub verified: Option<(usize, usize, usize)> }
 
 /// The archive while it is being written. It has no name until it is complete, so an interrupted run leaves nothing behind.
 /// `force`: it may replace an archive. `swap`: it takes the place of this one, which is locked.
@@ -520,11 +520,13 @@ fn write(out: Out, roots: Vec<Root>, leave: Option<Leave>, root: Option<u32>, de
     #[cfg(feature = "experimental")] trace::add("index", t);
     #[cfg(feature = "experimental")] let t = trace::now();
     drop(w.f); let gone = if o.force { keep_better(dest, &scan, &w.doubts, o.limits.memory)? } else { vec![] };
-    let (mut warnings, mut grown) = (w.warnings, vec![]); let verified = if o.verify {
-        let r = crate::compare::written(&out.f, &scan, &w.doubts, &o.limits)?; let name = |p: &[u8]| String::from_utf8_lossy(p).into_owned(); grown = r.grown;
-        warnings.extend(r.changed.iter().map(|p| format!("{} has changed since it was packed, so it was not compared", name(p)))); warnings.extend(r.unread.iter().map(|(p, why)| format!("{} could not be read again, so it was not compared: {why}", name(p)))); Some((r.same, grown.len()))
+    let (mut warnings, mut grown, mut used) = (w.warnings, vec![], vec![]); let verified = if o.verify {
+        let r = crate::compare::written(&out.f, &scan, &w.doubts, &o.limits)?; let name = |p: &[u8]| String::from_utf8_lossy(p).into_owned(); (grown, used) = (r.grown, r.used);
+        warnings.extend(r.changed.iter().map(|p| format!("{} has changed since it was packed, so it was not compared", name(p)))); warnings.extend(r.unread.iter().map(|(p, why)| format!("{} could not be read again, so it was not compared: {why}", name(p)))); Some((r.same, grown.len(), used.len()))
     } else { None };
-    let mut more: Vec<String> = grown.iter().take(5).map(|p| format!("{} is longer now than when it was packed, so the archive does not have all of it", String::from_utf8_lossy(p))).collect(); if grown.len() > 5 { more.push(format!("and {} more that are longer now", grown.len() - 5)) }
+    let mut more = vec![]; for (v, is, are) in [(&grown, "is longer now than when it was packed, so the archive does not have all of it", "are longer now"), (&used, "was the same, but another program has it open to write, so that may not be so for long", "another program has open to write")] {
+        more.extend(v.iter().take(5).map(|p| format!("{} {is}", String::from_utf8_lossy(p)))); if v.len() > 5 { more.push(format!("and {} more that {are}", v.len() - 5)) }
+    }
     out.finish()?;
     #[cfg(feature = "experimental")] trace::add("sync", t);
     #[cfg(feature = "experimental")] trace::print();

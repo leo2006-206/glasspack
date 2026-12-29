@@ -74,8 +74,8 @@ pub fn compare(a: &Archive, archive: &Path, folder: &Path, l: &Limits) -> Result
     list.sort_unstable(); notes.extend(scan.notes); Ok(Compared { list, same, touched, files: scan.files, common, notes, skipped: scan.skipped })
 }
 
-/// What `written` found: how many files are the `same`, those that are longer now (`grown`), those that have `changed`, and those that could not be read again (`unread`), with the reason.
-pub struct Written { pub same: usize, pub grown: Vec<Vec<u8>>, pub changed: Vec<Vec<u8>>, pub unread: Vec<(Vec<u8>, String)> }
+/// What `written` found: how many files are the `same`, those that are longer now (`grown`), those that were the same and that another program has open to write (`used`), those that have `changed`, and those that could not be read again (`unread`), with the reason.
+pub struct Written { pub same: usize, pub grown: Vec<Vec<u8>>, pub used: Vec<Vec<u8>>, pub changed: Vec<Vec<u8>>, pub unread: Vec<(Vec<u8>, String)> }
 /// `pack --verify`: reads the archive `f`, which has no name yet, back from the disk, checks it as `verify` does, and compares every file with its original. `doubts`: files of which `pack` has said already that the archive may not have them as they are; they never count as the same.
 /// The memory of the list `scan` is not reckoned here: `pack` needed several times as much as this does.
 /// An error if the archive is damaged or has not all that was packed, or a file differs whose original has the size and the time that it had.
@@ -83,9 +83,9 @@ pub fn written(f: &File, scan: &Scan, doubts: &[Doubt], l: &Limits) -> Result<Wr
     os::sync(f)?; let again = "the disk or the memory of this computer may be faulty: try again, and test them if it comes back";
     let not = |e: Error| if matches!(e.code, "damaged" | "not-glass" | "format") { Error::new("damaged", format!("read back from the disk, the new archive is not good, and was not kept: {}", e.msg)).fix(again) } else { e };
     let a = Archive::of(os::from_disk(f)?, f.metadata()?.len(), l.memory).map_err(not)?; let items: Vec<&Item> = scan.items.iter().collect();
-    let mut r = Written { same: 0, grown: vec![], changed: vec![], unread: vec![] };
+    let mut r = Written { same: 0, grown: vec![], used: vec![], changed: vec![], unread: vec![] };
     for (i, now) in items.iter().zip(held(&a, scan, &items, true, doubts, None, l).map_err(not)?.now) { let p = || scan.path(i).to_vec(); match now {
-        Now::Same => r.same += matches!(i.kind, Kind::File(_)) as usize, Now::Longer => r.grown.push(p()), Now::Changed => r.changed.push(p()), Now::Unread(e) => r.unread.push((p(), e.to_string())), Now::Doubt => {}
+        Now::Same => r.same += matches!(i.kind, Kind::File(_)) as usize, Now::Longer => r.grown.push(p()), Now::Used => r.used.push(p()), Now::Changed => r.changed.push(p()), Now::Unread(e) => r.unread.push((p(), e.to_string())), Now::Doubt => {}
         Now::Other => return Err(Error::new("damaged", format!("{} is not in the new archive as it is on the disk, though its size and time are as before; the archive was not kept", String::from_utf8_lossy(&p()))).fix(again)),
     } }
     Ok(r)

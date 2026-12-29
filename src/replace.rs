@@ -66,6 +66,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, alone: bool
         let gone = if let Some(e) = twin(i).or_else(|| lost(i, n)) { Err(e) } else { match i.kind {
             Kind::Dir => { match fs::symlink_metadata(&p).ok().and_then(|m| special(&p, &m)) { Some(e) => Err(e), None => { dirs.push((p, scan.path(i))); continue } } }
             Kind::Link => if !os::leads_to(&p, ix.target(&ix.entries[n])) { Err("it changed".into()) } else { match fs::symlink_metadata(&p).ok().and_then(|m| os::foreign(&m, back, &mut names_of)) { Some(e) => { foreign = true; Err(e) } None => if let Some(e) = os::special_link(&p) { Err(e) } else { os::remove_link(&p).map_err(|e| e.to_string()) } } },
+            Kind::File(_) if os::written_to(&p) == Some(true) => Err("another program has it open to write".into()), // before the stamp is taken
             Kind::File(_) => match fs::symlink_metadata(&p) {
                 Ok(m) if stamp.get().is_some_and(|s| os::stamp_at(&p, &m).is_ok_and(|n| still(s, n, &since))) && os::same_mode(os::mode(&m) & 0o7777, ix.entries[n].meta.mode, false) => match special(&p, &m) {
                     Some(e) => Err(e),

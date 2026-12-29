@@ -5,8 +5,9 @@ use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, sync
 
 /// What is known of an original. `Same`: the archive has what stands there: every byte was compared, and nobody wrote to the file from before its first byte was read until all files were compared; a folder is a folder, a link leads where it led.
 /// `Longer`: it has more bytes now than when it was packed, however that came about, and none that was compared was another one. `Changed`: something else is there now, or nothing. `Unread`: it cannot be read again.
+/// `Used`: as `Same`, but another program has it open to write, so nobody knows what is in it next, and not every disk would tell.
 /// `Other`: its size and time are as they were, its content is not: a fault of the disk or the memory, or somebody set the time. `Doubt`: `pack` has said already that the archive may not have it as it is.
-pub enum Now { Same, Longer, Changed, Unread(io::Error), Other, Doubt }
+pub enum Now { Same, Used, Longer, Changed, Unread(io::Error), Other, Doubt }
 /// One for each item: the number of its entry; how a file was when its first byte was compared, and still is if it is the `Same`; and what is known of it.
 pub struct Held { pub entry: Vec<usize>, pub stamp: Vec<OnceLock<Stamp>>, pub now: Vec<Now> }
 
@@ -43,7 +44,8 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
     // Now that nothing is read any more: is each still what was compared?
     let gone = |e: io::Error| if e.kind() == ErrorKind::NotFound { Now::Changed } else { Now::Unread(e) };
     let one = |k: usize| -> Now { let i = items[k]; if entry[k] == NONE || of[entry[k]] == NONE { Now::Doubt } else { (|| -> io::Result<Now> {
-            let p = scan.real(i); let m = match scan.given(i) { Some(g) => g.metadata()?, None => os::there(&p)? };
+            let p = scan.real(i); let used = stop.is_none() && matches!(i.kind, Kind::File(_)) && scan.given(i).is_none() && os::written_to(&p) == Some(true); // before the stamp; who deletes asks once more by himself
+            let m = match scan.given(i) { Some(g) => g.metadata()?, None => os::there(&p)? };
             Ok(match i.kind {
                 Kind::Dir => if m.is_dir() { Now::Same } else { Now::Changed },
                 Kind::Link => if !m.is_symlink() { Now::Changed } else if os::leads_to(&p, ix.target(&ix.entries[entry[k]])) { Now::Same } else { os::read_link(&p)?; Now::Changed },
@@ -51,8 +53,8 @@ pub fn held(a: &Archive, scan: &Scan, items: &[&Item], alone: bool, doubts: &[Do
                 Kind::File(_) => {
                     let s = match scan.given(i) { Some(g) => os::stamp(g, &m)?, None => os::stamp_at(&p, &m)? }; let as_packed = s.size == i.size && s.mtime == (i.meta.mtime, i.meta.nanos as i64);
                     match (state[k].load(Relaxed), stamp[k].get()) {
-                        (0, Some(t)) if *t == s && s.size == i.size => Now::Same, (0, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
-                        (OTHER, Some(t)) if *t == s && as_packed => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
+                        (0, Some(t)) if *t == s && s.size == i.size => if used { Now::Used } else { Now::Same }, (0, Some(_)) if s.size > i.size => Now::Longer, (0, None) => Now::Other,
+                        (OTHER, Some(t)) if *t == s && as_packed && !used => Now::Other, (UNREAD, _) if as_packed => Now::Unread(why.lock().unwrap().remove(&k).unwrap_or(ErrorKind::Other.into())), _ => Now::Changed,
                     }
                 }
             })

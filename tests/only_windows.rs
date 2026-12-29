@@ -629,3 +629,11 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
     } }
     for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "written to while it was compared, and not noticed:\n{}", bad.join("\n"));
 }
+/// 75. A file that another program has open to write is not deleted and does not count as "the same", though nothing was written: nobody knows what is in it next. The others are deleted, and compared, as always. Who only reads is no reason.
+#[test] fn a_file_that_another_program_has_open_to_write() {
+    let t = Dir::new("in-use"); for n in ["a.log", "b.log", "c.log"] { t.put(&format!("d/{n}"), format!("{n}\n")) } t.ok(&["pack", "d", "-o", "x.glass"]); let f = File::options().append(true).open(t.at("d/a.log")).unwrap(); let _reads = File::open(t.at("d/b.log")).unwrap();
+    let o = t.run(&["pack", "d", "--verify"]); let (o, e, c) = (text(&o.stdout), text(&o.stderr), o.status.code()); assert!(c == Some(0) && o.contains("2 files are the same as the originals; 1 more, but another program has it open to write") && e.contains("a.log was the same, but another program has it open to write") && !e.contains("b.log"), "{c:?} {o}{e}");
+    let o = t.run(&["pack", "d", "-o", "j.glass", "--verify", "--json"]); assert!(text(&o.stdout).contains("\"verified\":2,\"in_use\":1"), "{}", text(&o.stdout));
+    let o = t.run(&["add", "x.glass", "d/.", "--delete-originals"]); let e = text(&o.stderr); assert!(o.status.code() == Some(1) && e.contains("kept a.log: another program has it open to write"), "{:?} {e}", o.status); assert_eq!(t.get("d/a.log"), "a.log\n"); assert!(!t.at("d/c.log").exists(), "{e}");
+    drop(f); t.ok(&["add", "x.glass", "d/.", "--delete-originals"]); assert!(!t.at("d/a.log").exists());
+}
