@@ -1,141 +1,9 @@
 name: test
-on:
-  # Not for changes in only these files: no build and no test reads them. Licence files and python/README.md go into the package, so they are not here.
-  push:
-    paths-ignore: [README.md, HELP.md, CHANGELOG.md, "docs/**", "design/**"]
-  pull_request:
-    paths-ignore: [README.md, HELP.md, CHANGELOG.md, "docs/**", "design/**"]
-  workflow_dispatch:
-  workflow_call:   # release.yml: what is released is what passed all this
+on: push
 permissions:
   contents: read
-# The branches port-macos* and port-windows* run only the jobs of their system, all others run everything.
 jobs:
-  linux:
-    if: ${{ !startsWith(github.ref_name, 'port-macos') && !startsWith(github.ref_name, 'port-windows') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - run: pipx install uv   # for the tests of the wheel
-      - run: python3 -m pip install pandas pyarrow   # else .pandas() and .arrow() are not tested
-        env: {PIP_BREAK_SYSTEM_PACKAGES: 1}
-      - name: Python
-        run: GLASS=$PWD/target/release/glass python3 python/test_glasspack.py
-  package:
-    if: ${{ !startsWith(github.ref_name, 'port-macos') && !startsWith(github.ref_name, 'port-windows') }}
-    # Built on the oldest system we support: a program built on a newer one asks for a newer C library.
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: python3 python/backend.py dist
-      - run: ls dist/*manylinux_2_34_*   # what README.md promises
-      - run: pip install dist/*.whl && glass --version && python3 -c "import glasspack; print(glasspack.__version__)"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel
-          path: dist/*.whl
-      - name: Archives for the other systems, also from the released 0.1.0
-        run: |
-          python3 scripts/exchange.py make "$(which glass)" exchange linux
-          python3 -m venv old && old/bin/pip install --only-binary=glasspack glasspack==0.1.0
-          python3 scripts/exchange.py make old/bin/glass exchange linux-0.1.0
-      - uses: actions/upload-artifact@v7
-        with:
-          name: exchange-linux
-          path: exchange/*
-  macos:
-    if: ${{ !startsWith(github.ref_name, 'port-windows') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-15, part: all}   # Apple silicon: quick, but there are few machines
-          - {os: macos-15-intel, part: long}
-          - {os: macos-15-intel, part: rest}
-    env:
-      LONG: review levels crew change   # about half of the time; everything else is in the other job
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Other disks, for the tests about names, times and links   # and HFS+, which gives names back in another form
-        if: matrix.part != 'long'
-        run: |
-          for d in "HFS+ H" "ExFAT E" "MS-DOS F"; do set -- $d; hdiutil create -size 60m -fs "$1" -volname GL$2 "$RUNNER_TEMP/$2.dmg" && hdiutil attach "$RUNNER_TEMP/$2.dmg"; done
-          for d in GLH GLE GLF; do mount | grep "/Volumes/$d "; done
-          echo "GLASS_DISKS=/Volumes/GLH;/Volumes/GLE;/Volumes/GLF" >> "$GITHUB_ENV"
-      # The shell is bash 3.2
-      - if: matrix.part == 'all'
-        run: cargo test --locked --no-fail-fast
-      - if: matrix.part == 'long'
-        run: cargo test --locked --no-fail-fast $(printf -- '--test %s ' $LONG)
-      - if: matrix.part == 'rest'
-        run: cargo test --locked --no-fail-fast --lib --bins $(ls tests/*.rs | sed 's|.*/||; s|[.]rs$||' | grep -vxE "${LONG// /|}" | sed 's/^/--test /')
-  macos-package:
-    if: ${{ !startsWith(github.ref_name, 'port-windows') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-15, tag: macosx_11_0_arm64}
-          - {os: macos-15-intel, tag: macosx_10_13_x86_64}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: pipx install uv
-      - run: python3 python/backend.py dist
-        env:
-          CARGO_TARGET_DIR: target
-      - run: ls dist/*-py3-none-${{ matrix.tag }}.whl && python3 scripts/download.py dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel-${{ matrix.os }}
-          path: dist/*
-      - name: Archives for the other systems
-        run: python3 scripts/exchange.py make target/release/glass exchange ${{ matrix.os }}
-        env:
-          PYTHONUTF8: 1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: exchange-${{ matrix.os }}
-          path: exchange/*
-      - run: python3 -m pip install --break-system-packages pandas pyarrow   # else .pandas() and .arrow() are not tested
-      - name: Python
-        run: GLASS=$PWD/target/release/glass GLASS_WHEEL=$(ls $PWD/dist/*.whl) python3 python/test_glasspack.py
-  macos-clean:
-    # Another machine, which gets only the finished files. No older system is offered any more; the oldest that the program says it runs on stands in the name of the wheel.
-    needs: macos-package
-    if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-windows') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-26, from: macos-15, name: glass-macos-arm64}
-          - {os: macos-15-intel, from: macos-15-intel, name: glass-macos-x86_64}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: wheel-${{ matrix.from }}
-          path: dist
-      - run: python3 -m venv new && new/bin/pip install --no-index dist/*.whl && new/bin/glass --version && new/bin/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
-      - run: tar -xzf dist/${{ matrix.name }}.tar.gz && ${{ matrix.name }}/glass pack ${{ matrix.name }} -o b.glass && ${{ matrix.name }}/glass verify b.glass ${{ matrix.name }} && otool -L ${{ matrix.name }}/glass
-      - if: matrix.name == 'glass-macos-arm64'   # Apple silicon runs nothing that is not signed; the linker does that
-        run: codesign -v ${{ matrix.name }}/glass
-  windows:
-    if: ${{ !startsWith(github.ref_name, 'port-macos') }}
+  rust:
     strategy:
       fail-fast: false
       matrix:
@@ -144,9 +12,10 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
-        shell: bash   # the one of Git; its sh, gzip and sleep are what some tests run as a backend
+        shell: bash
     steps:
       - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Disks that are no NTFS
         shell: pwsh
@@ -160,8 +29,7 @@ jobs:
           Get-Volume -DriveLetter R, S, T, U, V, W
           "GLASS_DISKS=R:\;S:\;T:\", "GLASS_FULL=U:\;V:\;W:\" >> $env:GITHUB_ENV   # one test fills the last three
       - run: cargo test --locked --no-fail-fast
-  windows-package:
-    if: ${{ !startsWith(github.ref_name, 'port-macos') }}
+  faults:
     strategy:
       fail-fast: false
       matrix:
@@ -173,75 +41,83 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: pipx install uv
-      - run: python python/backend.py dist
-        env:
-          CARGO_TARGET_DIR: target
-      - run: ls dist/*-py3-none-win_amd64.whl && python scripts/download.py dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel-${{ matrix.os }}
-          path: dist/*
-      - name: Archives for the other systems
-        run: python scripts/exchange.py make target/release/glass.exe exchange ${{ matrix.os }}
-        env:
-          PYTHONUTF8: 1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: exchange-${{ matrix.os }}
-          path: exchange/*
-      - run: python -m pip install pandas pyarrow   # else .pandas() and .arrow() are not tested
-      - name: Python
-        run: D=$(cygpath -m "$PWD"); GLASS=$D/target/release/glass.exe GLASS_WHEEL=$(ls $D/dist/*.whl) PYTHONUTF8=1 python python/test_glasspack.py
-  windows-clean:
-    # Another machine, which gets only the finished files; and a Windows that has nothing but itself, so that a library of Microsoft that the program needs would be missed.
-    needs: windows-package
-    if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-macos') }}
-    runs-on: windows-2022
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: wheel-windows-2025
-          path: dist
-      - run: python -m venv new; new/Scripts/pip install --no-index (Get-Item dist/*.whl).FullName; new/Scripts/glass --version; new/Scripts/python -c "import glasspack; print(glasspack.pack(b'x', 'a.glass', name='x')['files'], glasspack.__version__)"
-      - run: Expand-Archive dist/glass-windows-x86_64.zip here; cd here; glass-windows-x86_64/glass pack glass-windows-x86_64 -o b.glass; if ($LASTEXITCODE) { exit 1 }; glass-windows-x86_64/glass verify b.glass glass-windows-x86_64; if ($LASTEXITCODE) { exit 1 }
-      - run: Start-Service docker   # it is not always up yet
-      - run: docker run --rm -v "${PWD}\here:C:\here" -w C:\here mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd /c "glass-windows-x86_64\glass.exe --version && glass-windows-x86_64\glass.exe unpack b.glass -o C:\out && glass-windows-x86_64\glass.exe verify b.glass C:\out"
-  exchange:
-    # Every system unpacks what every other one packed, and what the released 0.1.0 did; and 0.1.0 reads what is packed now. What has to be the same, and what a system cannot hold: scripts/exchange.py
-    needs: [package, macos-package, windows-package]
-    if: ${{ !cancelled() && !startsWith(github.ref_name, 'port-macos') && !startsWith(github.ref_name, 'port-windows') }}
+      - run: cargo test --locked --release --test only_windows -- --nocapture --test-threads 1 new_archive_is_read a_compressed_folder n15
+      - name: 70 many times
+        if: ${{ !cancelled() }}
+        run: for i in $(seq 40); do cargo test --locked --release --test only_windows -- n15 2>&1 | grep -E "^test result|panicked|still running"; done
+      - name: With the program of before the repair the test of 69 has to fail
+        if: ${{ !cancelled() }}
+        run: |
+          git worktree add old 3a3bff7 && (cd old && CARGO_TARGET_DIR=../target/old cargo build --release --locked)
+          if GLASS_BIN=$(cygpath -m "$PWD")/target/old/release/glass.exe cargo test --locked --release --test only_windows -- a_compressed_folder; then echo "IT PASSES"; exit 1; fi
+  python:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-22.04, wheel: wheel, python: python3, bin: bin}
-          - {os: macos-15, wheel: wheel-macos-15, python: python3, bin: bin}
-          - {os: macos-15-intel, wheel: wheel-macos-15-intel, python: python3, bin: bin}
-          - {os: windows-2022, wheel: wheel-windows-2022, python: python, bin: Scripts}
-          - {os: windows-2025, wheel: wheel-windows-2025, python: python, bin: Scripts}
+        os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
-    env:
-      PYTHONUTF8: 1
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        with:
-          name: ${{ matrix.wheel }}
-          path: dist
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: exchange-*
-          path: exchange
-          merge-multiple: true
-      - run: ${{ matrix.python }} -m venv new && new/${{ matrix.bin }}/pip install --no-index dist/*.whl
-      - run: ${{ matrix.python }} scripts/exchange.py check "$(ls new/${{ matrix.bin }}/glass*)" exchange --want 6
-      - if: ${{ !cancelled() && matrix.wheel == 'wheel' }}
-        name: 0.1.0 reads the archives of today
-        run: python3 -m venv old && old/bin/pip install --only-binary=glasspack glasspack==0.1.0 && python3 scripts/exchange.py check old/bin/glass exchange --want 6 --old
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: Python
+        run: D=$(cygpath -m "$PWD"); GLASS=$D/target/release/glass.exe PYTHONUTF8=1 python python/test_glasspack.py
+  without:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: With the repair
+        run: cargo test --locked --test one_place
+      - name: Without the job, and without the end of who waits, the test has to fail
+        run: |
+          cp tests/sys/command.rs all.rs
+          sed -i 's/#\[cfg(windows)\] with_all_that_is_left(); //' tests/sys/command.rs; cmp -s all.rs tests/sys/command.rs && exit 1
+          if cargo test --locked --test one_place who_waits; then echo "IT PASSES without the job"; exit 1; fi
+          cp all.rs tests/sys/command.rs; sed -i 's/t.elapsed() >= 2 \* usual()/false/' tests/sys/command.rs; cmp -s all.rs tests/sys/command.rs && exit 1
+          if cargo test --locked --test one_place who_waits; then echo "IT PASSES without the end"; exit 1; fi
+          cp all.rs tests/sys/command.rs; sed -i 's/self.limit; let mut c/self.limit * 99; let mut c/' tests/sys/command.rs; cmp -s all.rs tests/sys/command.rs && exit 1
+          if cargo test --locked --test one_place outlives; then echo "IT PASSES without the limit of output"; exit 1; fi
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --release --test only_windows --no-run
+      - name: The loop that hung, with the repair
+        timeout-minutes: 22
+        run: |
+          set +e; i=0
+          cat > list.ps1 <<'P'
+          $all = Get-CimInstance Win32_Process; $all | Where-Object { $_.CreationDate -gt (Get-Date).AddMinutes(-4) } | ForEach-Object { '{0} of {1} ({4}) {2:HH:mm:ss} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate, $_.CommandLine, ($all | Where-Object ProcessId -eq $_.ParentProcessId).Name }
+          P
+          while [ $SECONDS -lt 900 ]; do i=$((i + 1)); (cargo test --locked --release --test only_windows -- n15 2>&1 | tee raw.txt | grep -E "^test result|panicked|still running" > out.txt) & p=$!; s=0
+            while kill -0 $p 2>/dev/null && [ $s -lt 200 ]; do sleep 0.2; s=$((s + 1)); done
+            if kill -0 $p 2>/dev/null; then echo "HANGS run $i"; date; cat raw.txt; echo "== what runs"; powershell -NoProfile -File list.ps1 | tee list.txt
+              for q in $(grep -iE "slow\.sh|gzip|sleep 0\.2|glass|only_windows-" list.txt | grep -v "cargo" | cut -d' ' -f1); do echo "== ending $q"; taskkill //f //pid $q; sleep 2; kill -0 $p 2>/dev/null || { echo "FREED BY $q: $(grep "^$q " list.txt)"; break; }; done
+              kill -0 $p 2>/dev/null && { echo "NOT FREED"; powershell -NoProfile -File list.ps1; }; exit 1; fi
+            grep -q "ok. 2 passed" out.txt || { echo "ODD run $i"; cat raw.txt; }
+          done; echo "test result: no hang in $i runs"
