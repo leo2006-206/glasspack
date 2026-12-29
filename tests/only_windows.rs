@@ -606,8 +606,9 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 
 // ---- The fifth hostile review: found in the repairs of 61 to 70
 
-/// 75. On FAT32, exFAT and ReFS (a Dev Drive) the time of a file moves only when the program that writes to it closes it, or later. A program that keeps its file open and writes over a part of it leaves size and times as they were, and the stamp of `held` is the same:
+/// 75. On FAT32 and exFAT, and on the ReFS of Server 2022 (not on that of 2025), the time of a file moves only when the program that writes to it closes it. A program that keeps its file open and writes over a part of it leaves size and times as they were, and the stamp of `held` is the same:
 /// `--delete-originals` deletes the file with "compared with the archive", exit code 0, though the archive has it as it was before; `pack --verify` calls it the same as the original. On NTFS the time moves with each write.
+/// The program here lets others delete its file, as those in Rust and Java do; the file of one that does not cannot be deleted, but it is called the same.
 #[test] fn review_a_program_that_keeps_its_file_open() {
     let mut tops = vec![Dir::new("r-open")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-open"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
     let big: Vec<String> = (0..4).map(|i| noise(i, 12 << 20)).collect();
