@@ -643,15 +643,15 @@ fn seen(s: &str) -> String { regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^
 #[test] fn a_file_that_another_program_opens_for_itself_alone() {
     let mut tops = vec![Dir::new("alone")]; for top in std::env::var("GLASS_DISKS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) { let d = PathBuf::from(top).join("glass-alone"); clean(&d); fs::create_dir_all(d.join("home/glasspack")).unwrap(); tops.push(Dir(d)) } let mut bad = vec![];
     for t in &tops { for i in 0..4 { t.put(&format!("d/z{i}.txt"), noise(i, 12 << 20)) } for a in [&["pack", "d", "-o", "x.glass", "--verify", "--force", "-j", "1"][..], &["verify", "x.glass", "d", "-j", "1"]] {
-        let fresh = || { t.put("d/a.txt", "a\n"); t.put("d/b.txt", "old\n"); for n in ["a", "b"] { sys::long_ago(t.at(&format!("d/{n}.txt"))) } }; fresh(); t.ok(&["pack", "d", "-o", "x.glass", "--force"]); let start = std::time::Instant::now(); t.ok(a); let took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
-        for r in 0..16u32 {
-            fresh(); if a[0] == "verify" { t.ok(&["pack", "d", "-o", "x.glass", "--force"]); } let (pa, pb, wait) = (t.at("d/a.txt"), t.at("d/b.txt"), took.mul_f64(if a[0] == "pack" { 0.6 } else { 0.2 } + 0.025 * r as f64)); let (end, ended) = std::sync::mpsc::channel::<()>();
+        let fresh = || { t.put("d/a.txt", "a\n"); t.put("d/b.txt", "old\n"); for n in ["a", "b"] { sys::long_ago(t.at(&format!("d/{n}.txt"))) } }; fresh(); t.ok(&["pack", "d", "-o", "x.glass", "--force"]); let start = std::time::Instant::now(); t.ok(a); let mut took = start.elapsed(); let (mut seen, mut lost, mut said) = (0, 0, String::new());
+        for r in 0..64u32 { if seen >= 10 { break } // how long a run takes is asked each time: other tests run beside this one
+            fresh(); if a[0] == "verify" { t.ok(&["pack", "d", "-o", "x.glass", "--force"]); } let (pa, pb, wait) = (t.at("d/a.txt"), t.at("d/b.txt"), took.mul_f64(if a[0] == "pack" { 0.6 } else { 0.2 } + 0.025 * (r % 16) as f64)); let (end, ended) = std::sync::mpsc::channel::<()>();
             let w = std::thread::spawn(move || { std::thread::sleep(wait); let Ok(mut f) = File::options().read(true).write(true).share_mode(0).open(&pb) else { return }; if r % 2 == 1 { std::io::Write::write_all(&mut f, b"NEW\n").unwrap() } let _ = File::options().append(true).open(&pa).and_then(|mut f| std::io::Write::write_all(&mut f, b"more\n")); let _ = ended.recv(); });
-            let o = t.run(a); drop(end); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if !e.contains("a.txt") || e.contains("b.txt could not be read") { continue } seen += 1; if !e.contains("b.txt") || o.status.code() != Some(1) { lost += 1; said = format!("round {r}: {:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
+            let start = std::time::Instant::now(); let o = t.run(a); took = start.elapsed(); drop(end); w.join().unwrap(); let e = text(&o.stderr) + &text(&o.stdout); if !e.contains("a.txt") || e.contains("b.txt could not be read") { continue } seen += 1; if !e.contains("b.txt") || o.status.code() != Some(1) { lost += 1; said = format!("round {r}: {:?} {}", o.status.code(), e.replace(['\r', '\n'], " ")) }
         }
         println!("{} {}: a run takes {took:?}; {lost} of {seen} not noticed: {said}", t.0.display(), a[0]); if lost > 0 || seen == 0 { bad.push(format!("{} {}: {lost} of {seen}: {said}", t.0.display(), a[0])) }
     } }
-    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "open for another program alone by the last look, and called the same (or never at the right moment):\n{}", bad.join("\n"));
+    for t in &tops[1..] { clean(&t.0) } assert!(bad.is_empty(), "open for another program alone by the last look, and called the same (or never open at the right moment):\n{}", bad.join("\n"));
 }
 /// 74, on real disks: FAT32 and exFAT count times in steps of 2 s. A program opens a file, writes over it at the same length and closes it, after it was compared, and in the same step in which it had been written before: that has to be named. `GLASS_DISKS` as in `n19_other_disks`.
 #[test] fn written_to_twice_in_one_step() {
