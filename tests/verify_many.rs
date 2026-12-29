@@ -367,3 +367,15 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     for line in ["rm d/a.log; mkdir d/a.log", "rm d/a.log; mkfifo d/a.log", "touch -r d/a.log t; echo two > d/a.log; touch -r t d/a.log THEN chmod 600 d/a.log"] { put(); fine(line, afterwards(&t, &["pack", "d", "--verify", "--force"], line)) }
     if sys::rights() { put(); let line = "echo two > d/a.log; chmod 0 d/a.log"; fine(line, meanwhile(&t, &["pack", "d", "--verify", "--force"], line)) }
 }
+
+// ---- The fifth hostile review: found in the repairs of 61 to 70
+
+/// 71. A log that only grows while it is compared is "longer now", exit code 0. If it is so large that several threads compare it, the second one finds another size than the first: then it "has changed", exit code 1, though nothing else happened to it.
+#[cfg(target_os = "linux")] #[test] fn review_a_large_log_that_grows_while_it_is_compared() {
+    let t = Dir::new("largelog"); let mut x = 5u64; let mut log = String::new(); while log.len() < 40_000_000 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; log += &format!("{x:016x} {:016x}\n", x.rotate_left(20)) } t.put("d/a.log", &log); t.put("d/b.log", "two\n");
+    // from the second time on that the log is opened after the archive was written, it gets a line before
+    t.put("g.c", "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <fcntl.h>\n#include <stdarg.h>\n#include <string.h>\n#include <unistd.h>\nstatic int packed, times;\nint posix_fadvise(int fd, off_t a, off_t n, int how) { packed = 1; return 0; }\nint posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd, a, n, how); }\nint open64(const char *p, int how, ...) { static int (*real)(const char *, int, ...); if (!real) real = dlsym(RTLD_NEXT, \"open64\"); va_list v; va_start(v, how); int mode = va_arg(v, int); va_end(v); size_t n = strlen(p);\n if (packed && n > 6 && !strcmp(p + n - 6, \"/a.log\") && __sync_add_and_fetch(&times, 1) > 1) { int f = real(p, O_WRONLY | O_APPEND); write(f, \"a new line\\n\", 11); close(f); } return real(p, how, mode); }\nint open(const char *p, int how, ...) { va_list v; va_start(v, how); int mode = va_arg(v, int); va_end(v); return open64(p, how, mode); }\n");
+    assert!(Command::new("cc").args(["-w", "-shared", "-fPIC", "-o", "g.so", "g.c", "-ldl"]).current_dir(&t.0).status().unwrap().success());
+    for j in ["1", "4"] { t.put("d/a.log", &log); let mut c = t.cmd(&["pack", "d", "--verify", "--force", "-j", j]); c.env("LD_PRELOAD", t.at("g.so")); let (c, o, e) = said(c.output().unwrap()); let grew = fs::metadata(t.at("d/a.log")).unwrap().len() > log.len() as u64; assert!(j == "1" || grew, "only one thread opened it");
+        assert!(c == 0 && o.contains(if grew { "1 is longer now" } else { "2 files are the same" }), "-j {j}: the log only grew, and that is code {c}: {o}{e}") }
+}
