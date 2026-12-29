@@ -173,6 +173,7 @@ glass cat logs.glass web/requests.csv | duckdb -c "select host, avg(ms) from rea
 
 - **Your files come back byte for byte,** with name, time and permissions. Owner, hard links and extended attributes are not kept.
 - **Nothing is overwritten or deleted** unless you ask for it.
+- **End programs that still write to your files before you use `--delete-originals`.** glasspack keeps files that are in use where it can see that, but on macOS it cannot. [More](HELP.md#before-you-delete-the-originals)
 - **Not every system can hold every name.** Windows has no file `a:b.log` or `CON`, and on Windows and macOS `File` and `file` are usually one. Such a file is left out when you unpack, with a message, and everything else is there; `glass cat` still reads it. [More](HELP.md#other-systems)
 - **A program that needs its logs in place cannot read them from an archive.** Unpack them first.
 - **Plain files are still faster to search.** If you search something all day, leave it unpacked.

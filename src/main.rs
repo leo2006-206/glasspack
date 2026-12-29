@@ -179,7 +179,7 @@ enum Cmd {
         #[command(flatten)] level: LevelArgs,
         /// Overwrite an existing archive, or an empty file; never anything else
         #[arg(long, short)] force: bool,
-        /// Delete the originals afterwards, once every file has been compared with the archive; what the archive cannot bring back as it was, such as another owner or group, is kept
+        /// Delete the originals afterwards, once every file has been compared with the archive; what the archive cannot bring back as it was, such as another owner or group, is kept. End programs that still write to them first: not every system tells that a file is in use
         #[arg(long, conflicts_with = "force")] delete_originals: bool,
         /// Read the new archive back from the disk and compare every file with its original; only then it gets its name. --delete-originals compares too, right before it deletes
         #[arg(long)] verify: bool,
@@ -201,7 +201,7 @@ enum Cmd {
         #[command(flatten)] level: LevelArgs,
         /// Bring changed files up to date: they take the place of their older version in the archive, and nothing else is replaced
         #[arg(long, short)] force: bool,
-        /// Delete the originals afterwards, once every one has been compared with the archive; what the archive cannot bring back as it was, such as another owner or group, is kept
+        /// Delete the originals afterwards, once every one has been compared with the archive; what the archive cannot bring back as it was, such as another owner or group, is kept. End programs that still write to them first: not every system tells that a file is in use
         #[arg(long)] delete_originals: bool,
         /// Give up what an interrupted add or rm left unfinished at the end of the archive
         #[arg(long)] drop_unfinished: bool,
