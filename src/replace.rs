@@ -18,7 +18,7 @@ pub fn originals(archive: &Path, scan: &Scan, folder: Option<&Path>, alone: bool
     if a.torn > 0 || ix.harm.is_some() { return Err(Error::new("unfinished", "the archive changed; no original was deleted")) }
     let differ = |p: &Path| Error::new("changed", format!("{} is not the same as in the archive; no original was deleted", p.display())).fix("the archive is complete as it was packed; add the new version with: glass add --force");
     let unseen = |p: &Path| Error::new("changed", format!("{} has the size and time of the version in the archive, but other content; no original was deleted", p.display())).fix(format!("to add it as a new version: {} and run glass add --force", os::to_touch(&shell(p))));
-    let stop = |k: usize, now: Now| { let p = scan.real(items[k]); match now { Now::Unread(e) => Error::new("io", format!("{}: {e}; no original was deleted", p.display())), Now::Other if k >= scan.items.len() /* `add` took it for unchanged */ => unseen(&p), _ => differ(&p) } };
+    let stop = |k: usize, now: Now| { let p = scan.real(items[k]); match now { Now::Unread(e, _) => Error::new("io", format!("{}: {e}; no original was deleted", p.display())), Now::Other if k >= scan.items.len() /* `add` took it for unchanged */ => unseen(&p), _ => differ(&p) } };
     let Held { entry: found, stamp, .. } = held(&a, scan, &items, alone, &[], Some(&stop), l).map_err(|e| if e.code == "damaged" { Error { msg: format!("{}; no original was deleted", e.msg), ..e } } else { e })?;
 
     let (ix, file) = a.parts(); let me = os::id(&file)?; let was = os::stamp(&file, &file.metadata()?)?; let mut file = Some(file); // it stays open, so that no other file gets its number

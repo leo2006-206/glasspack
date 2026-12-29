@@ -105,7 +105,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     // the archive is good by its checksums, but the original reads differently though nobody changed it
     let r = with(&[("ORIGINAL", "d/a.bin")], &["pack", "d", "--force", "--verify"]); assert!(r.0 == 2 && r.2.contains("error[damaged]: a.bin is not in the new archive as it is on the disk"), "{r:?}"); assert!(fs::read(t.at("d.glass")).unwrap() == old);
     // somebody changed it: not an error, but it is said, and the exit code is 1 as for all that changes while it is packed
-    let r = with(&[("ORIGINAL", "d/a.bin"), ("TOUCH", "1")], &["pack", "d", "-o", "m.glass", "--verify"]); assert!(r.0 == 1 && r.2.contains("a.bin has changed since it was packed, so it was not compared") && r.1.contains("1 file is the same"), "{r:?}"); t.ok(&["verify", "m.glass"]);
+    let r = with(&[("ORIGINAL", "d/a.bin"), ("TOUCH", "1")], &["pack", "d", "-o", "m.glass", "--verify"]); assert!(r.0 == 1 && r.2.contains("a.bin has changed since it was packed, so the archive may not have it as it is now") && r.1.contains("1 file is the same"), "{r:?}"); t.ok(&["verify", "m.glass"]);
     // a log that only grew does not count as the same, but is no error
     let r = with(&[("ORIGINAL", "d/b.log"), ("GROW", "1")], &["pack", "d", "-o", "g.glass", "--verify"]); assert!(r.0 == 0 && r.1.contains("1 file is the same as the original; 1 is longer now than when it was packed"), "{r:?}"); assert_eq!(t.ok(&["cat", "g.glass", "b.log"]), "new\n");
 }
@@ -337,7 +337,7 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     let t = Dir::new("after-longer"); for line in ["echo something else, and more of it > d/a.log", "echo more >> d/a.log"] {
         t.put("d/a.log", "one\n"); t.put("d/b.log", "b\n"); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify", "--force"], line); assert!(c == 0 && o.contains("1 file is the same as the original; 1 is longer now than when it was packed\n") && e.contains("a.log is longer now than when it was packed, so the archive does not have all of it"), "{line}: {c} {o}{e}");
     }
-    if !sys::rights() { return } t.put("d/a.log", "one\n"); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify", "--force"], "chmod 0 d"); sys::chmod(t.at("d"), 0o755).unwrap(); assert!(c == 1 && o.contains("0 files are the same") && e.contains("a.log could not be read again, so it was not compared: Permission denied"), "{c} {o}{e}");
+    if !sys::rights() { return } t.put("d/a.log", "one\n"); let (c, o, e) = afterwards(&t, &["pack", "d", "--verify", "--force"], "chmod 0 d"); sys::chmod(t.at("d"), 0o755).unwrap(); assert!(c == 1 && o.contains("0 files are the same") && e.contains("a.log was the same, but could not be looked at again after that: Permission denied"), "{c} {o}{e}");
 }
 /// 68, for `--delete-originals`: another whole archive has the name, with a file less, one more, or one of another length. Nothing is deleted, and the message names the file.
 #[cfg(target_os = "linux")] #[test] fn another_archive_in_its_place() {

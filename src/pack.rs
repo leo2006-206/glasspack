@@ -522,7 +522,7 @@ fn write(out: Out, roots: Vec<Root>, leave: Option<Leave>, root: Option<u32>, de
     drop(w.f); let gone = if o.force { keep_better(dest, &scan, &w.doubts, o.limits.memory)? } else { vec![] };
     let (mut warnings, mut grown, mut used) = (w.warnings, vec![], vec![]); let verified = if o.verify {
         let r = crate::compare::written(&out.f, &scan, &w.doubts, &o.limits)?; let name = |p: &[u8]| String::from_utf8_lossy(p).into_owned(); (grown, used) = (r.grown, r.used);
-        warnings.extend(r.changed.iter().map(|p| format!("{} has changed since it was packed, so it was not compared", name(p)))); warnings.extend(r.unread.iter().map(|(p, why)| format!("{} could not be read again, so it was not compared: {why}", name(p)))); Some((r.same, grown.len(), used.len()))
+        warnings.extend(r.changed.iter().map(|p| format!("{} has changed since it was packed, so the archive may not have it as it is now", name(p)))); warnings.extend(r.unread.iter().map(|(p, why)| format!("{} {why}", name(p)))); Some((r.same, grown.len(), used.len()))
     } else { None };
     let mut more = vec![]; for (v, is, are) in [(&grown, "is longer now than when it was packed, so the archive does not have all of it", "are longer now"), (&used, "was the same, but another program has it open to write, so that may not be so for long", "another program has open to write")] {
         more.extend(v.iter().take(5).map(|p| format!("{} {is}", String::from_utf8_lossy(p)))); if v.len() > 5 { more.push(format!("and {} more that {are}", v.len() - 5)) }
