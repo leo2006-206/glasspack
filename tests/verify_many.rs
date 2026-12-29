@@ -486,3 +486,14 @@ int posix_fadvise64(int fd, off_t a, off_t n, int how) { return posix_fadvise(fd
     for no in ["13", "22"] { all(); let f = File::options().append(true).open(t.at("d/a.log")).unwrap(); let (c, o, e) = run(&["pack", "d", "--verify"], "NO", no); assert!(c == 0 && o.contains("2 files are the same as the originals\n") && !e.contains("open to write"), "{no}: {c} {o}{e}"); let (c, o, e) = run(&["add", "d.glass", "d/.", "--delete-originals"], "NO", no); assert!(c == 0 && !t.at("d/a.log").exists(), "{no}: {c} {o}{e}"); drop(f) }
     if fs::metadata("/etc/passwd").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) != unsafe { libc::geteuid() }) { let (c, o, e) = t.run(&["pack", "/etc/passwd", "-o", "p.glass", "--verify"]); assert!(c == 0 && o.contains("1 file is the same") && !e.contains("open to write"), "{c} {o}{e}") }
 }
+/// As the test of maps above, but the program lets go of the map and of the file right after its last write: at the last look nobody has the file open, and the page was written to before, so its time does not move.
+#[cfg(target_os = "linux")] #[test] fn review_a_map_that_is_gone_at_the_last_look() {
+    let t = Dir::new("map-gone"); let run = |a: &[&str]| {
+        let _ = (fs::remove_dir_all(t.at("d")), fs::remove_file(t.at("go")), fs::remove_file(t.at("done")), fs::remove_file(t.at("d.glass"))); t.put("d/a.log", "one\n"); t.put("d/b.log", "two\n"); let f = File::options().read(true).write(true).open(t.at("d/a.log")).unwrap();
+        let m = unsafe { libc::mmap(std::ptr::null_mut(), 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) }; assert!(m != libc::MAP_FAILED); let put = |s: &[u8; 4], m: usize| unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), m as *mut u8, 4) }; put(b"one\n", m as usize);
+        let (at, go, done) = (m as usize, t.at("go"), t.at("done")); let w = std::thread::spawn(move || { let s = std::time::Instant::now(); while !go.exists() && s.elapsed().as_secs() < 20 { std::thread::sleep(std::time::Duration::from_millis(2)) } unsafe { std::ptr::copy_nonoverlapping(b"NEW\n".as_ptr(), at as *mut u8, 4); libc::munmap(at as *mut libc::c_void, 4) }; drop(f); fs::write(done, "").unwrap() });
+        let r = afterwards(&t, a, "touch go; while [ ! -e done ]; do sleep 0.01; done"); assert!(t.at("go").exists(), "nothing was written at that moment"); w.join().unwrap(); (r, t.at("d.glass").exists().then(|| t.ok(&["cat", "d.glass", "a.log"])), t.at("d/a.log").exists())
+    };
+    let ((c, o, e), has, there) = run(&["pack", "d", "--delete-originals"]); assert!(there || has.as_deref() == Some("NEW\n"), "deleted, and the archive has only {has:?}: {c} {o}{e}");
+    let ((c, o, e), has, _) = run(&["pack", "d", "--verify"]); assert!(c == 1 && e.contains("a.log"), "called the same, and the archive has {has:?}: {c} {o}{e}");
+}
